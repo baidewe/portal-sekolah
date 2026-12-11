@@ -5,9 +5,10 @@ export type HealthStatus = 'HEALTHY' | 'WARNING' | 'DEGRADED' | 'BLOCKED' | 'UNK
 
 export interface ModuleHealth {
   moduleCode: string;
-  status: 'ENABLED' | 'DISABLED' | 'BLOCKED' | 'UNKNOWN';
+  status: 'ENABLED' | 'DISABLED' | 'MAINTENANCE' | 'BLOCKED' | 'UNKNOWN';
   entitlement: boolean;
   missingDependencies: string[];
+  note?: string;
   version?: string;
   compatibility: 'COMPATIBLE' | 'INCOMPATIBLE' | 'UNKNOWN';
 }
@@ -47,11 +48,20 @@ export type IssueCategory = 'SUBSCRIPTION' | 'MODULE' | 'RELEASE' | 'CONFIGURATI
 export interface TenantIssue {
   id: string;
   tenantId: string;
+  tenantName?: string;
+  title?: string;
   category: IssueCategory;
   severity: Severity;
   message: string;
   status: IssueStatus;
+  source?: 'AUTO_SCAN' | 'MANUAL';
+  fingerprint?: string;
+  createdBy?: string;
+  createdByName?: string;
+  resolutionNote?: string;
+  resolvedBy?: string;
   createdAt: number;
+  updatedAt?: number;
   resolvedAt?: number;
 }
 

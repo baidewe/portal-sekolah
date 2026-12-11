@@ -3,6 +3,7 @@ import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTenant } from '../../foundation/tenant/TenantContext';
 import AccessDenied from '../../pages/errors/AccessDenied';
+import { isPlatformStaffUser } from '../../foundation/security/platformRoles';
 
 export const TenantGuard = ({ children }: { children: React.ReactNode }) => {
   const { user, profile, loading: authLoading } = useAuth();
@@ -27,10 +28,7 @@ export const TenantGuard = ({ children }: { children: React.ReactNode }) => {
   }
   
   if (!activeTenant) {
-    const isPlatformAdmin = profile?.role === 'platform_admin' || 
-                              profile?.role === 'platform_engineer';
-    
-    if (!isPlatformAdmin) {
+    if (!isPlatformStaffUser(profile)) {
       return <AccessDenied reason="NO_MEMBERSHIP" />;
     }
   }

@@ -44,6 +44,21 @@ async function main() {
       logoUrl: '/logo.png',
       primaryColor: '#1d4ed8',
     },
+    entitlements: [
+      'academic',
+      'finance',
+      'parent',
+      'admission',
+      'supervision',
+      'document',
+      'reporting',
+      'ai',
+      'website',
+      'student',
+      'teacher',
+      'admin',
+      'tu',
+    ],
     features: [
       'academic',
       'finance',
@@ -232,6 +247,70 @@ async function main() {
     }
   }
 
+  // 7. Seed Global Platform Modules Catalog (INSERT IGNORE so existing global statuses are preserved)
+  const canonicalModules = [
+    { id: 'academic', name: 'Akademik & Kurikulum', desc: 'Manajemen kurikulum, struktur jam, kalender AI, jadwal, dan ujian', category: 'academic', dependencies: [], defaultEnabled: true },
+    { id: 'student', name: 'Kesiswaan', desc: 'Portal siswa, jadwal kelas, poin, dan kartu pelajar', category: 'academic', dependencies: ['academic'], defaultEnabled: true },
+    { id: 'teacher', name: 'Kepegawaian & Guru', desc: 'Absensi mengajar, nilai, Prota/Promes, wali kelas, dan guru piket', category: 'academic', dependencies: ['academic'], defaultEnabled: true },
+    { id: 'parent', name: 'Portal Orang Tua', desc: 'Pemantauan kehadiran, nilai, tagihan, dan persetujuan wali murid', category: 'academic', dependencies: ['student'], defaultEnabled: true },
+    { id: 'admin', name: 'Manajemen Kepala Sekolah', desc: 'Dashboard overview kepala sekolah dan pengawasan eksekutif', category: 'core', dependencies: [], defaultEnabled: true },
+    { id: 'tu', name: 'Tata Usaha (TU)', desc: 'Persuratan resmi, template surat AI, cetak ujian, dan data siswa/wali', category: 'operations', dependencies: [], defaultEnabled: true },
+    { id: 'finance', name: 'Keuangan & SPP', desc: 'Master tagihan, persetujuan pembayaran, riwayat, dan laporan tunggakan', category: 'operations', dependencies: ['student'], defaultEnabled: true },
+    { id: 'admission', name: 'PPDB Online', desc: 'Pendaftaran peserta didik baru, verifikasi berkas, seleksi, dan daftar ulang', category: 'growth', dependencies: [], defaultEnabled: true },
+    { id: 'supervision', name: 'Supervisi Administrasi', desc: 'Evaluasi dan supervisi perangkat ajar guru oleh kepala sekolah/supervisor', category: 'operations', dependencies: ['teacher'], defaultEnabled: true },
+    { id: 'document', name: 'Manajemen Dokumen', desc: 'Penyimpanan arsip surat dan dokumen digital sekolah', category: 'operations', dependencies: [], defaultEnabled: true },
+    { id: 'website', name: 'Website Sekolah & CMS', desc: 'Halaman profil publik sekolah, berita, pengumuman, dan custom domain', category: 'growth', dependencies: [], defaultEnabled: true },
+    { id: 'ai', name: 'AI Features', desc: 'Ekstraksi kalender akademik AI, generator template surat AI, dan asisten AI', category: 'growth', dependencies: [], defaultEnabled: true },
+    { id: 'reporting', name: 'Reporting & Analitik', desc: 'Laporan lanjutan, ekspor data, dan analitik performa sekolah', category: 'operations', dependencies: [], defaultEnabled: true },
+  ];
+  let seededModulesCount = 0;
+  for (const mod of canonicalModules) {
+    const modDoc = {
+      id: mod.id,
+      code: mod.id,
+      name: mod.name,
+      description: mod.desc,
+      category: mod.category,
+      status: 'ACTIVE',
+      version: '1.0.0',
+      dependencies: mod.dependencies,
+      defaultEnabled: mod.defaultEnabled,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const [res] = await pool.query(
+      `INSERT IGNORE INTO app_documents (collection_path, doc_id, tenant_id, data, created_at, updated_at)
+       VALUES (?, ?, NULL, ?, ?, ?)`,
+      ['platform_modules', mod.id, JSON.stringify(modDoc), now, now]
+    );
+    if (res.affectedRows > 0) seededModulesCount++;
+  }
+
+  // 8. Seed Baseline Platform Release v1.0.0 (INSERT IGNORE so existing release history is preserved)
+  const baselineRelease = {
+    id: 'rel_v1_0_0',
+    version: '1.0.0',
+    buildNumber: 1,
+    releaseDate: now,
+    status: 'RELEASED',
+    releaseChannel: 'STABLE',
+    releaseNotes:
+      'Rilis awal EduOS Portal Sekolah Multi-Tenant SaaS.\n- 13 modul terpadu (Akademik, Kesiswaan, Guru, Orang Tua, TU, Keuangan, PPDB, Supervisi, Dokumen, Website, AI, Reporting)\n- Platform HUB Control Plane (Tenant, Modul Global, Tim Platform, Rilis)',
+    minimumClientVersion: '1.0.0',
+    applicabilityScope: 'GLOBAL',
+    maintenanceMode: false,
+    migrationRequired: false,
+    createdAt: now,
+    createdBy: 'system',
+    updatedAt: now,
+    updatedBy: 'system',
+  };
+  await pool.query(
+    `INSERT IGNORE INTO app_documents (collection_path, doc_id, tenant_id, data, created_at, updated_at)
+     VALUES (?, ?, NULL, ?, ?, ?)`,
+    ['platform_releases', baselineRelease.id, JSON.stringify(baselineRelease), now, now]
+  );
+
   await pool.end();
 
   console.log('======================================================');
@@ -243,6 +322,7 @@ async function main() {
   console.log(`Login Admin SaaS   : http://localhost:3000/platform/login`);
   console.log(`Total Memberships  : ${membershipCount} akun ditautkan (ACTIVE)`);
   console.log(`Dokumen Ditautkan  : ${stampedCount} dokumen lama diberi tenantId`);
+  console.log(`Modul Global Baru  : ${seededModulesCount} modul ditambahkan ke platform_modules`);
   console.log('Akun Dual-Role (Admin SaaS + Admin EduOS):');
   for (const a of dualAdmins) {
     console.log(`  - ${a.email} (${a.name}) [role: ${a.role}, extra: platform_admin + semua role EduOS]`);

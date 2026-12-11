@@ -27,11 +27,13 @@ const PUBLIC_READ_COLLECTIONS = new Set([
   'academic_years',
   'academic_semesters',
   'academic_periods',
+  'platform_ad_campaigns',
 ]);
 
 // Collections where public visitors may submit forms without signing in
 const PUBLIC_CREATE_COLLECTIONS = new Set([
   'subscription_requests',
+  'platform_ad_inquiries',
 ]);
 
 function isValidCollectionPath(col: unknown): col is string {
@@ -245,6 +247,209 @@ async function checkSupervisionOwnerOrAdmin(
   return false;
 }
 
+// Collections where only Waka Kurikulum / Admin Sekolah / Platform Admin may write/delete
+const CURRICULUM_ADMIN_WRITE_COLLECTIONS = new Set([
+  'curriculum_data',
+  'curriculum_kb',
+  'schedules',
+  'exam_rooms',
+  'exam_schedules',
+  'academic_years',
+  'academic_semesters',
+  'academic_periods',
+  'academic_classes',
+  'academic_subjects',
+]);
+
+const PLATFORM_PRIVILEGED_ROLES = new Set(['platform_admin', 'platform_engineer', 'platform_support']);
+
+interface EffectiveUserRoles {
+  roles: Set<string>;
+  isPlatformStaff: boolean;
+  isSchoolAdmin: boolean;
+  isCurriculumManager: boolean;
+  isTeacher: boolean;
+}
+
+async function getUserEffectiveRoles(
+  poolOrConn: { query: Function },
+  user: SessionUser
+): Promise<EffectiveUserRoles> {
+  const roles = new Set<string>();
+  const [userRows] = (await poolOrConn.query(
+    'SELECT data FROM app_documents WHERE collection_path = ? AND doc_id = ? LIMIT 1',
+    ['users', user.uid]
+  )) as [RowDataPacket[], any];
+
+  if (userRows.length > 0) {
+    try {
+      const profile = JSON.parse(userRows[0].data);
+      if (profile.role) roles.add(String(profile.role));
+      if (Array.isArray(profile.additionalRoles)) {
+        profile.additionalRoles.forEach((r: any) => r && roles.add(String(r)));
+      }
+      if (Array.isArray(profile.roles)) {
+        profile.roles.forEach((r: any) => r && roles.add(String(r)));
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const [memRows] = (await poolOrConn.query(
+    'SELECT data FROM app_documents WHERE collection_path = ?',
+    ['tenant_memberships']
+  )) as [RowDataPacket[], any];
+
+  for (const row of memRows) {
+    try {
+      const m = JSON.parse(row.data);
+      if (
+        (m.userId === user.uid || (user.email && m.email === user.email)) &&
+        m.status !== 'suspended' &&
+        m.status !== 'disabled'
+      ) {
+        if (m.role) roles.add(String(m.role));
+        if (Array.isArray(m.roles)) m.roles.forEach((r: any) => r && roles.add(String(r)));
+        if (Array.isArray(m.additionalRoles)) m.additionalRoles.forEach((r: any) => r && roles.add(String(r)));
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const isPlatformStaff = roles.has('platform_admin') || roles.has('platform_engineer');
+  const isSchoolAdmin =
+    isPlatformStaff || roles.has('super_admin') || roles.has('admin') || roles.has('school_admin');
+  const isCurriculumManager = isSchoolAdmin || roles.has('curriculum');
+  const isTeacher = isCurriculumManager || roles.has('teacher');
+
+  return { roles, isPlatformStaff, isSchoolAdmin, isCurriculumManager, isTeacher };
+}
+
+async function enforceCollectionWriteRBAC(
+  poolOrConn: { query: Function },
+  user: SessionUser | null,
+  action: 'create' | 'write' | 'delete',
+  collectionPath: string,
+  docId: string | null,
+  incomingData: Record<string, any> | null,
+  existingObj: Record<string, any> | null
+): Promise<{ allowed: boolean; status?: number; error?: string }> {
+  if (!user) {
+    if (action === 'create' && PUBLIC_CREATE_COLLECTIONS.has(collectionPath)) {
+      return { allowed: true };
+    }
+    return { allowed: false, status: 401, error: 'Autentikasi diperlukan untuk mengubah data.' };
+  }
+
+  const eff = await getUserEffectiveRoles(poolOrConn, user);
+
+  // 1. Curriculum & Academic Core Collections: strictly curriculum / admin / super_admin / platform
+  if (CURRICULUM_ADMIN_WRITE_COLLECTIONS.has(collectionPath)) {
+    if (!eff.isCurriculumManager) {
+      return {
+        allowed: false,
+        status: 403,
+        error: `Akses ditolak (RBAC): Hanya Waka Kurikulum atau Admin Sekolah yang diizinkan mengubah ${collectionPath}.`,
+      };
+    }
+    return { allowed: true };
+  }
+
+  // 2. Prota & Promes Separation of Duties
+  if (collectionPath === 'prota_promes') {
+    if (eff.isCurriculumManager) {
+      return { allowed: true };
+    }
+    if (!eff.isTeacher) {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'Akses ditolak (RBAC): Hanya Guru atau Waka Kurikulum yang dapat mengelola Prota/Promes.',
+      };
+    }
+    if (action === 'delete') {
+      if (existingObj?.teacherId && existingObj.teacherId !== user.uid) {
+        return { allowed: false, status: 403, error: 'Anda hanya dapat menghapus Prota/Promes milik Anda sendiri.' };
+      }
+      return { allowed: true };
+    }
+    if (existingObj?.teacherId && existingObj.teacherId !== user.uid) {
+      return { allowed: false, status: 403, error: 'Anda hanya dapat mengubah Prota/Promes milik Anda sendiri.' };
+    }
+    if (incomingData?.teacherId && incomingData.teacherId !== user.uid) {
+      return { allowed: false, status: 403, error: 'Identitas guru pada Prota/Promes tidak sesuai sesi login.' };
+    }
+    if (incomingData?.status === 'VERIFIED' && existingObj?.status !== 'VERIFIED') {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'Akses ditolak (RBAC): Status VERIFIED hanya dapat diberikan oleh Waka Kurikulum.',
+      };
+    }
+    return { allowed: true };
+  }
+
+  // 3. Users collection anti-privilege-escalation guard
+  if (collectionPath === 'users' && !eff.isSchoolAdmin) {
+    if (action === 'delete') {
+      if (eff.isCurriculumManager && existingObj?.isVirtual === true) {
+        return { allowed: true };
+      }
+      return {
+        allowed: false,
+        status: 403,
+        error: 'Akses ditolak (RBAC): Hanya Admin Sekolah yang dapat menghapus akun pengguna.',
+      };
+    }
+
+    const patch = incomingData || {};
+    if (existingObj) {
+      // Non-admin cannot escalate roles or alter platform flags on an existing user
+      const roleChanged = patch.role !== undefined && patch.role !== existingObj.role;
+      const addRolesChanged =
+        patch.additionalRoles !== undefined &&
+        JSON.stringify(patch.additionalRoles) !== JSON.stringify(existingObj.additionalRoles || []);
+      const statusChanged = patch.status !== undefined && patch.status !== existingObj.status;
+      if (roleChanged || addRolesChanged || statusChanged || patch.isPlatformAdmin === true) {
+        return {
+          allowed: false,
+          status: 403,
+          error: 'Akses ditolak (RBAC): Hanya Admin Sekolah yang dapat mengubah peran atau status akun.',
+        };
+      }
+      // Only self, curriculum (for academic fields like className/nisn/maxHours/timeOff), or teacher/tu updating allowed fields
+      if (docId && docId !== user.uid && !eff.isCurriculumManager && !eff.roles.has('tu') && !eff.isTeacher) {
+        return {
+          allowed: false,
+          status: 403,
+          error: 'Akses ditolak (RBAC): Anda tidak memiliki izin mengubah profil pengguna lain.',
+        };
+      }
+    } else {
+      // Creating a brand-new user doc as non-admin: allow self-profile setup (non-privileged role) or curriculum creating virtual teacher
+      const requestedRole = String(patch.role || 'student');
+      const isVirtualTeacherByCurr =
+        eff.isCurriculumManager && patch.isVirtual === true && requestedRole === 'teacher';
+      const isSelfSafeSetup =
+        docId === user.uid &&
+        !PLATFORM_PRIVILEGED_ROLES.has(requestedRole) &&
+        requestedRole !== 'super_admin' &&
+        requestedRole !== 'admin';
+      if (!isVirtualTeacherByCurr && !isSelfSafeSetup) {
+        return {
+          allowed: false,
+          status: 403,
+          error: 'Akses ditolak (RBAC): Tidak diizinkan membuat akun dengan peran tersebut.',
+        };
+      }
+    }
+  }
+
+  return { allowed: true };
+}
+
 export function createFirestoreRouter(): Router {
   const router = Router();
 
@@ -401,16 +606,22 @@ export function createFirestoreRouter(): Router {
       }
 
       const pool = getDbPool();
+      const [existing] = await pool.query<RowDataPacket[]>(
+        'SELECT data FROM app_documents WHERE collection_path = ? AND doc_id = ? LIMIT 1',
+        [collectionPath, docId]
+      );
+      const existingObj = existing.length > 0 ? JSON.parse(existing[0].data) : null;
+
+      const rbac = await enforceCollectionWriteRBAC(pool, user, 'write', collectionPath, docId, data || {}, existingObj);
+      if (!rbac.allowed) {
+        return res.status(rbac.status || 403).json({ success: false, error: rbac.error });
+      }
+
       const now = Date.now();
       let finalData: Record<string, any>;
 
       if (merge) {
-        const [existing] = await pool.query<RowDataPacket[]>(
-          'SELECT data FROM app_documents WHERE collection_path = ? AND doc_id = ? LIMIT 1',
-          [collectionPath, docId]
-        );
-        const existingObj = existing.length > 0 ? JSON.parse(existing[0].data) : {};
-        finalData = applyMergeOrUpdate(existingObj, data || {}, false);
+        finalData = applyMergeOrUpdate(existingObj || {}, data || {}, false);
       } else {
         finalData = resolveSentinelsForCreate(data || {});
       }
@@ -448,6 +659,11 @@ export function createFirestoreRouter(): Router {
       }
 
       const pool = getDbPool();
+      const rbac = await enforceCollectionWriteRBAC(pool, user, 'create', collectionPath, null, data || {}, null);
+      if (!rbac.allowed) {
+        return res.status(rbac.status || 403).json({ success: false, error: rbac.error });
+      }
+
       const docId = generateDocId();
       const now = Date.now();
       const finalData = resolveSentinelsForCreate(data || {});
@@ -491,6 +707,11 @@ export function createFirestoreRouter(): Router {
       }
 
       const existingObj = JSON.parse(existing[0].data);
+      const rbac = await enforceCollectionWriteRBAC(pool, user, 'write', collectionPath, docId, data || {}, existingObj);
+      if (!rbac.allowed) {
+        return res.status(rbac.status || 403).json({ success: false, error: rbac.error });
+      }
+
       if (collectionPath === 'supervisions' && user) {
         const ok = await checkSupervisionOwnerOrAdmin(pool, user, existingObj, 'update');
         if (!ok) {
@@ -529,6 +750,16 @@ export function createFirestoreRouter(): Router {
       }
 
       const pool = getDbPool();
+      const [existing] = await pool.query<RowDataPacket[]>(
+        'SELECT data FROM app_documents WHERE collection_path = ? AND doc_id = ? LIMIT 1',
+        [collectionPath, docId]
+      );
+      const existingObj = existing.length > 0 ? JSON.parse(existing[0].data) : null;
+      const rbac = await enforceCollectionWriteRBAC(pool, user, 'delete', collectionPath, docId, null, existingObj);
+      if (!rbac.allowed) {
+        return res.status(rbac.status || 403).json({ success: false, error: rbac.error });
+      }
+
       await pool.query(
         'DELETE FROM app_documents WHERE collection_path = ? AND doc_id = ?',
         [collectionPath, docId]
@@ -570,6 +801,24 @@ export function createFirestoreRouter(): Router {
         const access = checkAccess(actionType, collectionPath, user);
         if (!access.allowed) {
           throw new Error(access.error || 'Akses ditolak');
+        }
+
+        const [existingCheck] = await conn.query<RowDataPacket[]>(
+          'SELECT data FROM app_documents WHERE collection_path = ? AND doc_id = ? LIMIT 1',
+          [collectionPath, docId]
+        );
+        const existingForRbac = existingCheck.length > 0 ? JSON.parse(existingCheck[0].data) : null;
+        const rbac = await enforceCollectionWriteRBAC(
+          conn,
+          user,
+          actionType,
+          collectionPath,
+          docId,
+          data || null,
+          existingForRbac
+        );
+        if (!rbac.allowed) {
+          throw new Error(rbac.error || 'Akses ditolak (RBAC)');
         }
 
         if (type === 'set') {

@@ -7,6 +7,7 @@ import {
   getConnectedParents, getOrGenerateParentLinkCode, getStudentPayments, getStudentBillingEvents, createStudentPayment, deleteStudentPayment,
   updateStudentProfile, getStudentClasses, getStudentSchedulesByClass, getGlobalSettings
 } from "../../domains/student/services";
+import SchoolNotReadyBanner from '../../components/onboarding/SchoolNotReadyBanner';
 
 export default function StudentDashboard() {
   const { profile } = useAuth();
@@ -15,6 +16,7 @@ export default function StudentDashboard() {
 
   return (
     <div className="space-y-6">
+      <SchoolNotReadyBanner roleLabel="Siswa" />
       <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
         <div className="p-6 sm:p-8 bg-gradient-to-br from-blue-600 to-blue-800 text-white">
           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">

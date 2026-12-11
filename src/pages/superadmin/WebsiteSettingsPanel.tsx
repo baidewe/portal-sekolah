@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Layout, Palette, FileText, Megaphone, Calendar, Bookmark, Building2, Eye, LayoutTemplate, Globe } from 'lucide-react';
-import { useAuth } from '../../contexts/AuthContext';
 import { useTenant } from '../../foundation/tenant/TenantContext';
+import { websiteService } from '../../domains/website/services/WebsiteService';
 import ProfileTab from '../admin/website/components/ProfileTab';
 import CmsContentManager from '../admin/website/components/CmsContentManager';
 import WebsiteDomainTab from './WebsiteDomainTab';
@@ -9,6 +9,18 @@ import WebsiteDomainTab from './WebsiteDomainTab';
 export default function WebsiteSettingsPanel() {
   const { activeTenant } = useTenant();
   const [activeTab, setActiveTab] = useState('branding');
+  const [previewSlug, setPreviewSlug] = useState<string>('');
+
+  useEffect(() => {
+    if (!activeTenant) return;
+    setPreviewSlug(activeTenant.id);
+    websiteService.getTenantProfile(activeTenant.id).then((res) => {
+      if (res.isSuccess) {
+        const sub = res.getValue()?.domainMappings?.subdomain;
+        if (sub) setPreviewSlug(sub);
+      }
+    });
+  }, [activeTenant]);
 
   const tabs = [
     { id: 'branding', label: 'Branding & Identitas', icon: Palette },
@@ -36,7 +48,7 @@ export default function WebsiteSettingsPanel() {
         {activeTenant && (
           <div className="mt-4 md:mt-0">
             <a
-              href={`/school/${activeTenant.id}`}
+              href={`/s/${previewSlug || activeTenant.id}`}
               target="_blank"
               rel="noreferrer"
               className="flex items-center bg-white border border-gray-300 text-gray-700 px-4 py-2 rounded-lg font-medium hover:bg-gray-50 shadow-sm"

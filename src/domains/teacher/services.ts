@@ -226,10 +226,29 @@ export const getCurriculumMasterResult = async () => {
   try {
     const { FirestoreRepository } = await import('./repositories');
     const curriculumRepo = new FirestoreRepository<any>('curriculum_data');
-    const data = await curriculumRepo.findById('master');
-    if (data) {
-       return ok(data);
+
+    // 1. Prefer active academic year curriculum config (where CurriculumDashboard saves classes, homeroomTeachers, piketTeachers, teachingLoads)
+    try {
+      const activeYearRes = await periodContextService.getActiveAcademicYear();
+      if (activeYearRes.isSuccess && activeYearRes.getValue()?.id) {
+        const yearData = await curriculumRepo.findById(activeYearRes.getValue()!.id);
+        if (yearData) return ok(yearData);
+      }
+    } catch {
+      // fall back to master
     }
+
+    // 2. Fallback to 'master' doc
+    const masterData = await curriculumRepo.findById('master');
+    if (masterData) return ok(masterData);
+
+    // 3. Last fallback: any curriculum_data doc that contains classes or piketTeachers
+    const allDocs = await curriculumRepo.findAll();
+    const candidate = allDocs.find(
+      (d: any) => d.id !== 'academic_calendar' && (Array.isArray(d.classes) || Array.isArray(d.piketTeachers) || Array.isArray(d.homeroomTeachers))
+    );
+    if (candidate) return ok(candidate);
+
     return fail(ErrorCodes.NOT_FOUND);
   } catch (e) {
     return fail(ErrorCodes.DATABASE_ERROR);

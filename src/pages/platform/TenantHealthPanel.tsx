@@ -45,18 +45,20 @@ export default function TenantHealthPanel({ tenantId }: Props) {
       case 'HEALTHY':
       case 'READY':
       case 'CURRENT':
-        return <span className="inline-flex items-center text-green-600"><CheckCircle className="w-4 h-4 mr-1" /> {status}</span>;
+      case 'ENABLED':
+        return <span className="inline-flex items-center text-green-600 font-medium"><CheckCircle className="w-4 h-4 mr-1" /> {status}</span>;
       case 'WARNING':
       case 'INCOMPLETE':
       case 'UPDATE_AVAILABLE':
-        return <span className="inline-flex items-center text-amber-600"><AlertTriangle className="w-4 h-4 mr-1" /> {status}</span>;
+      case 'MAINTENANCE':
+        return <span className="inline-flex items-center text-amber-600 font-medium"><AlertTriangle className="w-4 h-4 mr-1" /> {status}</span>;
       case 'DEGRADED':
       case 'INVALID':
       case 'MIGRATION_REQUIRED':
       case 'BLOCKED':
-        return <span className="inline-flex items-center text-red-600"><ShieldAlert className="w-4 h-4 mr-1" /> {status}</span>;
+        return <span className="inline-flex items-center text-red-600 font-medium"><ShieldAlert className="w-4 h-4 mr-1" /> {status}</span>;
       default:
-        return <span className="text-gray-500">{status}</span>;
+        return <span className="text-gray-500 font-medium">{status}</span>;
     }
   };
 
@@ -109,7 +111,10 @@ export default function TenantHealthPanel({ tenantId }: Props) {
                <tbody className="divide-y divide-gray-100">
                   {health.moduleHealth.map(m => (
                      <tr key={m.moduleCode}>
-                        <td className="px-3 py-2 font-medium text-gray-900">{m.moduleCode}</td>
+                        <td className="px-3 py-2">
+                           <div className="font-medium text-gray-900">{m.moduleCode}</div>
+                           {m.note && <div className="text-xs text-gray-500 mt-0.5">{m.note}</div>}
+                        </td>
                         <td className="px-3 py-2">{renderStatus(m.status)}</td>
                         <td className="px-3 py-2">{m.entitlement ? 'Yes' : 'No'}</td>
                         <td className="px-3 py-2">{m.compatibility}</td>

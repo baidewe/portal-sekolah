@@ -12,6 +12,8 @@ import {
   getMasterCurriculumConfig, getCurriculumConfig
 } from '../../domains/academic/services';
 import { useVirtualMode } from '../../contexts/VirtualModeContext';
+import { useTenant } from '../../foundation/tenant/TenantContext';
+import { usePeriod } from '../../contexts/PeriodContext';
 import { ExamRoom, ExamSchedule } from '../../domains/academic/types';
 
 export default function ExamManagementPanel({ 
@@ -127,6 +129,9 @@ function ExamRoomsManager({
   onQuickPrint: (roomId: string, docType: 'denah_ruangan' | 'label_meja' | 'berita_acara' | 'jadwal_ruangan') => void 
 }) {
   const { isVirtualMode, vMaster, vUsers } = useVirtualMode();
+  const { activeTenant } = useTenant();
+  const { viewingYear, viewingSemester } = usePeriod();
+  const tenantId = activeTenant?.id || '';
   const defaultClassesList = ['X', 'XI-IPA', 'XII-IPA', 'XI-IPS', 'XII-IPS'];
   const [rooms, setRooms] = useState<ExamRoom[]>([]);
   const [students, setStudents] = useState<any[]>([]);
@@ -163,7 +168,7 @@ function ExamRoomsManager({
     setLoading(true);
     try {
       try {
-        const rs = await getExamRooms();
+        const rs = await getExamRooms(tenantId || undefined);
         setRooms(rs || []);
       } catch (err) {
         console.warn('Error loading exam rooms:', err);
@@ -237,7 +242,7 @@ function ExamRoomsManager({
       // 6. Fetch Students from DB
       if (loadedStudents.length === 0) {
         try {
-          const res = await getStudents();
+          const res = await getStudents(tenantId || undefined);
           if (res.isSuccess && res.getValue()) {
             loadedStudents = res.getValue();
           }
@@ -486,6 +491,7 @@ function ExamRoomsManager({
 
     try {
       await saveExamRoom({
+        ...(tenantId ? { tenantId } : {}),
         name: newRoomName,
         capacity,
         format: formatStr,
@@ -494,7 +500,7 @@ function ExamRoomsManager({
         numberingFlow,
         layout: generatedLayout,
         students: allocatedStudents
-      });
+      } as any);
 
       // Reset form
       setNewRoomName('');
@@ -1297,6 +1303,9 @@ function ExamSchedulesManager({
   initialClasses?: string[];
 }) {
   const { isVirtualMode, vMaster, vUsers } = useVirtualMode();
+  const { activeTenant } = useTenant();
+  const { viewingYear, viewingSemester } = usePeriod();
+  const tenantId = activeTenant?.id || '';
   const [schedules, setSchedules] = useState<ExamSchedule[]>([]);
   const [rooms, setRooms] = useState<ExamRoom[]>([]);
   const [teachers, setTeachers] = useState<any[]>([]);
@@ -1322,12 +1331,12 @@ function ExamSchedulesManager({
     setLoading(true);
     try {
       // 1. Fetch Rooms & Schedules
-      const rs = await getExamRooms();
+      const rs = await getExamRooms(tenantId || undefined);
       setRooms(rs || []);
       if (rs && rs.length > 0 && !targetRoomId) {
         setTargetRoomId(rs[0].id as string);
       }
-      const sc = await getExamSchedules();
+      const sc = await getExamSchedules(tenantId || undefined);
       setSchedules(sc || []);
 
       // 2. Fetch Strictly REAL Teachers from Database & System (No fake fallback dummy data)
@@ -1371,7 +1380,7 @@ function ExamSchedulesManager({
 
       // C. From Database Users by Role
       try {
-        const res = await getUsersByRoles(['teacher', 'curriculum', 'admin', 'super_admin', 'tu']);
+        const res = await getUsersByRoles(['teacher', 'curriculum', 'admin', 'super_admin', 'tu'], tenantId || undefined);
         if (res.isSuccess && Array.isArray(res.getValue())) {
           res.getValue().forEach((u: any) => {
             const uid = u.uid || u.id;
@@ -1539,6 +1548,7 @@ function ExamSchedulesManager({
         for (const ses of sessions) {
           const teacher = teachers.find(t => t.uid === ses.supervisorId);
           await saveExamSchedule({
+            ...(tenantId ? { tenantId } : {}),
             date,
             sessionName: ses.sessionName,
             startTime: ses.startTime,
@@ -1550,9 +1560,9 @@ function ExamSchedulesManager({
             supervisorId: ses.supervisorId,
             supervisorName: teacher?.name || 'Pengawas',
             status: 'draft',
-            academicYear: '2024/2025',
-            semester: 'Ganjil'
-          });
+            academicYear: viewingYear?.name || String(new Date().getFullYear()),
+            semester: viewingSemester?.name || 'Aktif'
+          } as any);
           countSaved++;
         }
       }
@@ -2022,6 +2032,13 @@ export function ExamPrintCenter({
   initialRoomId?: string | null;
   initialDocType?: 'berita_acara' | 'denah_ruangan' | 'label_meja' | 'jadwal_ruangan';
 }) {
+  const { activeTenant } = useTenant();
+  const { viewingYear, viewingSemester } = usePeriod();
+  const tenantId = activeTenant?.id || '';
+  const schoolNameDisplay = (activeTenant?.name || 'PORTAL SEKOLAH').toUpperCase();
+  const schoolNameTitle = activeTenant?.name || 'Sekolah';
+  const periodLabel = `Tahun Pelajaran ${viewingYear?.name || new Date().getFullYear()} • ${viewingSemester?.name ? `Semester ${viewingSemester.name}` : 'Semester Aktif'}`;
+
   const [schedules, setSchedules] = useState<ExamSchedule[]>([]);
   const [rooms, setRooms] = useState<ExamRoom[]>([]);
   const [dateFilter, setDateFilter] = useState('');
@@ -2036,14 +2053,14 @@ export function ExamPrintCenter({
   }, [initialRoomId, initialDocType]);
 
   useEffect(() => {
-    getExamSchedules().then(s => setSchedules(s));
-    getExamRooms().then(r => {
+    getExamSchedules(tenantId || undefined).then(s => setSchedules(s));
+    getExamRooms(tenantId || undefined).then(r => {
       setRooms(r);
       if (!roomFilter && r.length > 0 && !initialRoomId) {
         setRoomFilter(r[0].id as string);
       }
     });
-  }, []);
+  }, [tenantId]);
 
   const handlePrint = () => {
     window.print();
@@ -2125,9 +2142,9 @@ export function ExamPrintCenter({
                   <div className="flex items-center gap-6 border-b-2 border-black pb-4 mb-6">
                     <img src="/logo.png" alt="Logo Sekolah" className="w-20 h-20 object-contain" />
                     <div className="flex-1 text-center pr-26">
-                      <h2 className="font-bold text-lg tracking-wider uppercase">SMAS ISLAM DIPONEGORO WAGIR</h2>
+                      <h2 className="font-bold text-lg tracking-wider uppercase">{schoolNameDisplay}</h2>
                       <h1 className="font-black text-xl uppercase mt-0.5">DENAH TEMPAT DUDUK PESERTA UJIAN</h1>
-                      <p className="text-xs text-gray-600">Tahun Ajaran 2024/2025 • Semester Ganjil</p>
+                      <p className="text-xs text-gray-600">{periodLabel}</p>
                     </div>
                   </div>
 
@@ -2212,7 +2229,7 @@ export function ExamPrintCenter({
                       <p className="font-bold underline">( _________________________ )</p>
                     </div>
                     <div className="text-center">
-                      <p className="mb-14">Wagir, ....................................<br />Pengawas Ruang</p>
+                      <p className="mb-14">Tanggal, ....................................<br />Pengawas Ruang</p>
                       <p className="font-bold underline">( _________________________ )</p>
                     </div>
                   </div>
@@ -2246,9 +2263,9 @@ export function ExamPrintCenter({
                   <div className="flex items-center gap-6 border-b-2 border-black pb-4 mb-6">
                     <img src="/logo.png" alt="Logo Sekolah" className="w-16 h-16 object-contain" />
                     <div className="flex-1 text-center pr-22">
-                      <h2 className="font-bold text-base tracking-wider uppercase">SMAS ISLAM DIPONEGORO WAGIR</h2>
+                      <h2 className="font-bold text-base tracking-wider uppercase">{schoolNameDisplay}</h2>
                       <h1 className="font-black text-xl uppercase mt-0.5">JADWAL PELAKSANAAN UJIAN RUANGAN</h1>
-                      <p className="text-xs text-gray-600">Tahun Pelajaran 2024/2025 • Semester Ganjil</p>
+                      <p className="text-xs text-gray-600">{periodLabel}</p>
                     </div>
                   </div>
 
@@ -2314,11 +2331,11 @@ export function ExamPrintCenter({
                   {/* Signatures */}
                   <div className="flex justify-between text-xs pt-4 px-4">
                     <div className="text-center">
-                      <p className="mb-14">Mengetahui,<br />Kepala SMAS Islam Diponegoro Wagir</p>
+                      <p className="mb-14">Mengetahui,<br />Kepala {schoolNameTitle}</p>
                       <p className="font-bold underline">( _________________________ )</p>
                     </div>
                     <div className="text-center">
-                      <p className="mb-14">Wagir, ....................................<br />Ketua Panitia Ujian</p>
+                      <p className="mb-14">Tanggal, ....................................<br />Ketua Panitia Ujian</p>
                       <p className="font-bold underline">( _________________________ )</p>
                     </div>
                   </div>
@@ -2355,7 +2372,7 @@ export function ExamPrintCenter({
                           <div className="flex items-center gap-1.5">
                             <img src="/logo.png" alt="Logo Sekolah" className="w-5 h-5 object-contain" />
                             <span className="text-[10px] font-bold uppercase tracking-wider text-gray-600">
-                              SMAS ISLAM DIPONEGORO WAGIR
+                              {schoolNameDisplay}
                             </span>
                           </div>
                           <span className="text-xs font-black px-2 py-0.5 bg-black text-white rounded">
@@ -2405,9 +2422,9 @@ export function ExamPrintCenter({
                   <div className="flex items-center gap-6 border-b-2 border-black pb-4 mb-6">
                     <img src="/logo.png" alt="Logo Sekolah" className="w-16 h-16 object-contain" />
                     <div className="flex-1 text-center pr-22">
-                      <h2 className="font-bold text-base tracking-wider uppercase">SMAS ISLAM DIPONEGORO WAGIR</h2>
+                      <h2 className="font-bold text-base tracking-wider uppercase">{schoolNameDisplay}</h2>
                       <h1 className="font-black text-xl uppercase mt-0.5">BERITA ACARA & DAFTAR HADIR UJIAN</h1>
-                      <p className="text-xs text-gray-600">Tahun Pelajaran 2024/2025 • Semester Ganjil</p>
+                      <p className="text-xs text-gray-600">{periodLabel}</p>
                     </div>
                   </div>
 

@@ -10,6 +10,7 @@ interface PeriodContextType {
   isReadOnly: boolean;
   setViewingContext: (year: AcademicYear | null, semester: AcademicSemesterMaster | null) => void;
   resetToActive: () => void;
+  refreshPeriod: () => Promise<void>;
   loading: boolean;
 }
 
@@ -28,7 +29,7 @@ export function PeriodProvider({ children }: { children: ReactNode }) {
     fetchActivePeriod();
   }, []);
 
-  const fetchActivePeriod = async () => {
+  const fetchActivePeriod = async (syncViewing = false) => {
     setLoading(true);
     const res = await periodContextService.getActivePeriod();
     if (res.isSuccess) {
@@ -36,11 +37,15 @@ export function PeriodProvider({ children }: { children: ReactNode }) {
       setActiveYear(academicYear);
       setActiveSemester(semester);
       
-      // Default viewing to active
-      if (!viewingYear) setViewingYear(academicYear);
-      if (!viewingSemester) setViewingSemester(semester);
+      // Default viewing to active (or force sync on refresh after activation)
+      if (syncViewing || !viewingYear) setViewingYear(academicYear);
+      if (syncViewing || !viewingSemester) setViewingSemester(semester);
     }
     setLoading(false);
+  };
+
+  const refreshPeriod = async () => {
+    await fetchActivePeriod(true);
   };
 
   const setViewingContext = (year: AcademicYear | null, semester: AcademicSemesterMaster | null) => {
@@ -67,6 +72,7 @@ export function PeriodProvider({ children }: { children: ReactNode }) {
       isReadOnly,
       setViewingContext,
       resetToActive,
+      refreshPeriod,
       loading
     }}>
       {children}

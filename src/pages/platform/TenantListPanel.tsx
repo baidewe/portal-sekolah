@@ -3,11 +3,19 @@ import { platformHubService } from '../../domains/platform/services';
 import { TenantSummary } from '../../domains/platform/types';
 import { Search, Filter, Plus, X, ShieldAlert, CheckCircle, Clock, AlertTriangle, Building, Eye, StopCircle, PlayCircle, ArrowLeft, Activity, Box, GitBranch, Shield, FileText, AlertCircle } from 'lucide-react';
 import TenantHealthPanel from './TenantHealthPanel';
+import PlatformIssuesPanel from './PlatformIssuesPanel';
+import PlatformAuditPanel from './PlatformAuditPanel';
+import { platformIssueService } from '../../foundation/health/PlatformIssueService';
 import { useAuth } from '../../contexts/AuthContext';
+import { PLATFORM_MODULE_CATALOG, PLAN_DEFAULT_MODULES } from '../../foundation/modules/moduleRegistry';
+import { moduleCatalogService, GlobalModuleStatusEntry } from '../../foundation/modules/ModuleCatalogService';
+import { isPlatformAdminUser, resolvePlatformRole } from '../../foundation/security/platformRoles';
+import { versionService } from '../../foundation/release/VersionService';
+import { PlatformRelease, ReleaseChannel } from '../../foundation/release/types';
 
 export default function TenantListPanel() {
   const { profile } = useAuth();
-  const isPlatformAdmin = profile?.role === 'platform_admin';
+  const isPlatformAdmin = isPlatformAdminUser(profile);
 
   const [tenants, setTenants] = useState<TenantSummary[]>([]);
 
@@ -256,27 +264,39 @@ export default function TenantListPanel() {
 
 function TenantDetailView({ tenant: initialTenant, onBack, onUpdate }: { tenant: TenantSummary, onBack: () => void, onUpdate: () => void }) {
   const { profile } = useAuth();
-  const isPlatformAdmin = profile?.role === 'platform_admin';
+  const isPlatformAdmin = isPlatformAdminUser(profile);
+  const platformRole = resolvePlatformRole(profile);
+  const canManageTech = platformRole === 'platform_admin' || platformRole === 'platform_engineer';
 
   const [activeTab, setActiveTab] = useState('overview');
   const [tenant, setTenant] = useState<TenantSummary>(initialTenant);
   const [isUpdating, setIsUpdating] = useState(false);
+  const [globalModuleStatus, setGlobalModuleStatus] = useState<Record<string, GlobalModuleStatusEntry>>({});
+  const [latestRelease, setLatestRelease] = useState<PlatformRelease | null>(null);
+  const [openIssuesCount, setOpenIssuesCount] = useState<number>(0);
+
+  const loadOpenIssueCount = () => {
+    platformIssueService.getAllIssues({ tenantId: initialTenant.id }).then((res) => {
+      if (res.isSuccess) {
+        const count = res.getValue().filter((i) => i.status === 'OPEN' || i.status === 'ACKNOWLEDGED').length;
+        setOpenIssuesCount(count);
+      }
+    });
+  };
 
   // Sync if prop changes
   useEffect(() => {
     setTenant(initialTenant);
   }, [initialTenant]);
 
-  const AVAILABLE_MODULES = [
-    { id: 'academic', name: 'Akademik', desc: 'Manajemen kurikulum, jadwal, dan nilai' },
-    { id: 'student', name: 'Kesiswaan', desc: 'Manajemen data siswa dan absensi' },
-    { id: 'teacher', name: 'Kepegawaian', desc: 'Manajemen guru dan staf' },
-    { id: 'admin', name: 'Administrasi', desc: 'Pengaturan dan tata usaha' },
-    { id: 'finance', name: 'Keuangan', desc: 'Manajemen SPP dan tagihan' },
-    { id: 'admission', name: 'PPDB', desc: 'Penerimaan Peserta Didik Baru' },
-    { id: 'ai', name: 'AI Features', desc: 'Fitur kecerdasan buatan EduOS' },
-    { id: 'reporting', name: 'Reporting', desc: 'Laporan lanjutan dan analitik' }
-  ];
+  useEffect(() => {
+    moduleCatalogService.getGlobalStatusMap().then(setGlobalModuleStatus);
+    const channel = (initialTenant.releaseChannel as ReleaseChannel) || ReleaseChannel.STABLE;
+    versionService.getLatestPlatformRelease(channel).then((res) => {
+      if (res.isSuccess) setLatestRelease(res.getValue());
+    });
+    loadOpenIssueCount();
+  }, [initialTenant.id, initialTenant.releaseChannel]);
 
   const handleToggleModule = async (moduleId: string) => {
     if (isUpdating) return;
@@ -290,6 +310,52 @@ function TenantDetailView({ tenant: initialTenant, onBack, onUpdate }: { tenant:
       const res = await platformHubService.updateTenantModules(tenant.id, newModules);
       if (res.isSuccess) {
         setTenant(prev => ({ ...prev, activeModules: newModules }));
+        onUpdate();
+      } else {
+        alert((res as any).getError());
+      }
+    } catch (e: any) {
+      alert(e.message);
+    } finally {
+      setIsUpdating(false);
+    }
+  };
+
+  const handleApplyPlanPreset = async () => {
+    if (isUpdating) return;
+    const planKey = (tenant.subscriptionPlan || 'free').toLowerCase();
+    const presetModules = PLAN_DEFAULT_MODULES[planKey] || PLAN_DEFAULT_MODULES.free;
+    if (!window.confirm(`Terapkan ${presetModules.length} modul bawaan paket "${tenant.subscriptionPlan.toUpperCase()}" untuk ${tenant.name}?`)) return;
+    setIsUpdating(true);
+    try {
+      const res = await platformHubService.updateTenantModules(tenant.id, presetModules);
+      if (res.isSuccess) {
+        setTenant(prev => ({ ...prev, activeModules: presetModules }));
+        onUpdate();
+      } else {
+        alert((res as any).getError());
+      }
+    } catch (e: any) {
+      alert(e.message);
+    } finally {
+      setIsUpdating(false);
+    }
+  };
+
+  const handleSuspendOrRestore = async () => {
+    if (isUpdating) return;
+    const isActive = tenant.status === 'ACTIVE';
+    const msg = isActive
+      ? `Yakin ingin membekukan (suspend) tenant ${tenant.name}?`
+      : `Yakin ingin mengaktifkan kembali tenant ${tenant.name}?`;
+    if (!window.confirm(msg)) return;
+    setIsUpdating(true);
+    try {
+      const res = isActive
+        ? await platformHubService.suspendTenant(tenant.id, 'Suspended by platform admin')
+        : await platformHubService.restoreTenant(tenant.id);
+      if (res.isSuccess) {
+        setTenant(prev => ({ ...prev, status: isActive ? 'SUSPENDED' : 'ACTIVE' }));
         onUpdate();
       } else {
         alert((res as any).getError());
@@ -348,13 +414,33 @@ function TenantDetailView({ tenant: initialTenant, onBack, onUpdate }: { tenant:
              </div>
           </div>
           <div className="flex items-center space-x-3">
-             <button className="px-4 py-2 bg-white border border-gray-300 text-gray-700 rounded-lg text-sm font-medium hover:bg-gray-50">Manage</button>
+             <button
+               type="button"
+               onClick={() => setActiveTab('modules')}
+               className="px-4 py-2 bg-white border border-gray-300 text-gray-700 rounded-lg text-sm font-medium hover:bg-gray-50"
+             >
+               Kelola Modul
+             </button>
              {isPlatformAdmin && (
                <>
                  {tenant.status === 'ACTIVE' ? (
-                    <button className="px-4 py-2 bg-red-50 border border-red-200 text-red-700 rounded-lg text-sm font-medium hover:bg-red-100">Suspend</button>
+                    <button
+                      type="button"
+                      disabled={isUpdating}
+                      onClick={handleSuspendOrRestore}
+                      className="px-4 py-2 bg-red-50 border border-red-200 text-red-700 rounded-lg text-sm font-medium hover:bg-red-100 disabled:opacity-50"
+                    >
+                      Suspend
+                    </button>
                  ) : (
-                    <button className="px-4 py-2 bg-green-50 border border-green-200 text-green-700 rounded-lg text-sm font-medium hover:bg-green-100">Restore</button>
+                    <button
+                      type="button"
+                      disabled={isUpdating}
+                      onClick={handleSuspendOrRestore}
+                      className="px-4 py-2 bg-green-50 border border-green-200 text-green-700 rounded-lg text-sm font-medium hover:bg-green-100 disabled:opacity-50"
+                    >
+                      Restore
+                    </button>
                  )}
                </>
              )}
@@ -405,8 +491,8 @@ function TenantDetailView({ tenant: initialTenant, onBack, onUpdate }: { tenant:
                    <div className="space-y-3">
                       <div className="flex justify-between py-2 border-b border-gray-100"><span className="text-gray-500">Current Version</span><span className="font-medium text-gray-900 font-mono">v{tenant.currentVersion}</span></div>
                       <div className="flex justify-between py-2 border-b border-gray-100"><span className="text-gray-500">Release Channel</span><span className="font-medium text-gray-900 uppercase">{tenant.releaseChannel}</span></div>
-                      <div className="flex justify-between py-2 border-b border-gray-100"><span className="text-gray-500">Health Status</span><span className="font-medium text-green-600">HEALTHY</span></div>
-                      <div className="flex justify-between py-2 border-b border-gray-100"><span className="text-gray-500">Open Issues</span><span className="font-medium text-gray-900">0</span></div>
+                      <div className="flex justify-between py-2 border-b border-gray-100"><span className="text-gray-500">Health Status</span><span className={`font-medium ${tenant.status === 'SUSPENDED' ? 'text-red-600' : openIssuesCount > 0 ? 'text-amber-600' : 'text-green-600'}`}>{tenant.status === 'SUSPENDED' ? 'BLOCKED' : openIssuesCount > 0 ? 'WARNING' : 'HEALTHY'}</span></div>
+                      <div className="flex justify-between py-2 border-b border-gray-100"><span className="text-gray-500">Open Issues</span><span className={`font-medium ${openIssuesCount > 0 ? 'text-red-600 font-bold' : 'text-gray-900'}`}>{openIssuesCount}</span></div>
                    </div>
                 </div>
              </div>
@@ -435,8 +521,10 @@ function TenantDetailView({ tenant: initialTenant, onBack, onUpdate }: { tenant:
                          disabled={isUpdating}
                       >
                          <option value="free">Free Tier</option>
+                         <option value="basic">Basic Plan</option>
                          <option value="standard">Standard Plan</option>
                          <option value="premium">Premium Plan</option>
+                         <option value="enterprise">Enterprise Plan</option>
                       </select>
                       {isUpdating && <span className="text-sm text-gray-500">Menyimpan...</span>}
                    </div>
@@ -445,22 +533,66 @@ function TenantDetailView({ tenant: initialTenant, onBack, onUpdate }: { tenant:
           )}
           {activeTab === 'modules' && (
              <div>
-                <div className="mb-6">
-                   <h3 className="font-bold text-gray-900 text-lg mb-1">Manajemen Akses Modul</h3>
-                   <p className="text-sm text-gray-500">Pilih modul (entitlements) apa saja yang bisa diakses oleh tenant ini.</p>
+                <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                   <div>
+                      <h3 className="font-bold text-gray-900 text-lg mb-1">Manajemen Akses Modul</h3>
+                      <p className="text-sm text-gray-500">
+                        Pilih modul (entitlements) yang aktif untuk tenant ini. Perubahan langsung berlaku pada guard akses di portal sekolah.
+                      </p>
+                   </div>
+                   <button
+                      type="button"
+                      onClick={handleApplyPlanPreset}
+                      disabled={isUpdating}
+                      className="px-3.5 py-2 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg whitespace-nowrap disabled:opacity-50"
+                   >
+                      Reset Sesuai Paket ({tenant.subscriptionPlan.toUpperCase()})
+                   </button>
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                   {AVAILABLE_MODULES.map(module => {
+                   {PLATFORM_MODULE_CATALOG.map(module => {
                       const isEnabled = tenant.activeModules.includes(module.id);
+                      const globalStatus = globalModuleStatus[module.id]?.status || 'ACTIVE';
                       return (
-                         <div key={module.id} className={`p-4 rounded-xl border transition-colors flex justify-between items-center ${isEnabled ? 'bg-indigo-50 border-indigo-200' : 'bg-white border-gray-200'}`}>
+                         <div key={module.id} className={`p-4 rounded-xl border transition-colors flex justify-between items-center gap-3 ${isEnabled ? 'bg-indigo-50 border-indigo-200' : 'bg-white border-gray-200'}`}>
                             <div>
-                               <div className="font-bold text-gray-900">{module.name}</div>
+                               <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-bold text-gray-900">{module.name}</span>
+                                  <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-white/80 border border-gray-200 text-gray-500">{module.id}</span>
+                                  {globalStatus === 'MAINTENANCE' && (
+                                     <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300">
+                                        GLOBAL MAINTENANCE
+                                     </span>
+                                  )}
+                                  {globalStatus === 'ARCHIVED' && (
+                                     <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 border border-slate-300">
+                                        GLOBAL ARCHIVED
+                                     </span>
+                                  )}
+                                  {globalStatus === 'BETA' && (
+                                     <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-100 text-blue-700 border border-blue-200">
+                                        BETA
+                                     </span>
+                                  )}
+                               </div>
                                <div className="text-sm text-gray-500 mt-0.5">{module.desc}</div>
+                               {globalStatus === 'MAINTENANCE' && isEnabled && (
+                                  <div className="text-[11px] text-amber-700 mt-1 font-medium">
+                                     Dijeda sementara oleh Kontrol Modul Global (langganan sekolah tetap tersimpan).
+                                  </div>
+                               )}
+                               {module.dependencies.length > 0 && (
+                                  <div className="text-[11px] text-gray-400 mt-1">
+                                     Ketergantungan: {module.dependencies.join(', ')}
+                                  </div>
+                               )}
                             </div>
                             <button
+                               type="button"
                                onClick={() => handleToggleModule(module.id)}
                                disabled={isUpdating}
+                               aria-pressed={isEnabled}
+                               aria-label={`Toggle modul ${module.name}`}
                                className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-indigo-600 focus:ring-offset-2 ${isEnabled ? 'bg-indigo-600' : 'bg-gray-200'} ${isUpdating ? 'opacity-50 cursor-not-allowed' : ''}`}
                             >
                                <span className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${isEnabled ? 'translate-x-5' : 'translate-x-0'}`} />
@@ -471,29 +603,118 @@ function TenantDetailView({ tenant: initialTenant, onBack, onUpdate }: { tenant:
                 </div>
              </div>
           )}
-          {activeTab === 'release' && (
-             <div className="text-center py-10 text-gray-500">
-                <GitBranch className="w-12 h-12 text-gray-300 mx-auto mb-3" />
-                <h3 className="text-lg font-medium text-gray-900">Release Panel</h3>
-                <p className="mt-1">Status pembaruan rilis: Current v{tenant.currentVersion}. (No updates available)</p>
-             </div>
-          )}
+          {activeTab === 'release' && (() => {
+             const latestVer = latestRelease?.version || tenant.currentVersion;
+             const isOutdated = versionService.compareVersions(latestVer, tenant.currentVersion) > 0;
+             const handleSyncVersion = async () => {
+               if (!latestRelease || isUpdating) return;
+               setIsUpdating(true);
+               try {
+                 const res = await platformHubService.updateTenantVersion(
+                   tenant.id,
+                   latestRelease.version,
+                   latestRelease.releaseChannel
+                 );
+                 if (res.isFailure) {
+                   alert(res.getError());
+                 } else {
+                   setTenant((prev) => ({
+                     ...prev,
+                     currentVersion: latestRelease.version,
+                     releaseChannel: latestRelease.releaseChannel,
+                   }));
+                   onUpdate();
+                 }
+               } finally {
+                 setIsUpdating(false);
+               }
+             };
+
+             return (
+               <div className="space-y-5">
+                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-xl border border-gray-200 bg-gray-50">
+                   <div>
+                     <h3 className="text-lg font-bold text-gray-900 flex items-center gap-2">
+                       <GitBranch className="w-5 h-5 text-indigo-600" />
+                       Status Rilis Tenant
+                     </h3>
+                     <p className="text-sm text-gray-500 mt-1">
+                       Perbandingan versi tenant saat ini dengan rilis aktif pada channel <strong>{tenant.releaseChannel}</strong>.
+                     </p>
+                   </div>
+                   <div>
+                     {latestRelease?.maintenanceMode ? (
+                       <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                         <AlertTriangle className="w-3.5 h-3.5 mr-1" /> GLOBAL MAINTENANCE
+                       </span>
+                     ) : isOutdated ? (
+                       <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-orange-100 text-orange-800 border border-orange-200">
+                         <Clock className="w-3.5 h-3.5 mr-1" /> PEMBARUAN TERSEDIA
+                       </span>
+                     ) : (
+                       <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                         <CheckCircle className="w-3.5 h-3.5 mr-1" /> VERSI TERKINI
+                       </span>
+                     )}
+                   </div>
+                 </div>
+
+                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                   <div className="p-4 rounded-xl border border-gray-200 bg-white">
+                     <div className="text-xs font-semibold uppercase tracking-wider text-gray-500">Versi Tenant Saat Ini</div>
+                     <div className="text-2xl font-bold font-mono text-gray-900 mt-1">v{tenant.currentVersion}</div>
+                     <div className="text-xs text-gray-500 mt-1">Channel: {tenant.releaseChannel}</div>
+                   </div>
+                   <div className="p-4 rounded-xl border border-gray-200 bg-white">
+                     <div className="text-xs font-semibold uppercase tracking-wider text-gray-500">Rilis Aktif Platform</div>
+                     <div className="text-2xl font-bold font-mono text-indigo-700 mt-1">
+                       {latestRelease ? `v${latestRelease.version}` : `v${tenant.currentVersion}`}
+                     </div>
+                     <div className="text-xs text-gray-500 mt-1">
+                       {latestRelease
+                         ? `Build #${latestRelease.buildNumber} • Dipublikasikan ${new Date(latestRelease.releaseDate || latestRelease.createdAt).toLocaleDateString('id-ID')}`
+                         : 'Belum ada rilis resmi pada channel ini'}
+                     </div>
+                   </div>
+                 </div>
+
+                 {latestRelease?.releaseNotes && (
+                   <div className="p-4 rounded-xl border border-slate-200 bg-slate-50">
+                     <div className="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-1.5">
+                       Catatan Rilis v{latestRelease.version}
+                     </div>
+                     <p className="text-sm text-gray-700 whitespace-pre-wrap">{latestRelease.releaseNotes}</p>
+                   </div>
+                 )}
+
+                 {canManageTech && isOutdated && latestRelease && (
+                   <div className="flex justify-end">
+                     <button
+                       type="button"
+                       disabled={isUpdating}
+                       onClick={handleSyncVersion}
+                       className="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-semibold hover:bg-indigo-700 disabled:opacity-50"
+                     >
+                       {isUpdating ? 'Menyimpan...' : `Sinkronkan Tenant ke v${latestRelease.version}`}
+                     </button>
+                   </div>
+                 )}
+               </div>
+             );
+          })()}
           {activeTab === 'health' && (
              <TenantHealthPanel tenantId={tenant.id} />
           )}
           {activeTab === 'issues' && (
-             <div className="text-center py-10 text-gray-500">
-                <AlertCircle className="w-12 h-12 text-gray-300 mx-auto mb-3" />
-                <h3 className="text-lg font-medium text-gray-900">Issues Panel</h3>
-                <p className="mt-1">Belum ada issue yang terlaporkan.</p>
-             </div>
+             <PlatformIssuesPanel
+               tenantId={tenant.id}
+               tenantName={tenant.name}
+               compact
+               onChanged={loadOpenIssueCount}
+             />
           )}
           {activeTab === 'audit' && (
-             <div className="text-center py-10 text-gray-500">
-                <FileText className="w-12 h-12 text-gray-300 mx-auto mb-3" />
-                <h3 className="text-lg font-medium text-gray-900">Audit Panel</h3>
-                <p className="mt-1">Log aktivitas spesifik pada tenant ini.</p>
-             </div>
+             <PlatformAuditPanel tenantId={tenant.id} compact />
           )}
        </div>
     </div>

@@ -1,102 +1,245 @@
 import React, { useState, useEffect } from 'react';
-import { Users, BookOpen, Activity, LayoutDashboard, Megaphone, DollarSign, FileText, CheckCircle2, ShieldAlert, ShieldCheck, Clock } from 'lucide-react';
-import { collection, query, where, getDocs, onSnapshot, orderBy } from 'firebase/firestore';
+import { Users, BookOpen, LayoutDashboard, Megaphone, DollarSign, CheckCircle2, Trash2 } from 'lucide-react';
+import { collection, query, where, getDocs, orderBy, addDoc, deleteDoc, doc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTenant } from '../../foundation/tenant/TenantContext';
+import { getCurriculumConfig, getMasterCurriculumConfig } from '../../domains/academic/services';
 
 import AdmissionAdminPanel from './admission/AdmissionAdminPanel';
-import TenantModulesPanel from './TenantModulesPanel';
 import WebsiteAdminPanel from './website/WebsiteAdminPanel';
 import SupervisorDashboardTab from './supervision/SupervisorDashboardTab';
+import SetupChecklistWidget from '../../components/onboarding/SetupChecklistWidget';
+
+interface AnnouncementItem {
+  id: string;
+  text: string;
+  date: string;
+  createdAt?: number;
+  authorName?: string;
+}
+
+interface TeacherRealActivity {
+  id: string;
+  name: string;
+  attendanceCount: number;
+  rppCount: number;
+  lkpdCount: number;
+}
+
+function formatFlexibleDate(value: any): string {
+  if (!value) return '-';
+  if (typeof value?.toDate === 'function') {
+    return value.toDate().toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+  }
+  if (typeof value === 'number' || typeof value === 'string') {
+    const parsed = new Date(value);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+    }
+  }
+  return '-';
+}
 
 export default function AdminDashboard() {
-  const { entitlement } = useTenant();
-
-  const { activeRole, hasPermission } = useAuth();
-  const [activeTab, setActiveTab] = useState<'overview' | 'admission' | 'website' | 'supervision'>(activeRole === 'admission_staff' ? 'admission' : 'overview');
-  const [announcements, setAnnouncements] = useState([
-    { id: 1, text: 'Rapat evaluasi bulanan akan diadakan pada hari Jumat, pukul 13:00 WIB.', date: '12 Juli 2026' }
-  ]);
+  const { activeTenant, entitlement } = useTenant();
+  const { profile, activeRole, hasPermission } = useAuth();
+  const hasModule = (code: string) =>
+    !entitlement?.activeModules || entitlement.activeModules.includes(code);
+  const [activeTab, setActiveTab] = useState<'overview' | 'admission' | 'website' | 'supervision'>(
+    activeRole === 'admission_staff' ? 'admission' : 'overview'
+  );
+  const [announcements, setAnnouncements] = useState<AnnouncementItem[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [newAnnouncement, setNewAnnouncement] = useState('');
+  const [savingAnnouncement, setSavingAnnouncement] = useState(false);
 
-  // Stats
+  // Real Stats
   const [totalStudents, setTotalStudents] = useState(0);
   const [totalTeachers, setTotalTeachers] = useState(0);
   const [totalClasses, setTotalClasses] = useState(0);
   const [financialTotal, setFinancialTotal] = useState(0);
 
-  const [teachers, setTeachers] = useState<any[]>([]);
+  const [teacherActivities, setTeacherActivities] = useState<TeacherRealActivity[]>([]);
   const [payments, setPayments] = useState<any[]>([]);
 
   useEffect(() => {
-    // Fetch users (students and teachers)
-    const fetchUsers = async () => {
-      const qStudent = query(collection(db, 'users'), where('role', '==', 'student'));
-      const qTeacher = query(collection(db, 'users'), where('role', '==', 'teacher'));
-      
-      const [snapStudent, snapTeacher] = await Promise.all([
-        getDocs(qStudent),
-        getDocs(qTeacher)
-      ]);
-      
-      setTotalStudents(snapStudent.size);
-      setTotalTeachers(snapTeacher.size);
-      
-      const teacherData = snapTeacher.docs.map(doc => ({
-        id: doc.id,
-        ...doc.data(),
-        // Mock ketaatan data using uid string char code to make it look realistic but deterministic
-        kehadiran: (doc.id.charCodeAt(0) % 20) + 80, // 80-100%
-        rpp: (doc.id.charCodeAt(1) % 30) + 70, // 70-100%
-        lkpd: (doc.id.charCodeAt(2) % 40) + 60, // 60-100%
-      }));
-      setTeachers(teacherData);
-    };
+    let isMounted = true;
 
-    const fetchClasses = async () => {
-      const snap = await getDocs(collection(db, 'classes'));
-      setTotalClasses(snap.size > 0 ? snap.size : 15); // fallback if not populated
-    };
-
-    // Fetch payments for financial stats
-    const fetchPayments = async () => {
+    const fetchOverviewData = async () => {
       try {
-        const qPayments = query(collection(db, 'payments'), orderBy('createdAt', 'desc'));
-        const snapshot = await getDocs(qPayments);
-        const data: any[] = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-        setPayments(data);
-        
-        const total = data
-          .filter(p => p.status === 'approved')
-          .reduce((sum, p) => sum + (p.amount || 0), 0);
-        setFinancialTotal(total);
+        const [
+          snapStudent,
+          snapTeacher,
+          snapClassesCol,
+          masterConfigRes,
+          fallbackConfigRes,
+          snapPayments,
+          snapAnnouncements,
+          snapAttendanceLogs,
+          snapTeacherDocs,
+        ] = await Promise.all([
+          getDocs(query(collection(db, 'users'), where('role', '==', 'student'))).catch(() => null),
+          getDocs(query(collection(db, 'users'), where('role', '==', 'teacher'))).catch(() => null),
+          getDocs(collection(db, 'classes')).catch(() => null),
+          getMasterCurriculumConfig().catch(() => null),
+          getCurriculumConfig('master').catch(() => null),
+          getDocs(query(collection(db, 'payments'), orderBy('createdAt', 'desc'))).catch(() => null),
+          getDocs(collection(db, 'school_announcements')).catch(() => null),
+          getDocs(collection(db, 'attendance_logs')).catch(() => null),
+          getDocs(collection(db, 'teacher_documents')).catch(() => null),
+        ]);
+
+        if (!isMounted) return;
+
+        // 1. Students & Teachers (real counts)
+        setTotalStudents(snapStudent ? snapStudent.size : 0);
+        setTotalTeachers(snapTeacher ? snapTeacher.size : 0);
+
+        // 2. Classes (real count from active curriculum config or classes collection — no hardcoded fallback)
+        const configClasses =
+          (masterConfigRes?.isSuccess && masterConfigRes.getValue()?.classes) ||
+          (fallbackConfigRes?.isSuccess && fallbackConfigRes.getValue()?.classes) ||
+          [];
+        const realClassCount =
+          Array.isArray(configClasses) && configClasses.length > 0
+            ? configClasses.length
+            : snapClassesCol
+              ? snapClassesCol.size
+              : 0;
+        setTotalClasses(realClassCount);
+
+        // 3. Payments (real approved transactions)
+        const paymentData: any[] = snapPayments
+          ? snapPayments.docs.map((d) => ({ id: d.id, ...d.data() }))
+          : [];
+        setPayments(paymentData);
+        const approvedTotal = paymentData
+          .filter((p) => p.status === 'approved')
+          .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+        setFinancialTotal(approvedTotal);
+
+        // 4. Announcements (real data from school_announcements — zero dummy defaults)
+        const annList: AnnouncementItem[] = snapAnnouncements
+          ? snapAnnouncements.docs
+              .map((d) => {
+                const data: any = d.data();
+                return {
+                  id: d.id,
+                  text: String(data.text || ''),
+                  date: data.date || formatFlexibleDate(data.createdAt),
+                  createdAt: Number(data.createdAt) || 0,
+                  authorName: data.authorName || '',
+                  tenantId: data.tenantId,
+                };
+              })
+              .filter((a: any) => a.text && (!activeTenant?.id || !a.tenantId || a.tenantId === activeTenant.id))
+              .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+          : [];
+        setAnnouncements(annList);
+
+        // 5. Teacher Real Activity (real attendance_logs + teacher_documents only — no mock percentages)
+        const attendanceByTeacher: Record<string, number> = {};
+        if (snapAttendanceLogs) {
+          snapAttendanceLogs.docs.forEach((d) => {
+            const data: any = d.data();
+            const tid = data.teacherId;
+            if (tid) attendanceByTeacher[tid] = (attendanceByTeacher[tid] || 0) + 1;
+          });
+        }
+
+        const rppByTeacher: Record<string, number> = {};
+        const lkpdByTeacher: Record<string, number> = {};
+        if (snapTeacherDocs) {
+          snapTeacherDocs.docs.forEach((d) => {
+            const data: any = d.data();
+            const tid = data.teacherId;
+            if (!tid) return;
+            const kind = String(data.jenis || data.type || '').toUpperCase();
+            if (kind.includes('RPP') || kind.includes('MODUL')) {
+              rppByTeacher[tid] = (rppByTeacher[tid] || 0) + 1;
+            } else if (kind.includes('LKPD')) {
+              lkpdByTeacher[tid] = (lkpdByTeacher[tid] || 0) + 1;
+            }
+          });
+        }
+
+        const realTeacherRows: TeacherRealActivity[] = snapTeacher
+          ? snapTeacher.docs
+              .map((d) => {
+                const data: any = d.data();
+                const uid = data.uid || d.id;
+                return {
+                  id: d.id,
+                  name: data.name || data.displayName || data.email || 'Guru',
+                  attendanceCount: (attendanceByTeacher[uid] || 0) + (uid !== d.id ? attendanceByTeacher[d.id] || 0 : 0),
+                  rppCount: (rppByTeacher[uid] || 0) + (uid !== d.id ? rppByTeacher[d.id] || 0 : 0),
+                  lkpdCount: (lkpdByTeacher[uid] || 0) + (uid !== d.id ? lkpdByTeacher[d.id] || 0 : 0),
+                };
+              })
+              .filter((row) => row.attendanceCount > 0 || row.rppCount > 0 || row.lkpdCount > 0)
+              .sort(
+                (a, b) =>
+                  b.attendanceCount + b.rppCount + b.lkpdCount -
+                  (a.attendanceCount + a.rppCount + a.lkpdCount)
+              )
+          : [];
+        setTeacherActivities(realTeacherRows);
       } catch (error) {
-        console.error("Error fetching payments:", error);
+        console.error('Error loading admin overview data:', error);
       }
     };
 
-    fetchUsers();
-    fetchClasses();
-    fetchPayments();
+    fetchOverviewData();
 
     return () => {
+      isMounted = false;
     };
-  }, []);
+  }, [activeTenant?.id]);
 
-  const handleAdd = (e: React.FormEvent) => {
+  const handleAddAnnouncement = async (e: React.FormEvent) => {
     e.preventDefault();
-    if(newAnnouncement.trim()) {
-      setAnnouncements([{
-        id: Date.now(),
-        text: newAnnouncement,
-        date: new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })
-      }, ...announcements]);
+    const trimmed = newAnnouncement.trim();
+    if (!trimmed) return;
+    setSavingAnnouncement(true);
+    try {
+      const now = Date.now();
+      const dateStr = new Date(now).toLocaleDateString('id-ID', {
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+      });
+      const payload: Record<string, any> = {
+        text: trimmed,
+        date: dateStr,
+        createdAt: now,
+        authorId: profile?.uid || '',
+        authorName: profile?.name || 'Kepala Sekolah',
+      };
+      if (activeTenant?.id) payload.tenantId = activeTenant.id;
+
+      const docRef = await addDoc(collection(db, 'school_announcements'), payload);
+      setAnnouncements((prev) => [{ id: docRef.id, text: trimmed, date: dateStr, createdAt: now, authorName: payload.authorName }, ...prev]);
       setNewAnnouncement('');
       setShowForm(false);
+    } catch (error) {
+      console.error('Error saving announcement:', error);
+      alert('Gagal menyimpan pengumuman ke database.');
+    } finally {
+      setSavingAnnouncement(false);
     }
   };
+
+  const handleDeleteAnnouncement = async (id: string) => {
+    try {
+      await deleteDoc(doc(db, 'school_announcements', id));
+      setAnnouncements((prev) => prev.filter((a) => a.id !== id));
+    } catch (error) {
+      console.error('Error deleting announcement:', error);
+    }
+  };
+
+  const approvedPayments = payments.filter((p) => p.status === 'approved').slice(0, 10);
 
   return (
     <div className="space-y-6 flex flex-col">
@@ -112,13 +255,15 @@ export default function AdminDashboard() {
           >
             Overview
           </button>
+          {hasModule('supervision') && (
           <button 
             onClick={() => setActiveTab('supervision')}
             className={`px-6 py-4 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap ${activeTab === 'supervision' ? 'border-blue-600 text-blue-700' : 'border-transparent text-gray-500 hover:text-gray-700 hover:bg-gray-50'}`}
           >
             Supervisi
           </button>
-          {hasPermission('admission:read') && (
+          )}
+          {hasPermission('admission:read') && hasModule('admission') && (
           <button 
             onClick={() => setActiveTab('admission')}
             className={`px-6 py-4 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap ${activeTab === 'admission' ? 'border-blue-600 text-blue-700' : 'border-transparent text-gray-500 hover:text-gray-700 hover:bg-gray-50'}`}
@@ -126,14 +271,22 @@ export default function AdminDashboard() {
             Dashboard PPDB
           </button>
           )}
+          {hasModule('website') && (
           <button 
             onClick={() => setActiveTab('website')}
             className={`px-6 py-4 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap ${activeTab === 'website' ? 'border-blue-600 text-blue-700' : 'border-transparent text-gray-500 hover:text-gray-700 hover:bg-gray-50'}`}
           >
             Website / CMS
           </button>
+          )}
         </div>
       </div>
+
+      <SetupChecklistWidget
+        currentRole="admin"
+        onNavigateTab={(tab) => setActiveTab(tab as any)}
+        supportedTabs={['overview', 'supervision', 'admission', 'website']}
+      />
 
       {activeTab === 'website' ? (
         <WebsiteAdminPanel />
@@ -159,16 +312,18 @@ export default function AdminDashboard() {
           </h3>
           <div className="flex-1 overflow-y-auto pr-2">
             <div className="space-y-3">
-              {payments.filter(p => p.status === 'approved').slice(0, 10).length > 0 ? (
-                payments.filter(p => p.status === 'approved').slice(0, 10).map((payment) => (
+              {approvedPayments.length > 0 ? (
+                approvedPayments.map((payment) => (
                   <div key={payment.id} className="flex justify-between items-center p-3 border border-gray-100 rounded-xl bg-gray-50">
                     <div>
-                      <p className="font-semibold text-gray-900 text-sm">{payment.type}</p>
-                      <p className="text-xs text-gray-500 mt-0.5">{payment.studentName} - {payment.createdAt?.toDate().toLocaleDateString('id-ID')}</p>
+                      <p className="font-semibold text-gray-900 text-sm">{payment.type || payment.title || 'Pembayaran'}</p>
+                      <p className="text-xs text-gray-500 mt-0.5">
+                        {payment.studentName || '-'} - {formatFlexibleDate(payment.createdAt)}
+                      </p>
                     </div>
                     <div className="text-right">
                       <span className="font-bold text-emerald-600 text-sm">
-                        +Rp {payment.amount.toLocaleString('id-ID')}
+                        +Rp {(Number(payment.amount) || 0).toLocaleString('id-ID')}
                       </span>
                     </div>
                   </div>
@@ -190,6 +345,7 @@ export default function AdminDashboard() {
               <span>Pengumuman Sekolah</span>
             </h3>
             <button 
+              type="button"
               onClick={() => setShowForm(!showForm)}
               className="text-sm font-medium text-blue-600 hover:text-blue-800 bg-blue-50 px-3 py-1 rounded-md"
             >
@@ -198,7 +354,7 @@ export default function AdminDashboard() {
           </div>
 
           {showForm && (
-            <form onSubmit={handleAdd} className="mb-4">
+            <form onSubmit={handleAddAnnouncement} className="mb-4">
               <textarea
                 value={newAnnouncement}
                 onChange={(e) => setNewAnnouncement(e.target.value)}
@@ -207,104 +363,86 @@ export default function AdminDashboard() {
                 required
               />
               <button 
-                type="submit" 
-                className="w-full bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-blue-700 transition-colors"
+                type="submit"
+                disabled={savingAnnouncement}
+                className="w-full bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-blue-700 transition-colors disabled:opacity-50"
               >
-                Kirim Pengumuman
+                {savingAnnouncement ? 'Menyimpan...' : 'Kirim Pengumuman'}
               </button>
             </form>
           )}
 
           <div className="flex-1 overflow-y-auto space-y-3 pr-2">
             {announcements.length > 0 ? announcements.map(ann => (
-              <div key={ann.id} className="p-4 border border-blue-100 rounded-xl bg-blue-50/50">
-                <p className="text-sm text-gray-800 font-medium">{ann.text}</p>
-                <span className="text-xs text-gray-500 mt-2 block">{ann.date}</span>
+              <div key={ann.id} className="p-4 border border-blue-100 rounded-xl bg-blue-50/50 flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-sm text-gray-800 font-medium">{ann.text}</p>
+                  <span className="text-xs text-gray-500 mt-1.5 block">{ann.date}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteAnnouncement(ann.id)}
+                  className="text-gray-400 hover:text-red-500 p-1 rounded"
+                  title="Hapus pengumuman"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
               </div>
             )) : (
               <div className="text-center py-8 text-gray-500 text-sm">
-                Belum ada pengumuman sekolah
+                Belum ada pengumuman sekolah.
               </div>
             )}
           </div>
         </div>
       </div>
 
-      {/* Statistik Ketaatan Guru */}
-      <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
-        <h3 className="text-lg font-bold text-gray-900 mb-4 flex items-center space-x-2">
-          <CheckCircle2 className="w-5 h-5 text-indigo-600" />
-          <span>Statistik Ketaatan Guru</span>
-        </h3>
-        <p className="text-sm text-gray-500 mb-6">
-          Pemantauan performa dan kedisiplinan guru dalam mengajar, serta pengumpulan administrasi (RPP & LKPD).
-        </p>
+      {/* Aktivitas Real Guru — hanya tampil jika sudah ada data absensi mengajar / RPP / LKPD real */}
+      {teacherActivities.length > 0 && (
+        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
+          <h3 className="text-lg font-bold text-gray-900 mb-2 flex items-center space-x-2">
+            <CheckCircle2 className="w-5 h-5 text-indigo-600" />
+            <span>Aktivitas Mengajar &amp; Perangkat Guru</span>
+          </h3>
+          <p className="text-sm text-gray-500 mb-5">
+            Rekap real berdasarkan jurnal absensi mengajar dan unggahan RPP/LKPD yang tersimpan di sistem.
+          </p>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead className="bg-gray-50 border-b border-gray-200">
-              <tr>
-                <th className="px-4 py-3 font-semibold text-gray-600">Nama Guru</th>
-                <th className="px-4 py-3 font-semibold text-gray-600 text-center">Kehadiran Mengajar</th>
-                <th className="px-4 py-3 font-semibold text-gray-600 text-center">Pengumpulan RPP</th>
-                <th className="px-4 py-3 font-semibold text-gray-600 text-center">Pengumpulan LKPD</th>
-                <th className="px-4 py-3 font-semibold text-gray-600 text-center">Kategori</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              {teachers.length > 0 ? (
-                teachers.map((t) => {
-                  const avg = (t.kehadiran + t.rpp + t.lkpd) / 3;
-                  let category = 'Baik';
-                  let colorClass = 'bg-green-100 text-green-800';
-                  
-                  if (avg < 70) {
-                    category = 'Perlu Evaluasi';
-                    colorClass = 'bg-red-100 text-red-800';
-                  } else if (avg < 85) {
-                    category = 'Cukup';
-                    colorClass = 'bg-yellow-100 text-yellow-800';
-                  } else if (avg >= 90) {
-                    category = 'Sangat Baik';
-                    colorClass = 'bg-emerald-100 text-emerald-800';
-                  }
-
-                  return (
-                    <tr key={t.id} className="hover:bg-gray-50 transition-colors">
-                      <td className="px-4 py-3 font-medium text-gray-900 flex items-center space-x-3">
-                        <div className="w-8 h-8 rounded-full bg-indigo-100 flex items-center justify-center text-indigo-700 font-bold text-xs">
-                          {t.name?.charAt(0).toUpperCase()}
-                        </div>
-                        <span>{t.name}</span>
-                      </td>
-                      <td className="px-4 py-3 text-center">
-                        <span className="font-medium">{t.kehadiran}%</span>
-                      </td>
-                      <td className="px-4 py-3 text-center">
-                        <span className="font-medium">{t.rpp}%</span>
-                      </td>
-                      <td className="px-4 py-3 text-center">
-                        <span className="font-medium">{t.lkpd}%</span>
-                      </td>
-                      <td className="px-4 py-3 text-center">
-                        <span className={`px-2.5 py-1 rounded-md text-xs font-semibold ${colorClass}`}>
-                          {category}
-                        </span>
-                      </td>
-                    </tr>
-                  );
-                })
-              ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-gray-50 border-b border-gray-200">
                 <tr>
-                  <td colSpan={5} className="text-center py-8 text-gray-500">
-                    Memuat data guru...
-                  </td>
+                  <th className="px-4 py-3 font-semibold text-gray-600">Nama Guru</th>
+                  <th className="px-4 py-3 font-semibold text-gray-600 text-center">Sesi Mengajar Tercatat</th>
+                  <th className="px-4 py-3 font-semibold text-gray-600 text-center">Dokumen RPP / Modul</th>
+                  <th className="px-4 py-3 font-semibold text-gray-600 text-center">Dokumen LKPD</th>
                 </tr>
-              )}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {teacherActivities.map((t) => (
+                  <tr key={t.id} className="hover:bg-gray-50 transition-colors">
+                    <td className="px-4 py-3 font-medium text-gray-900 flex items-center space-x-3">
+                      <div className="w-8 h-8 rounded-full bg-indigo-100 flex items-center justify-center text-indigo-700 font-bold text-xs">
+                        {t.name.charAt(0).toUpperCase()}
+                      </div>
+                      <span>{t.name}</span>
+                    </td>
+                    <td className="px-4 py-3 text-center font-medium text-gray-800">
+                      {t.attendanceCount} sesi
+                    </td>
+                    <td className="px-4 py-3 text-center font-medium text-gray-800">
+                      {t.rppCount} file
+                    </td>
+                    <td className="px-4 py-3 text-center font-medium text-gray-800">
+                      {t.lkpdCount} file
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
+      )}
         </>
       )}
     </div>

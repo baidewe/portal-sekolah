@@ -1,8 +1,49 @@
 import { db } from '../../lib/firebase';
 import { Result, ok, fail } from '../core/Result';
 import { TenantSubscription, SubscriptionPlan, TenantEntitlement } from './subscriptionTypes';
-import { doc, getDoc, collection, query, where, getDocs, addDoc } from 'firebase/firestore';
+import { doc, getDoc, collection, query, where, getDocs } from 'firebase/firestore';
 import { SecurityContext } from '../security/types';
+import { resolveTenantActiveModules } from '../modules/moduleRegistry';
+import { moduleCatalogService, GlobalModuleStatusEntry } from '../modules/ModuleCatalogService';
+
+function applyGlobalModulePolicy(
+  rawModules: string[],
+  globalStatusMap: Record<string, GlobalModuleStatusEntry>
+) {
+  const activeModules: string[] = [];
+  const maintenanceModules: string[] = [];
+  const archivedModules: string[] = [];
+  const betaModules: string[] = [];
+  const globalModuleMessages: Record<string, string> = {};
+
+  for (const mod of rawModules) {
+    const entry = globalStatusMap[mod];
+    const status = entry?.status || 'ACTIVE';
+    if (entry?.maintenanceMessage) {
+      globalModuleMessages[mod] = entry.maintenanceMessage;
+    }
+
+    if (status === 'MAINTENANCE') {
+      maintenanceModules.push(mod);
+    } else if (status === 'ARCHIVED') {
+      archivedModules.push(mod);
+    } else {
+      activeModules.push(mod);
+      if (status === 'BETA') {
+        betaModules.push(mod);
+      }
+    }
+  }
+
+  return {
+    subscribedModules: rawModules,
+    activeModules,
+    maintenanceModules,
+    archivedModules,
+    betaModules,
+    globalModuleMessages,
+  };
+}
 
 export class EntitlementService {
   /**
@@ -10,28 +51,49 @@ export class EntitlementService {
    */
   async getPublicAdmissionStatus(tenantId: string): Promise<Result<boolean>> {
     try {
-      const subQuery = query(collection(db, 'tenant_subscriptions'), where('tenantId', '==', tenantId));
-      const subSnap = await getDocs(subQuery);
-      if (subSnap.empty) {
-        return ok(true); // Legacy defaults to true
+      const [tenantSnap, subSnap, globalStatusMap] = await Promise.all([
+        getDoc(doc(db, 'tenants', tenantId)).catch(() => null),
+        getDocs(query(collection(db, 'tenant_subscriptions'), where('tenantId', '==', tenantId))).catch(() => null),
+        moduleCatalogService.getGlobalStatusMap(),
+      ]);
+
+      const admissionGlobalStatus = globalStatusMap['admission']?.status || 'ACTIVE';
+      if (admissionGlobalStatus === 'MAINTENANCE' || admissionGlobalStatus === 'ARCHIVED') {
+        return ok(false);
       }
-      const subscriptions = subSnap.docs.map(d => ({ id: d.id, ...d.data() } as any));
-      subscriptions.sort((a, b) => b.endDate - a.endDate);
-      const currentSub = subscriptions[0];
-      
-      const planDoc = await getDoc(doc(db, 'subscription_plans', currentSub.planId));
-      let activeModules: string[] = [];
-      if (planDoc.exists()) {
-        activeModules = planDoc.data().includedModules || [];
+
+      const tenantData = tenantSnap && tenantSnap.exists() ? tenantSnap.data() : null;
+      if (tenantData?.status === 'SUSPENDED' || tenantData?.status === 'ARCHIVED') {
+        return ok(false);
       }
-      return ok(activeModules.includes('admission') || activeModules.length === 0);
+
+      let planIncludedModules: unknown = undefined;
+      let planId: string | undefined = undefined;
+      if (subSnap && !subSnap.empty) {
+        const subscriptions = subSnap.docs.map(d => ({ id: d.id, ...d.data() } as any));
+        subscriptions.sort((a, b) => (b.endDate || 0) - (a.endDate || 0));
+        const currentSub = subscriptions[0];
+        planId = currentSub.planId;
+        if (planId) {
+          const planDoc = await getDoc(doc(db, 'subscription_plans', planId));
+          if (planDoc.exists()) {
+            planIncludedModules = planDoc.data().includedModules;
+          }
+        }
+      }
+
+      const rawModules = resolveTenantActiveModules(tenantData, planIncludedModules, planId);
+      const { activeModules } = applyGlobalModulePolicy(rawModules, globalStatusMap);
+      return ok(activeModules.includes('admission'));
     } catch (error: any) {
       return ok(false);
     }
   }
+
   /**
-   * Evaluates the entitlement status for a given tenant.
-   * If the tenant does not have a subscription, it defaults to a legacy (grandfathered) full-access state.
+   * Evaluates the entitlement status for a given tenant using the canonical SSOT:
+   * tenant.entitlements (explicit Platform HUB toggles) -> tenant.features -> plan.includedModules,
+   * then intersected with Global Module Control Plane status (`platform_modules`).
    */
   async getTenantEntitlement(tenantId: string, context: SecurityContext): Promise<Result<TenantEntitlement>> {
     // Basic context validation
@@ -40,86 +102,89 @@ export class EntitlementService {
     }
 
     try {
-      const subQuery = query(collection(db, 'tenant_subscriptions'), where('tenantId', '==', tenantId));
-      const subSnap = await getDocs(subQuery);
+      const [tenantSnap, subSnap, globalStatusMap] = await Promise.all([
+        getDoc(doc(db, 'tenants', tenantId)).catch(() => null),
+        getDocs(query(collection(db, 'tenant_subscriptions'), where('tenantId', '==', tenantId))),
+        moduleCatalogService.getGlobalStatusMap(),
+      ]);
+
+      const tenantData = tenantSnap && tenantSnap.exists() ? tenantSnap.data() : null;
+      const isTenantSuspended = tenantData?.status === 'SUSPENDED' || tenantData?.status === 'ARCHIVED';
 
       if (subSnap.empty) {
-        // Backward compatibility: Legacy tenants without a subscription get grandfathered full access.
-        // Or you can configure a default set of modules.
-        const defaultModules = ['academic', 'finance', 'parent', 'admission', 'supervision', 'document', 'reporting', 'ai', 'website', 'student', 'teacher', 'admin', 'tu'];
+        // Legacy tenant without subscription: still respects explicit tenant.entitlements / features if present
+        const rawModules = resolveTenantActiveModules(tenantData, undefined, 'enterprise');
+        const resolved = applyGlobalModulePolicy(rawModules, globalStatusMap);
         return ok({
           tenantId,
-          isSubscriptionActive: true,
-          isReadOnly: false,
-          activeModules: defaultModules,
-          isLegacy: true
+          isSubscriptionActive: !isTenantSuspended,
+          isReadOnly: isTenantSuspended,
+          ...resolved,
+          isLegacy: true,
         });
       }
 
-      // Find the most relevant subscription (for simplicity, we assume one active/latest subscription per tenant)
-      // Sort by descending endDate if multiple exist.
       const subscriptions = subSnap.docs.map(d => ({ id: d.id, ...d.data() } as any as TenantSubscription));
-      subscriptions.sort((a, b) => b.endDate - a.endDate);
+      subscriptions.sort((a, b) => (b.endDate || 0) - (a.endDate || 0));
       const currentSub = subscriptions[0];
 
       // Fetch the associated Plan
-      const planDoc = await getDoc(doc(db, 'subscription_plans', currentSub.planId));
+      const planDoc = currentSub.planId ? await getDoc(doc(db, 'subscription_plans', currentSub.planId)) : null;
       let plan: SubscriptionPlan | undefined;
-      let activeModules: string[] = [];
-
-      if (planDoc.exists()) {
+      if (planDoc && planDoc.exists()) {
         plan = { id: planDoc.id, ...planDoc.data() } as SubscriptionPlan;
-        activeModules = plan.includedModules || [];
       }
+
+      const rawModules = resolveTenantActiveModules(tenantData, plan?.includedModules, currentSub.planId);
+      const resolved = applyGlobalModulePolicy(rawModules, globalStatusMap);
 
       const now = Date.now();
       let isSubscriptionActive = false;
       let isReadOnly = false;
 
-      switch (currentSub.status) {
-        case 'ACTIVE':
-        case 'TRIAL':
-          if (now > currentSub.gracePeriodEndDate) {
+      if (isTenantSuspended) {
+        isSubscriptionActive = false;
+        isReadOnly = true;
+      } else {
+        switch (currentSub.status) {
+          case 'ACTIVE':
+          case 'TRIAL':
+            if (currentSub.gracePeriodEndDate && now > currentSub.gracePeriodEndDate) {
+              isSubscriptionActive = false;
+              isReadOnly = true;
+            } else {
+              isSubscriptionActive = true;
+              isReadOnly = false;
+            }
+            break;
+          case 'EXPIRING':
+            if (currentSub.gracePeriodEndDate && now > currentSub.gracePeriodEndDate) {
+              isSubscriptionActive = false;
+              isReadOnly = true;
+            } else {
+              isSubscriptionActive = true;
+              isReadOnly = false;
+            }
+            break;
+          case 'EXPIRED':
+          case 'SUSPENDED':
+          case 'CANCELLED':
+          case 'ARCHIVED':
+          default:
             isSubscriptionActive = false;
-            isReadOnly = true; // Hard expired after grace
-          } else if (now > currentSub.endDate) {
-            isSubscriptionActive = true;
-            isReadOnly = false; // Still in grace period, maybe display a warning
-          } else {
-            isSubscriptionActive = true;
-            isReadOnly = false;
-          }
-          break;
-        case 'EXPIRING':
-          if (now > currentSub.gracePeriodEndDate) {
-             isSubscriptionActive = false;
-             isReadOnly = true;
-          } else {
-             isSubscriptionActive = true;
-             isReadOnly = false;
-          }
-          break;
-        case 'EXPIRED':
-        case 'SUSPENDED':
-        case 'CANCELLED':
-        case 'ARCHIVED':
-          isSubscriptionActive = false;
-          isReadOnly = true;
-          break;
-        default:
-          isSubscriptionActive = false;
-          isReadOnly = true;
-          break;
+            isReadOnly = true;
+            break;
+        }
       }
 
       return ok({
         tenantId,
         isSubscriptionActive,
         isReadOnly,
-        activeModules,
+        ...resolved,
         plan,
         subscription: currentSub,
-        isLegacy: false
+        isLegacy: false,
       });
     } catch (error: any) {
       console.error("Error evaluating entitlement:", error);

@@ -3,6 +3,7 @@ import { collection, getDocs, doc, updateDoc, query, where } from 'firebase/fire
 import { db } from '../../lib/firebase';
 import { Globe, CheckCircle, Clock, XCircle, Search, ExternalLink } from 'lucide-react';
 import { TenantPublicProfile } from '../../domains/website/types';
+import { platformAuditService } from '../../foundation/audit/PlatformAuditService';
 
 export default function PlatformDomainsPanel() {
   const [profiles, setProfiles] = useState<TenantPublicProfile[]>([]);
@@ -36,6 +37,16 @@ export default function PlatformDomainsPanel() {
       await updateDoc(docRef, {
         'domainMappings.status': status,
         'domainMappings.verifiedAt': status === 'VERIFIED' || status === 'ACTIVE' ? Date.now() : null
+      });
+      await platformAuditService.log({
+        category: 'DOMAIN',
+        action: 'CUSTOM_DOMAIN_STATUS_UPDATED',
+        summary: `Mengubah status custom domain "${customDomain}" menjadi ${status}`,
+        severity: status === 'DISABLED' ? 'WARNING' : 'INFO',
+        tenantId,
+        targetId: customDomain,
+        targetLabel: customDomain,
+        metadata: { customDomain, status },
       });
       loadProfiles();
     } catch (e: any) {

@@ -13,6 +13,8 @@ import ParentDashboard from './parent/ParentDashboard';
 import Layout from '../components/Layout';
 import { PermissionGuard } from '../components/PermissionGuard';
 import { ModuleGuard } from '../components/ModuleGuard';
+import { OnboardingProvider } from '../contexts/OnboardingContext';
+import SchoolOnboardingWizard from '../components/onboarding/SchoolOnboardingWizard';
 
 export default function DashboardRouter() {
   const { profile, activeRole, hasPermission } = useAuth();
@@ -65,17 +67,22 @@ export default function DashboardRouter() {
             <ModuleGuard moduleCode="academic"><CurriculumDashboard /></ModuleGuard>
           </PermissionGuard>
         );
-      case 'admin': 
+      case 'admin':
+        return (
+          <PermissionGuard permission="dashboard:access" fallback={<div>Akses Ditolak</div>}>
+            <ModuleGuard moduleCode="admin"><AdminDashboard /></ModuleGuard>
+          </PermissionGuard>
+        );
       case 'admission_staff':
         return (
           <PermissionGuard permission="dashboard:access" fallback={<div>Akses Ditolak</div>}>
-            <AdminDashboard />
+            <ModuleGuard moduleCode="admission"><AdminDashboard /></ModuleGuard>
           </PermissionGuard>
         );
       case 'tu': 
         return (
           <PermissionGuard permission="dashboard:access" fallback={<div>Akses Ditolak</div>}>
-            <TUDashboard />
+            <ModuleGuard moduleCode="tu"><TUDashboard /></ModuleGuard>
           </PermissionGuard>
         );
       case 'parent': 
@@ -100,11 +107,14 @@ export default function DashboardRouter() {
   };
 
   return (
-    <Layout>
-      <Routes>
-        <Route path="/" element={getDashboardByRole()} />
-        {/* Add more nested routes for specific roles if needed here */}
-      </Routes>
-    </Layout>
+    <OnboardingProvider>
+      <Layout>
+        <SchoolOnboardingWizard />
+        <Routes>
+          <Route path="/" element={getDashboardByRole()} />
+          {/* Add more nested routes for specific roles if needed here */}
+        </Routes>
+      </Layout>
+    </OnboardingProvider>
   );
 }

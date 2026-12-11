@@ -49,12 +49,17 @@ export const getClasses = async (): Promise<Result<AcademicClass[]>> => {
   }
   return classesService.getAllResult();
 };
-export const getSchedules = async (): Promise<Result<AcademicSchedule[]>> => {
-  const activeYearRes = await periodContextService.getActiveAcademicYear();
-  if (activeYearRes.isSuccess && activeYearRes.getValue()) {
-    return schedulesService.getByFieldResult('academicYearId', activeYearRes.getValue()!.id!);
-  }
-  return schedulesService.getAllResult();
+export const getSchedules = async (tenantId?: string, yearIdOverride?: string): Promise<Result<AcademicSchedule[]>> => {
+  const activeYearRes = !yearIdOverride ? await periodContextService.getActiveAcademicYear() : null;
+  const targetYearId = yearIdOverride || (activeYearRes?.isSuccess && activeYearRes.getValue() ? activeYearRes.getValue()!.id! : '');
+  const allRes = await schedulesService.getAllResult();
+  if (allRes.isFailure) return allRes;
+  const list = allRes.getValue().filter((s: any) => {
+    const tenantOk = !tenantId || !s.tenantId || s.tenantId === tenantId;
+    const yearOk = !targetYearId || !s.academicYearId || s.academicYearId === targetYearId;
+    return tenantOk && yearOk;
+  });
+  return { isSuccess: true, isFailure: false, getValue: () => list } as any;
 };
 export const getAttendances = async (): Promise<Result<AcademicAttendance[]>> => {
   const activeYearRes = await periodContextService.getActiveAcademicYear();
@@ -109,49 +114,107 @@ export const updateCurriculumConfig = (yearId: string, data: Partial<AcademicCon
   return curriculumDataService.updateResult(yearId, data);
 };
 
-export const getAcademicCalendar = (): Promise<Result<AcademicCalendarData | null>> => curriculumCalendarService.getByIdResult('academic_calendar');
-export const updateAcademicCalendar = (data: Partial<AcademicCalendarData>): Promise<Result<AcademicCalendarData>> => {
-  return curriculumCalendarService.updateResult('academic_calendar', data);
+export const getAcademicCalendar = async (tenantId?: string): Promise<Result<AcademicCalendarData | null>> => {
+  if (tenantId) {
+    const scopedRes = await curriculumCalendarService.getByIdResult(`academic_calendar_${tenantId}`);
+    if (scopedRes.isSuccess && scopedRes.getValue()?.academic_calendar) {
+      return scopedRes;
+    }
+  }
+  return curriculumCalendarService.getByIdResult('academic_calendar');
+};
+export const updateAcademicCalendar = (
+  data: Partial<AcademicCalendarData>,
+  tenantId?: string
+): Promise<Result<AcademicCalendarData>> => {
+  const docId = tenantId ? `academic_calendar_${tenantId}` : 'academic_calendar';
+  const payload = tenantId ? ({ ...data, tenantId } as any) : data;
+  return curriculumCalendarService.updateResult(docId, payload);
 };
 
-// Batch operations
-export const replaceAllSchedules = async (newSchedules: AcademicSchedule[]): Promise<Result<void>> => {
+// Batch operations (Tenant & Academic-Year Scoped — NEVER wipes other years or other tenants!)
+export const replaceAllSchedules = async (
+  newSchedules: AcademicSchedule[],
+  options?: { tenantId?: string; academicYearId?: string; semesterId?: string }
+): Promise<Result<void>> => {
   try {
+    const activeYearRes = !options?.academicYearId ? await periodContextService.getActiveAcademicYear() : null;
+    const targetYearId =
+      options?.academicYearId ||
+      (activeYearRes?.isSuccess && activeYearRes.getValue() ? activeYearRes.getValue()!.id! : '');
+    const targetTenantId = options?.tenantId || '';
+    const targetSemesterId = options?.semesterId || '';
+
     const allRes = await schedulesService.getAll();
-    await Promise.all(allRes.map(doc => {
-      if(doc.id) return schedulesService.delete(doc.id);
-      return Promise.resolve();
-    }));
-    await Promise.all(newSchedules.map(s => schedulesService.create(s)));
+    const toDelete = allRes.filter((doc: any) => {
+      const tenantMatch = !targetTenantId || !doc.tenantId || doc.tenantId === targetTenantId;
+      const yearMatch = !targetYearId || !doc.academicYearId || doc.academicYearId === targetYearId;
+      return tenantMatch && yearMatch;
+    });
+
+    await Promise.all(
+      toDelete.map((doc) => {
+        if (doc.id) return schedulesService.delete(doc.id);
+        return Promise.resolve();
+      })
+    );
+
+    await Promise.all(
+      newSchedules.map((s: any) => {
+        const { source: _ignoredSource, ...rest } = s || {};
+        return schedulesService.create({
+          ...rest,
+          duration: Number(rest.duration || 1),
+          ...(targetTenantId ? { tenantId: targetTenantId } : {}),
+          ...(targetYearId ? { academicYearId: targetYearId } : {}),
+          ...(targetSemesterId ? { semesterId: targetSemesterId } : {}),
+          updatedAt: Date.now(),
+        });
+      })
+    );
     return { isSuccess: true, isFailure: false, getValue: () => undefined } as any;
-  } catch(e) {
-    return { isSuccess: false, isFailure: true, getError: () => "Failed" } as any;
+  } catch (e: any) {
+    return { isSuccess: false, isFailure: true, getError: () => e?.message || 'Failed' } as any;
   }
 };
 
-export const getUsersByRoles = async (roles: string[]): Promise<Result<any[]>> => {
+const PURE_PLATFORM_ROLES = new Set(['platform_admin', 'platform_engineer', 'platform_support']);
+
+export const getUsersByRoles = async (roles: string[], tenantId?: string): Promise<Result<any[]>> => {
   try {
     const allUsersRes = await usersService.getAllResult();
     if (allUsersRes.isFailure) return allUsersRes;
-    const users = allUsersRes.getValue().filter(u => {
-      if (roles.includes(u.role)) return true;
-      if (Array.isArray(u.roles) && u.roles.some((r: string) => roles.includes(r))) return true;
-      return false;
+    const users = allUsersRes.getValue().filter((u) => {
+      if (tenantId && u.tenantId && u.tenantId !== tenantId) return false;
+      const userAllRoles = [
+        u.role,
+        ...(Array.isArray(u.roles) ? u.roles : []),
+        ...(Array.isArray(u.additionalRoles) ? u.additionalRoles : []),
+      ].filter(Boolean);
+      // Exclude pure platform-only accounts that hold no school role
+      if (userAllRoles.length > 0 && userAllRoles.every((r) => PURE_PLATFORM_ROLES.has(r))) {
+        return false;
+      }
+      return userAllRoles.some((r) => roles.includes(r));
     });
     return { isSuccess: true, isFailure: false, getValue: () => users } as any;
-  } catch(e) {
-    return { isSuccess: false, isFailure: true, getError: () => "Failed to get users" } as any;
+  } catch (e) {
+    return { isSuccess: false, isFailure: true, getError: () => 'Failed to get users' } as any;
   }
 };
 
-export const getStudents = async (): Promise<Result<any[]>> => {
+export const getStudents = async (tenantId?: string): Promise<Result<any[]>> => {
   try {
     const allUsersRes = await usersService.getAllResult();
     if (allUsersRes.isFailure) return allUsersRes;
-    const users = allUsersRes.getValue().filter(u => u.role === 'student');
+    const users = allUsersRes.getValue().filter((u) => {
+      if (u.role !== 'student') return false;
+      if (tenantId && u.tenantId && u.tenantId !== tenantId) return false;
+      return true;
+    });
     return { isSuccess: true, isFailure: false, getValue: () => users } as any;
-  } catch(e) {
-    return { isSuccess: false, isFailure: true, getError: () => "Failed to get students" } as any;
+  } catch (e) {
+    return { isSuccess: false, isFailure: true, getError: () => 'Failed to get students' } as any;
   }
 };
 

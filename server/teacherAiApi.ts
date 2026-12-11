@@ -1,0 +1,424 @@
+import { Router, Request, Response } from 'express';
+import { callTenantAI, resolveAuthenticatedTenant } from './aiGateway';
+import {
+  MANDATORY_MODUL_AJAR_RULES,
+  MANDATORY_RAPORT_ASSESSMENT_RULES,
+} from './curriculumKnowledgeBase';
+import {
+  buildCurriculumGroundingBlock,
+  aggregateRealStudentEvidence,
+  getSchoolCurriculumKB,
+  sanitizePedagogicalTone,
+} from './curriculumRuleEngine';
+
+/**
+ * Structured Pure-BYOK Teacher AI Endpoints (/api/ai/teacher/*)
+ *
+ * Grounded in 3-Layer Curriculum Architecture:
+ * - Layer 1: Deterministic Rule Engine (Fase A–F, Precision Calendar JP, 3-Source MySQL Evidence, Tone Guard)
+ * - Layer 2: Tier-1 National CP Knowledge Base (BSKAP 032/H/KR/2024, Permendikbudristek 12/2024 & 16/2022)
+ *            + Tier-2 School KOSP & MGMP ATP (`curriculum_kb`)
+ * - Layer 3: Grounded Pure-BYOK Gemini Generation via `callTenantAI()` (Rp 0 central cost)
+ */
+
+export function createTeacherAiRouter(): Router {
+  const router = Router();
+
+  /**
+   * 1. Suggest Prota/Promes Chapter & JP Distribution grounded in CP BSKAP 2024 + School KOSP/ATP
+   *    and deterministically constrained to match exact `availableJP`.
+   */
+  router.post('/suggest-promes', async (req: Request, res: Response) => {
+    try {
+      const { tenantId, subject, className, availableJP, effectiveWeeks, semesterName, notes } = req.body || {};
+      const totalJP = Number(availableJP || 0);
+      if (!subject || totalJP <= 0) {
+        return res.status(400).json({ success: false, error: 'Mata pelajaran dan total JP tersedia wajib diisi.' });
+      }
+
+      const tenantCtx = await resolveAuthenticatedTenant(req, tenantId);
+      if (!tenantCtx.ok || !tenantCtx.tenantId) {
+        return res.status(tenantCtx.status || 401).json({
+          success: false,
+          code: tenantCtx.code,
+          error: tenantCtx.error,
+        });
+      }
+
+      const grounding = await buildCurriculumGroundingBlock({
+        tenantId: tenantCtx.tenantId,
+        subject: String(subject),
+        className: String(className || ''),
+      });
+
+      const isK13 = grounding.schoolKb.curriculumFramework === 'K13';
+      const standardTerm = isK13 ? 'Kompetensi Dasar (KD)' : 'Elemen Capaian Pembelajaran (CP)';
+
+      const prompt = `Anda adalah ahli perancangan kurikulum pendidikan Indonesia yang ketat mengikuti regulasi resmi.
+
+${grounding.groundingPromptText}
+
+TUGAS:
+Buatkan rancangan distribusi Bab / Materi Pembelajaran (Program Semester / Promes) yang terstruktur untuk:
+- Mata Pelajaran: ${String(subject).slice(0, 100)}
+- Kelas: ${String(className || '-').slice(0, 50)} (Fase ${grounding.phaseInfo.phase})
+- Semester: ${String(semesterName || 'Aktif').slice(0, 40)}
+- Minggu Efektif Aktual (setelah dipotong libur kalender): ${Number(effectiveWeeks || 18)} minggu
+- TOTAL ALOKASI JP WAJIB TEPAT: ${totalJP} JP
+${notes ? `- Catatan/Fokus Tambahan Guru: ${String(notes).slice(0, 300)}` : ''}
+
+ATURAN KETAT (WAJIB DIPATUHI):
+1. Buat 4 sampai 7 bab/materi yang urutannya logis (dari konsep dasar ke lanjutan) dan WAJIB mengacu pada Ruang Lingkup Materi Resmi / ATP Sekolah pada Basis Pengetahuan di atas (JANGAN mengambil materi lintas fase yang salah).
+2. Jika relevan, sertakan alokasi Asesmen Sumatif Lingkup Materi${isK13 ? ' / Penilaian Harian' : ' atau integrasi Kokurikuler/P5'}.
+3. JUMLAH total seluruh "targetJP" HARUS SAMA PERSIS dengan ${totalJP}.
+4. Sertakan field "cpElement" singkat yang menyebutkan ${standardTerm} terkait untuk setiap bab.
+5. Kembalikan HANYA JSON array murni tanpa teks pembuka/penutup dan tanpa markdown \`\`\`json.
+Format:
+[{"title": "Bab 1: ...", "targetJP": 8, "cpElement": "..."}, {"title": "Bab 2: ...", "targetJP": 10, "cpElement": "..."}]`;
+
+      const aiRes = await callTenantAI(req, {
+        tenantId: tenantCtx.tenantId,
+        feature: 'teacher_suggest_promes',
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        config: {
+          responseMimeType: 'application/json',
+          temperature: 0.25,
+        },
+        fallbackErrorMessage: 'Gagal menyusun rekomendasi Prota/Promes dengan AI.',
+      });
+
+      if (!aiRes.ok) {
+        return res.status(aiRes.status || 500).json({ success: false, code: aiRes.code, error: aiRes.error });
+      }
+
+      const raw = String(aiRes.response?.text || '[]').replace(/```json/gi, '').replace(/```/g, '').trim();
+      let parsed: any;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        return res.status(500).json({ success: false, error: 'Format jawaban AI tidak valid. Silakan coba lagi.' });
+      }
+
+      const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.materials) ? parsed.materials : [];
+      const cleaned = list
+        .filter((m: any) => m && m.title && Number(m.targetJP) > 0)
+        .map((m: any, idx: number) => ({
+          id: `ai_mat_${Date.now()}_${idx}`,
+          title: String(m.title).trim().slice(0, 180),
+          targetJP: Math.max(1, Math.round(Number(m.targetJP))),
+          cpElement: m.cpElement ? String(m.cpElement).trim().slice(0, 120) : undefined,
+        }));
+
+      if (cleaned.length === 0) {
+        return res.status(500).json({ success: false, error: 'AI tidak menghasilkan daftar materi. Coba ulangi.' });
+      }
+
+      // Deterministic Post-AI Rule: guarantee sum(targetJP) === exact totalJP
+      const currentSum = cleaned.reduce((s: number, m: any) => s + m.targetJP, 0);
+      const diff = totalJP - currentSum;
+      if (diff !== 0) {
+        const last = cleaned[cleaned.length - 1];
+        if (last.targetJP + diff >= 1) {
+          last.targetJP += diff;
+        } else {
+          const largest = [...cleaned].sort((a, b) => b.targetJP - a.targetJP)[0];
+          largest.targetJP = Math.max(1, largest.targetJP + diff);
+        }
+      }
+
+      return res.json({
+        success: true,
+        materials: cleaned,
+        model: aiRes.model,
+        grounding: grounding.groundingMeta,
+        cpElements: grounding.nationalCp.elements,
+      });
+    } catch (err) {
+      console.error('[ai/teacher/suggest-promes] Error:', err);
+      return res.status(500).json({ success: false, error: 'Terjadi kesalahan saat menyusun rekomendasi Promes.' });
+    }
+  });
+
+  /**
+   * 2. Draft Teaching Document (RPP / Modul Ajar, LKPD, or Materi Ringkas)
+   *    Grounded in Permendikbudristek 16/2022 + CP BSKAP 2024 + School KOSP/ATP + optional linked Promes chapter.
+   */
+  router.post('/draft-document', async (req: Request, res: Response) => {
+    try {
+      const {
+        tenantId,
+        jenis,
+        subject,
+        className,
+        topic,
+        pertemuan,
+        durationMinutes,
+        linkedPromesTitle,
+        linkedPromesJP,
+      } = req.body || {};
+      if (!subject || !topic) {
+        return res.status(400).json({ success: false, error: 'Mata pelajaran dan topik/judul wajib diisi.' });
+      }
+
+      const tenantCtx = await resolveAuthenticatedTenant(req, tenantId);
+      if (!tenantCtx.ok || !tenantCtx.tenantId) {
+        return res.status(tenantCtx.status || 401).json({
+          success: false,
+          code: tenantCtx.code,
+          error: tenantCtx.error,
+        });
+      }
+
+      const grounding = await buildCurriculumGroundingBlock({
+        tenantId: tenantCtx.tenantId,
+        subject: String(subject),
+        className: String(className || ''),
+      });
+
+      const docType = String(jenis || 'RPP');
+      const isK13 = grounding.schoolKb.curriculumFramework === 'K13';
+      const defaultDuration = Number(durationMinutes) || grounding.phaseInfo.jpMinutes * 2;
+      const promesContext = linkedPromesTitle
+        ? `- Terhubung dengan Bab Prota/Promes Guru: "${String(linkedPromesTitle).slice(0, 180)}" (Total alokasi bab: ${Number(linkedPromesJP || 0)} JP)`
+        : '';
+
+      let specificInstructions = '';
+      if (docType === 'LKPD') {
+        specificInstructions = `Susun Lembar Kerja Peserta Didik (LKPD) siap cetak yang memuat:
+1. Identitas LKPD (Satuan Pendidikan, Mapel, Kelas/Fase ${grounding.phaseInfo.phase}, Topik, Pertemuan ke-${pertemuan || 1})
+2. Tujuan Pembelajaran (diturunkan dari ${isK13 ? 'KD' : 'CP Fase ' + grounding.phaseInfo.phase})
+3. Petunjuk Pengerjaan Siswa
+4. Ringkasan Konsep Inti & Konteks Nyata (selaras karakter sekolah jika ada pada KOSP)
+5. Aktivitas Eksplorasi / 5 Soal Latihan Bertingkat (LOTS ke HOTS: pilihan ganda & uraian singkat)
+6. Rubrik Penilaian Singkat & Acuan ${isK13 ? 'KKM' : 'KKTP'} (${grounding.groundingMeta.kktp}) khusus untuk guru.`;
+      } else if (docType === 'Materi') {
+        specificInstructions = `Susun Bahan Ajar / Ringkasan Materi Pembelajaran siap bagikan ke siswa yang memuat:
+1. Judul, Kelas/Fase ${grounding.phaseInfo.phase}, dan Tujuan Belajar
+2. Peta Konsep & Penjelasan Inti (poin-poin sistematis, akurat secara ilmiah, mudah dipahami siswa sesuai jenjang ${grounding.schoolKb.schoolLevel})
+3. Contoh Penerapan Nyata di Kehidupan Sehari-hari
+4. 3 Pertanyaan Pemantik Diskusi Kelas & Latihan Refleksi Singkat.`;
+      } else {
+        const wajibRules = MANDATORY_MODUL_AJAR_RULES.map((r, i) => `${i + 1}. ${r}`).join('\n');
+        specificInstructions = isK13
+          ? `Susun RPP (Rencana Pelaksanaan Pembelajaran) Kurikulum 2013 yang lengkap dan praktis, memuat:
+1. Identitas RPP (Mapel, Kelas ${className || '-'}, Pertemuan ke-${pertemuan || 1}, Alokasi ${defaultDuration} menit)
+2. Kompetensi Inti (KI), Kompetensi Dasar (KD), dan Indikator Pencapaian Kompetensi (IPK)
+3. Tujuan Pembelajaran & Penguatan Pendidikan Karakter (PPK)
+4. Langkah Pembelajaran (Pendahuluan, Kegiatan Inti Saintifik 5M, Penutup)
+5. Penilaian (Sikap, Pengetahuan, Keterampilan), KKM (${grounding.groundingMeta.kktp}), serta Remedial & Pengayaan.`
+          : `Susun Modul Ajar / RPP Kurikulum Merdeka (Permendikbudristek No. 16 Tahun 2022) yang WAJIB memuat seluruh komponen berikut secara lengkap dan siap pakai:
+${wajibRules}
+Detail tambahan: Pertemuan ke-${pertemuan || 1}, Alokasi Waktu ${defaultDuration} menit (${Math.max(1, Math.round(defaultDuration / grounding.phaseInfo.jpMinutes))} JP × ${grounding.phaseInfo.jpMinutes} menit), KKTP acuan ${grounding.groundingMeta.kktp}.`;
+      }
+
+      const prompt = `Anda adalah asisten perancang perangkat ajar profesional di Indonesia.
+
+${grounding.groundingPromptText}
+
+PERMINTAAN DOKUMEN GURU:
+- Jenis Dokumen: ${docType}
+- Mata Pelajaran: ${String(subject).slice(0, 100)}
+- Kelas: ${String(className || '-').slice(0, 40)} (Fase ${grounding.phaseInfo.phase})
+- Topik / Judul: ${String(topic).slice(0, 180)}
+${promesContext}
+
+INSTRUKSI STRUKTUR WAJIB:
+${specificInstructions}
+
+Gunakan Bahasa Indonesia yang rapi, terstruktur, akurat sesuai jenjang ${grounding.schoolKb.schoolLevel}, dan langsung siap dipakai guru di kelas.`;
+
+      const aiRes = await callTenantAI(req, {
+        tenantId: tenantCtx.tenantId,
+        feature: 'teacher_draft_document',
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        config: { temperature: 0.35 },
+        fallbackErrorMessage: 'Gagal membuat draft perangkat pembelajaran dengan AI.',
+      });
+
+      if (!aiRes.ok) {
+        return res.status(aiRes.status || 500).json({ success: false, code: aiRes.code, error: aiRes.error });
+      }
+
+      return res.json({
+        success: true,
+        draft: String(aiRes.response?.text || '').trim(),
+        model: aiRes.model,
+        grounding: grounding.groundingMeta,
+      });
+    } catch (err) {
+      console.error('[ai/teacher/draft-document] Error:', err);
+      return res.status(500).json({ success: false, error: 'Terjadi kesalahan saat menyusun draft dokumen.' });
+    }
+  });
+
+  /**
+   * 3. Draft Polite, Evidence-Backed Student Note or Homeroom E-Raport Description
+   *    Pulls 3 real MySQL sources (academic_grades + attendance_logs + student_cases)
+   *    and enforces Panduan Asesmen BSKAP 2024 + deterministic anti-labeling Tone Guard.
+   */
+  router.post('/draft-student-note', async (req: Request, res: Response) => {
+    try {
+      const {
+        tenantId,
+        mode,
+        studentId,
+        studentName,
+        className,
+        category,
+        bulletPoints,
+        overallAvg,
+        subjectBreakdown,
+      } = req.body || {};
+      if (!studentName) {
+        return res.status(400).json({ success: false, error: 'Nama siswa wajib diisi.' });
+      }
+
+      const tenantCtx = await resolveAuthenticatedTenant(req, tenantId);
+      if (!tenantCtx.ok || !tenantCtx.tenantId) {
+        return res.status(tenantCtx.status || 401).json({
+          success: false,
+          code: tenantCtx.code,
+          error: tenantCtx.error,
+        });
+      }
+
+      const [schoolKb, evidence] = await Promise.all([
+        getSchoolCurriculumKB(tenantCtx.tenantId),
+        aggregateRealStudentEvidence({
+          tenantId: tenantCtx.tenantId,
+          studentId: studentId ? String(studentId) : undefined,
+          studentName: String(studentName),
+          className: className ? String(className) : undefined,
+        }),
+      ]);
+
+      // Merge DB grades with client fallback breakdown if DB hasn't been synced yet
+      const effectiveSubjects =
+        evidence.grades.subjects.length > 0
+          ? evidence.grades.subjects
+          : Array.isArray(subjectBreakdown)
+            ? subjectBreakdown.map((s: any) => ({
+                subject: String(s.subject || 'Mapel'),
+                avg: Number(s.avg || 0),
+                count: Number(s.count || 1),
+              }))
+            : [];
+
+      const effectiveOverallAvg =
+        evidence.grades.overallAvg !== null
+          ? evidence.grades.overallAvg
+          : overallAvg !== undefined && overallAvg !== null && overallAvg !== ''
+            ? Number(overallAvg)
+            : null;
+
+      const sortedSubjects = [...effectiveSubjects].sort((a, b) => b.avg - a.avg);
+      const highestSubject =
+        evidence.grades.highestSubject ||
+        (sortedSubjects[0] ? `${sortedSubjects[0].subject} (${sortedSubjects[0].avg})` : undefined);
+      const lowestSubject =
+        evidence.grades.lowestSubject ||
+        (sortedSubjects.length > 1
+          ? `${sortedSubjects[sortedSubjects.length - 1].subject} (${sortedSubjects[sortedSubjects.length - 1].avg})`
+          : undefined);
+
+      const att = evidence.attendance;
+      const attendanceLine =
+        att.totalSessions > 0
+          ? `Kehadiran ${att.attendancePercent}% dari ${att.totalSessions} sesi (Hadir: ${att.hadir}, Terlambat: ${att.terlambat}, Sakit: ${att.sakit}, Izin: ${att.izin}, Alfa: ${att.alfa})`
+          : 'Belum ada log absensi tercatat pada periode ini';
+
+      const gradesLine =
+        effectiveSubjects.length > 0
+          ? `Rata-rata keseluruhan: ${effectiveOverallAvg ?? '-'} (KKTP sekolah: ${schoolKb.defaultKktp}). Tertinggi: ${highestSubject || '-'}. Perlu penguatan: ${lowestSubject || '-'}. Rincian: ${effectiveSubjects
+              .slice(0, 10)
+              .map((s) => `${s.subject}=${s.avg}`)
+              .join(', ')}`
+          : 'Belum ada data nilai mapel yang tercatat';
+
+      const notesLine =
+        evidence.recentNotes.length > 0
+          ? evidence.recentNotes
+              .slice(0, 4)
+              .map((n) => `[${n.category}] ${n.notes}`)
+              .join(' | ')
+          : 'Tidak ada catatan kasus sebelumnya';
+
+      const assessmentRulesBlock = MANDATORY_RAPORT_ASSESSMENT_RULES.map((r, i) => `${i + 1}. ${r}`).join('\n');
+      const isRaportMode = mode === 'raport';
+
+      const prompt = isRaportMode
+        ? `Anda adalah Wali Kelas yang santun, objektif, dan profesional di sekolah Indonesia (${schoolKb.schoolLevel}).
+${schoolKb.visionMissionValues ? `Nilai/Visi Sekolah: ${schoolKb.visionMissionValues}\n` : ''}
+ATURAN PEDAGOGIS WAJIB (Panduan Pembelajaran & Asesmen BSKAP 2024):
+${assessmentRulesBlock}
+
+DATA BUKTI NYATA SISWA DARI DATABASE SEKOLAH:
+- Nama Siswa: ${String(studentName).slice(0, 100)}
+- Kelas: ${String(className || '-').slice(0, 40)}
+- Rekap Kehadiran Nyata: ${attendanceLine}
+- Rekap Nilai Nyata: ${gradesLine}
+- Catatan Guru / Wali Kelas Sebelumnya: ${notesLine}
+
+TUGAS:
+Susun 1 paragraf Catatan Wali Kelas untuk E-Raport Orang Tua (3–4 kalimat padat, hangat, dan spesifik merujuk data nyata di atas: apresiasi kelebihan/kehadiran/mapel unggul, lalu saran pendampingan belajar yang konstruktif untuk orang tua).
+Kembalikan langsung teks paragrafnya saja tanpa pembuka atau tanda kutip.`
+        : `Anda adalah Guru yang komunikatif, empatik, dan profesional di sekolah Indonesia (${schoolKb.schoolLevel}).
+${schoolKb.visionMissionValues ? `Nilai/Visi Sekolah: ${schoolKb.visionMissionValues}\n` : ''}
+ATURAN PEDAGOGIS WAJIB:
+${assessmentRulesBlock}
+
+KONTEKS BUKTI NYATA SISWA (DATABASE SEKOLAH):
+- Nama Siswa: ${String(studentName).slice(0, 100)}
+- Kelas: ${String(className || '-').slice(0, 40)}
+- Kategori Catatan: ${String(category || 'Perkembangan Belajar').slice(0, 60)}
+- Rekap Kehadiran: ${attendanceLine}
+- Rekap Nilai: ${gradesLine}
+- Poin Inti Guru Saat Ini: ${String(bulletPoints || 'Perkembangan belajar baik dan perlu terus didampingi di rumah.').slice(0, 500)}
+
+TUGAS:
+Rangkai poin guru di atas bersama konteks nyata siswa menjadi catatan khusus (2–3 kalimat jelas, santun, objektif, dan solutif untuk dibaca Orang Tua di Portal Wali Murid).
+Kembalikan langsung teks catatannya saja tanpa pembuka atau tanda kutip.`;
+
+      const aiRes = await callTenantAI(req, {
+        tenantId: tenantCtx.tenantId,
+        feature: 'teacher_draft_student_note',
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        config: { temperature: 0.4 },
+        fallbackErrorMessage: 'Gagal merangkai catatan siswa dengan AI.',
+      });
+
+      if (!aiRes.ok) {
+        return res.status(aiRes.status || 500).json({ success: false, code: aiRes.code, error: aiRes.error });
+      }
+
+      // Deterministic Post-AI Pedagogical Tone Guard
+      const cleanText = sanitizePedagogicalTone(String(aiRes.response?.text || '').trim());
+
+      return res.json({
+        success: true,
+        text: cleanText,
+        model: aiRes.model,
+        evidenceSummary: {
+          attendancePercent: att.attendancePercent,
+          totalSessions: att.totalSessions,
+          hadir: att.hadir,
+          terlambat: att.terlambat,
+          sakit: att.sakit,
+          izin: att.izin,
+          alfa: att.alfa,
+          subjectCount: effectiveSubjects.length,
+          overallAvg: effectiveOverallAvg,
+          highestSubject,
+          lowestSubject,
+          notesCount: evidence.recentNotes.length,
+          kktp: schoolKb.defaultKktp,
+        },
+      });
+    } catch (err) {
+      console.error('[ai/teacher/draft-student-note] Error:', err);
+      return res.status(500).json({ success: false, error: 'Terjadi kesalahan saat merangkai catatan.' });
+    }
+  });
+
+  return router;
+}

@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { ParentDashboardWorkflow } from '../../workflows/parent/ParentDashboardWorkflow';
 import { ParentDashboardDTO } from '../../domains/parent/dtos/ParentFacadeDTO';
+import SchoolNotReadyBanner from '../../components/onboarding/SchoolNotReadyBanner';
 
 export default function ParentDashboard() {
   const { profile } = useAuth();
@@ -67,6 +68,7 @@ export default function ParentDashboard() {
 
   return (
     <div className="space-y-6">
+      <SchoolNotReadyBanner roleLabel="Orang Tua" />
       {/* HEADER SECTION */}
       <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
         <div className="p-6 sm:p-8 bg-gradient-to-br from-indigo-600 to-indigo-800 text-white">

@@ -39,6 +39,11 @@ export interface TenantEntitlement {
   isSubscriptionActive: boolean;
   isReadOnly: boolean;
   activeModules: string[];
+  subscribedModules?: string[];
+  maintenanceModules?: string[];
+  archivedModules?: string[];
+  betaModules?: string[];
+  globalModuleMessages?: Record<string, string>;
   plan?: SubscriptionPlan;
   subscription?: TenantSubscription;
   isLegacy: boolean;

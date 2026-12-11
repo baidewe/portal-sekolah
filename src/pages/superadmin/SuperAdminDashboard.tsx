@@ -12,6 +12,24 @@ import PlatformReleasePanel from './PlatformReleasePanel';
 import { useVirtualMode } from '../../contexts/VirtualModeContext';
 import WebsiteSettingsPanel from './WebsiteSettingsPanel';
 import DatabaseExportImportPanel from './DatabaseExportImportPanel';
+import TenantIntegrationsPanel from './TenantIntegrationsPanel';
+import SetupChecklistWidget from '../../components/onboarding/SetupChecklistWidget';
+import { useTenant } from '../../foundation/tenant/TenantContext';
+import { usePeriod } from '../../contexts/PeriodContext';
+import {
+  fetchTenantBackupStatus,
+  fetchTenantArchives,
+  createTenantArchive,
+  fetchTenantArchiveDetail,
+  fetchTenantAuditLogs,
+  executeTenantCleanup,
+  exportToCSV,
+  exportToJSON,
+  formatBytes,
+  TenantBackupStatus,
+  SchoolArchiveSummary,
+  SchoolArchiveDetail,
+} from '../../lib/exportUtils';
 
 export default function SuperAdminDashboard() {
   const { profile, hasPermission } = useAuth();
@@ -19,59 +37,50 @@ export default function SuperAdminDashboard() {
   if (profile?.role !== 'super_admin') {
     return (
       <div className="flex justify-center items-center h-64 text-red-600 font-bold">
-        Akses Ditolak: Halaman ini khusus untuk Super Admin.
+        Akses Ditolak: Halaman ini khusus untuk Admin Sekolah.
       </div>
     );
   }
-  const { isVirtualMode, toggleVirtualMode, isVirtualLoading, isQuotaExceeded } = useVirtualMode();
+  const { activeTenant } = useTenant();
+  const { isVirtualMode, toggleVirtualMode, isVirtualLoading, loadingProgress, snapshotMeta } = useVirtualMode();
   const [activeTab, setActiveTab] = useState('users');
   
   return (
     <div className="max-w-7xl mx-auto space-y-6">
-      {isQuotaExceeded && (
-        <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-amber-900 shadow-sm">
-          <div className="flex items-start gap-3">
-            <Shield className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
-            <div>
-              <h4 className="font-bold text-sm text-amber-950">Info Kuota Firestore Free Tier</h4>
-              <p className="text-xs text-amber-800 mt-0.5">
-                Batas pembacaan harian Firestore (Free Tier) sedang tercapai. Mode Virtual Sandbox beroperasi 100% aman menggunakan data simulasi lokal terisolasi tanpa memerlukan akses database live.
-              </p>
-            </div>
-          </div>
-          <a
-            href="https://console.firebase.google.com/project/gen-lang-client-0871236748/firestore"
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1.5 bg-amber-600 hover:bg-amber-700 text-white font-medium px-3 py-1.5 rounded-lg text-xs transition-colors whitespace-nowrap"
-          >
-            Upgrade Kuota Firebase
-          </a>
-        </div>
-      )}
+      <SetupChecklistWidget
+        currentRole="super_admin"
+        onNavigateTab={setActiveTab}
+        supportedTabs={['users', 'settings', 'website', 'period', 'promotion', 'logs', 'database', 'tools']}
+      />
 
-      <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-bold text-gray-900 flex items-center gap-2">
-            <Shield className="w-6 h-6 text-red-600" />
-            Super Admin Dashboard
-          </h2>
-          <p className="text-gray-500 mt-1 text-sm">Pusat kendali sistem, manajemen pengguna, dan konfigurasi aplikasi.</p>
-        </div>
-        
-        <div className="flex items-center space-x-3">
+      <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <h2 className="text-2xl font-bold text-gray-900 flex items-center gap-2">
+              <Shield className="w-6 h-6 text-blue-600" />
+              Dashboard Admin Sekolah
+            </h2>
+            <p className="text-gray-500 mt-1 text-sm">Pusat kendali sekolah, manajemen pengguna, dan konfigurasi portal.</p>
+          </div>
+          
           {/* VIRTUAL MODE TOGGLE */}
-          <div className="flex items-center space-x-2 bg-purple-50 px-4 py-2 rounded-lg border border-purple-100">
+          <div className="flex items-center space-x-3 bg-purple-50 px-4 py-2.5 rounded-xl border border-purple-200 self-start sm:self-auto">
             <div className="flex flex-col text-right">
-              <span className="text-sm font-bold text-purple-900">Mode Virtual</span>
-              <span className="text-xs text-purple-600">{isVirtualMode ? 'Aktif (Data Lokal)' : 'Nonaktif (Data Live)'}</span>
+              <span className="text-sm font-bold text-purple-900">Mode Virtual (Sandbox)</span>
+              <span className="text-xs text-purple-700">
+                {isVirtualLoading
+                  ? loadingProgress || 'Menyiapkan kloning Live...'
+                  : isVirtualMode
+                    ? `Aktif • ${snapshotMeta?.collectionCount || 0} koleksi (${snapshotMeta?.docCount || 0} dok) di Browser`
+                    : 'Nonaktif (Data Live MySQL)'}
+              </span>
             </div>
             <button
               onClick={() => {
-                console.log("Toggle clicked", !isVirtualMode);
-                toggleVirtualMode(!isVirtualMode);
+                toggleVirtualMode(!isVirtualMode, activeTenant?.id);
               }}
               disabled={isVirtualLoading}
+              title="Aktifkan untuk mengkloning seluruh data sekolah ke memori browser dan uji coba bebas risiko"
               className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
                 isVirtualMode ? 'bg-purple-600' : 'bg-gray-300'
               } ${isVirtualLoading ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer z-10 hover:ring-2 hover:ring-purple-300 relative'}`}
@@ -83,13 +92,15 @@ export default function SuperAdminDashboard() {
               />
             </button>
           </div>
+        </div>
 
-          <div className="flex bg-gray-100 p-1 rounded-lg overflow-x-auto">
+        <div className="pt-3 border-t border-gray-100">
+          <div className="flex bg-gray-100 p-1 rounded-lg overflow-x-auto gap-1">
             {[
               { id: 'users', icon: <Users className="w-4 h-4 mr-2" />, label: 'Pengguna' },
               { id: 'settings', icon: <Settings className="w-4 h-4 mr-2" />, label: 'Pengaturan' },
               { id: 'website', icon: <Globe className="w-4 h-4 mr-2" />, label: 'Website Sekolah' },
-      { id: 'period', icon: <Calendar className="w-4 h-4 mr-2" />, label: 'Periode Akademik' },
+              { id: 'period', icon: <Calendar className="w-4 h-4 mr-2" />, label: 'Periode Akademik' },
               { id: 'promotion', icon: <ArrowUpRight className="w-4 h-4 mr-2" />, label: 'Kenaikan Kelas' },
               { id: 'logs', icon: <History className="w-4 h-4 mr-2" />, label: 'Log Sistem' },
               { id: 'database', icon: <FolderArchive className="w-4 h-4 mr-2" />, label: 'Arsip & Database' },
@@ -100,8 +111,8 @@ export default function SuperAdminDashboard() {
                 onClick={() => setActiveTab(tab.id)}
                 className={`flex items-center px-4 py-2 rounded-md text-sm font-medium transition-colors whitespace-nowrap ${
                   activeTab === tab.id 
-                    ? 'bg-white text-gray-900 shadow-sm' 
-                    : 'text-gray-500 hover:text-gray-700 hover:bg-gray-200'
+                    ? 'bg-white text-blue-700 shadow-sm' 
+                    : 'text-gray-600 hover:text-gray-900 hover:bg-gray-200/70'
                 }`}
               >
                 {tab.icon}
@@ -225,7 +236,7 @@ function SystemSettingsPanel() {
               </div>
             </div>
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">PIN Super Admin</label>
+              <label className="block text-sm font-medium text-gray-700 mb-1">PIN Admin Sekolah</label>
               <div className="flex">
                 <input type="text" value={settings.pinSuperAdmin} onChange={e => handleChange('pinSuperAdmin', e.target.value)} className="flex-1 border border-gray-300 rounded-l-lg px-3 py-2 font-mono text-red-600" />
                 <button onClick={() => generatePin('pinSuperAdmin', 6)} className="bg-gray-100 border border-gray-300 border-l-0 rounded-r-lg px-3 py-2 text-gray-600 hover:bg-gray-200">
@@ -277,22 +288,64 @@ function SystemSettingsPanel() {
           </div>
         </div>
       </div>
+
+      {/* BYOK AI & WHATSAPP INTEGRATIONS PANEL */}
+      <TenantIntegrationsPanel />
     </div>
   );
 }
 
 function AuditLogsPanel() {
+  const { activeTenant } = useTenant();
   const [logs, setLogs] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const loadLogs = async () => {
+    if (!activeTenant?.id) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError('');
+    try {
+      const data = await fetchTenantAuditLogs(activeTenant.id);
+      setLogs(data);
+    } catch (err: any) {
+      setError(err.message || 'Gagal memuat log aktivitas.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadLogs();
+  }, [activeTenant?.id]);
 
   return (
     <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
       <div className="p-6 border-b border-gray-100 flex justify-between items-center">
         <div className="flex items-center space-x-2">
           <History className="w-5 h-5 text-gray-500" />
-          <h3 className="text-lg font-bold text-gray-900">Log Aktivitas Sistem</h3>
+          <div>
+            <h3 className="text-lg font-bold text-gray-900">Log Aktivitas Sistem</h3>
+            <p className="text-xs text-gray-500">Jejak audit sekolah termasuk backup, restore, pembuatan arsip, dan pembersihan data.</p>
+          </div>
         </div>
-        <button className="text-sm text-blue-600 font-medium hover:text-blue-800">Muat Ulang</button>
+        <button
+          onClick={loadLogs}
+          disabled={loading}
+          className="inline-flex items-center gap-1.5 text-sm text-blue-600 font-medium hover:text-blue-800 disabled:opacity-50"
+        >
+          <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+          Muat Ulang
+        </button>
       </div>
+      {error && (
+        <div className="m-4 p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
+          {error}
+        </div>
+      )}
       <div className="overflow-x-auto">
         <table className="w-full text-left text-sm">
           <thead className="bg-gray-50 border-b border-gray-100">
@@ -304,26 +357,34 @@ function AuditLogsPanel() {
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
-            {logs.length > 0 ? logs.map((log: any) => (
+            {loading ? (
+              <tr>
+                <td colSpan={4} className="px-6 py-8 text-center text-gray-500">
+                  Memuat log aktivitas sekolah...
+                </td>
+              </tr>
+            ) : logs.length > 0 ? logs.map((log: any) => (
               <tr key={log.id} className="hover:bg-gray-50">
                 <td className="px-6 py-4">
-                  <div className="font-medium text-gray-900">{log.action}</div>
-                  {log.detail && <div className="text-xs text-gray-500 mt-0.5">{log.detail}</div>}
+                  <div className="font-medium text-gray-900 font-mono text-xs">{log.action}</div>
+                  {log.detail && <div className="text-xs text-gray-600 mt-0.5">{log.detail}</div>}
                 </td>
-                <td className="px-6 py-4 text-gray-600">{log.user}</td>
-                <td className="px-6 py-4 text-gray-500">{log.time}</td>
+                <td className="px-6 py-4 text-gray-600 text-xs">{log.user || log.actorEmail || '-'}</td>
+                <td className="px-6 py-4 text-gray-500 text-xs whitespace-nowrap">
+                  {log.time ? new Date(log.time).toLocaleString('id-ID') : log.timestamp ? new Date(log.timestamp).toLocaleString('id-ID') : '-'}
+                </td>
                 <td className="px-6 py-4">
                   <span className={`inline-flex px-2 py-0.5 rounded text-xs font-medium ${
                     log.status === 'Success' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'
                   }`}>
-                    {log.status}
+                    {log.status || 'Success'}
                   </span>
                 </td>
               </tr>
             )) : (
               <tr>
                 <td colSpan={4} className="px-6 py-8 text-center text-gray-500">
-                  Belum ada log aktivitas.
+                  Belum ada log aktivitas tercatat untuk sekolah ini.
                 </td>
               </tr>
             )}
@@ -335,100 +396,285 @@ function AuditLogsPanel() {
 }
 
 function DatabaseAndArchivePanel() {
+  const { activeTenant } = useTenant();
+  const { activeYear, activeSemester } = usePeriod();
+  const tenantId = activeTenant?.id || '';
+
   const [viewState, setViewState] = useState<'overview' | 'recap'>('overview');
-  const [selectedArchive, setSelectedArchive] = useState<any>(null);
+  const [archives, setArchives] = useState<SchoolArchiveSummary[]>([]);
+  const [selectedArchive, setSelectedArchive] = useState<SchoolArchiveDetail | null>(null);
+  const [backupStatus, setBackupStatus] = useState<TenantBackupStatus | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [statusError, setStatusError] = useState('');
 
-  // Mock data untuk arsip
-  const archives = [
-    { id: '1', year: '2023/2024', semester: 'Genap', date: '15 Juni 2024', studentCount: 312, size: '2.4 MB' },
-    { id: '2', year: '2023/2024', semester: 'Ganjil', date: '20 Des 2023', studentCount: 308, size: '2.1 MB' },
-    { id: '3', year: '2022/2023', semester: 'Genap', date: '18 Juni 2023', studentCount: 295, size: '1.9 MB' }
-  ];
+  // Archive Creation Modal / Inline Form
+  const [showCreateArchive, setShowCreateArchive] = useState(false);
+  const [archiveYearInput, setArchiveYearInput] = useState('');
+  const [archiveSemesterInput, setArchiveSemesterInput] = useState('Ganjil');
+  const [creatingArchive, setCreatingArchive] = useState(false);
+  const [archiveFeedback, setArchiveFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Mock data rekap untuk arsip terpilih
-  const archiveStudents = [
-    { id: 's1', name: 'Ahmad Faisal', nisn: '0054321987', className: '10A', totalPoints: 1250, attendance: '98%', rank: 1 },
-    { id: 's2', name: 'Budi Santoso', nisn: '0054321988', className: '10A', totalPoints: 1100, attendance: '95%', rank: 2 },
-    { id: 's3', name: 'Citra Kirana', nisn: '0054321989', className: '10B', totalPoints: 1050, attendance: '92%', rank: 3 },
-    { id: 's4', name: 'Dewi Lestari', nisn: '0054321990', className: '11A', totalPoints: 950, attendance: '90%', rank: 4 },
-    { id: 's5', name: 'Eko Prasetyo', nisn: '0054321991', className: '11B', totalPoints: 800, attendance: '85%', rank: 5 },
-  ];
+  // Archive Recap Filters
+  const [recapSearch, setRecapSearch] = useState('');
+  const [recapClassFilter, setRecapClassFilter] = useState('all');
+  const [loadingDetail, setLoadingDetail] = useState(false);
+
+  // Danger Zone Cleanup (Real, double-confirmed)
+  const [showCleanupBox, setShowCleanupBox] = useState(false);
+  const [cleanupConfirmText, setCleanupConfirmText] = useState('');
+  const [cleaningUp, setCleaningUp] = useState(false);
+  const [cleanupResult, setCleanupResult] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const loadAllRealData = async () => {
+    if (!tenantId) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setStatusError('');
+    try {
+      const [statusData, archivesData] = await Promise.all([
+        fetchTenantBackupStatus(tenantId),
+        fetchTenantArchives(tenantId),
+      ]);
+      setBackupStatus(statusData);
+      setArchives(archivesData);
+    } catch (err: any) {
+      setStatusError(err.message || 'Gagal memuat status database dan arsip.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadAllRealData();
+  }, [tenantId]);
+
+  useEffect(() => {
+    if (activeYear?.name && !archiveYearInput) {
+      setArchiveYearInput(activeYear.name);
+    }
+    if (activeSemester?.name) {
+      setArchiveSemesterInput(activeSemester.name);
+    }
+  }, [activeYear?.name, activeSemester?.name]);
+
+  const handleCreateArchive = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tenantId) return;
+    setCreatingArchive(true);
+    setArchiveFeedback(null);
+    try {
+      const created = await createTenantArchive({
+        tenantId,
+        academicYear: archiveYearInput.trim() || undefined,
+        semester: archiveSemesterInput.trim() || undefined,
+      });
+      setArchiveFeedback({
+        type: 'success',
+        text: `Arsip "${created.label}" berhasil dibuat (${created.studentCount} siswa, ${created.classCount} kelas, ${formatBytes(created.sizeBytes)}).`,
+      });
+      setShowCreateArchive(false);
+      await loadAllRealData();
+    } catch (err: any) {
+      setArchiveFeedback({ type: 'error', text: err.message || 'Gagal membuat arsip semester.' });
+    } finally {
+      setCreatingArchive(false);
+    }
+  };
+
+  const handleOpenRecap = async (arc: SchoolArchiveSummary) => {
+    if (!tenantId) return;
+    setLoadingDetail(true);
+    setRecapSearch('');
+    setRecapClassFilter('all');
+    try {
+      const detail = await fetchTenantArchiveDetail(tenantId, arc.id);
+      setSelectedArchive(detail);
+      setViewState('recap');
+    } catch (err: any) {
+      setArchiveFeedback({ type: 'error', text: err.message || 'Gagal membuka detail arsip.' });
+    } finally {
+      setLoadingDetail(false);
+    }
+  };
+
+  const handleExecuteCleanup = async () => {
+    if (!tenantId) return;
+    setCleaningUp(true);
+    setCleanupResult(null);
+    try {
+      const res = await executeTenantCleanup({
+        tenantId,
+        action: 'prune_old_attendance',
+        confirmation: cleanupConfirmText,
+      });
+      setCleanupResult({ type: 'success', text: res.message });
+      setCleanupConfirmText('');
+      setShowCleanupBox(false);
+      await loadAllRealData();
+    } catch (err: any) {
+      setCleanupResult({ type: 'error', text: err.message || 'Gagal membersihkan log absensi.' });
+    } finally {
+      setCleaningUp(false);
+    }
+  };
+
+  const filteredRecapStudents = useMemo(() => {
+    if (!selectedArchive?.students) return [];
+    const q = recapSearch.trim().toLowerCase();
+    return selectedArchive.students.filter((s) => {
+      const matchClass = recapClassFilter === 'all' || s.className === recapClassFilter;
+      const matchQuery =
+        !q ||
+        s.name.toLowerCase().includes(q) ||
+        String(s.nisn || '').toLowerCase().includes(q) ||
+        String(s.email || '').toLowerCase().includes(q);
+      return matchClass && matchQuery;
+    });
+  }, [selectedArchive, recapSearch, recapClassFilter]);
 
   if (viewState === 'recap' && selectedArchive) {
+    const classOptions = Array.from(
+      new Set([
+        ...(selectedArchive.classes || []),
+        ...selectedArchive.students.map((s) => s.className).filter(Boolean),
+      ])
+    ).sort();
+
     return (
       <div className="space-y-6">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <div className="flex items-center space-x-2 text-gray-500 text-sm mb-2">
-              <button onClick={() => setViewState('overview')} className="hover:text-blue-600 transition-colors">Arsip Database</button>
+              <button onClick={() => setViewState('overview')} className="hover:text-blue-600 transition-colors">
+                Arsip &amp; Database
+              </button>
               <span>/</span>
               <span className="text-gray-900 font-medium">Rekap Kompilasi</span>
             </div>
             <h2 className="text-2xl font-bold text-gray-900 flex items-center">
               <FolderArchive className="w-6 h-6 mr-3 text-blue-600" />
-              Rekap Kompilasi {selectedArchive.year} - {selectedArchive.semester}
+              Rekap Kompilasi TA {selectedArchive.academicYear} - {selectedArchive.semester}
             </h2>
-            <p className="text-gray-500 mt-1">Laporan historis akhir semester yang dikunci (Read-Only).</p>
+            <p className="text-gray-500 text-sm mt-1">
+              Snapshot historis permanen (Read-Only) dibuat pada {new Date(selectedArchive.createdAt).toLocaleString('id-ID')} oleh {selectedArchive.createdBy}.
+            </p>
           </div>
-          <div className="flex space-x-3">
-            <button className="flex items-center space-x-2 bg-white border border-gray-300 text-gray-700 px-4 py-2 rounded-lg font-medium hover:bg-gray-50 shadow-sm transition-colors">
+          <div className="flex flex-wrap gap-3">
+            <button
+              onClick={() =>
+                exportToJSON(
+                  selectedArchive,
+                  `arsip_${tenantId}_${selectedArchive.academicYear.replace('/', '-')}_${selectedArchive.semester}.json`
+                )
+              }
+              className="flex items-center space-x-2 bg-white border border-gray-300 text-gray-700 px-4 py-2 rounded-lg font-medium hover:bg-gray-50 shadow-sm transition-colors text-sm"
+            >
               <Download className="w-4 h-4" />
-              <span>Unduh PDF Kelas</span>
+              <span>Unduh JSON Arsip</span>
             </button>
-            <button className="flex items-center space-x-2 bg-blue-600 text-white px-4 py-2 rounded-lg font-medium hover:bg-blue-700 shadow-sm transition-colors">
+            <button
+              onClick={() =>
+                exportToCSV(
+                  filteredRecapStudents.map((s, idx) => ({
+                    No: idx + 1,
+                    Nama: s.name,
+                    NISN: s.nisn,
+                    Kelas: s.className,
+                    Email: s.email,
+                    Status: s.status,
+                    Kehadiran: s.attendance,
+                  })),
+                  `rekap_siswa_${selectedArchive.academicYear.replace('/', '-')}_${selectedArchive.semester}.csv`
+                )
+              }
+              disabled={filteredRecapStudents.length === 0}
+              className="flex items-center space-x-2 bg-blue-600 text-white px-4 py-2 rounded-lg font-medium hover:bg-blue-700 disabled:opacity-50 shadow-sm transition-colors text-sm"
+            >
               <FileBarChart className="w-4 h-4" />
-              <span>Export CSV</span>
+              <span>Export CSV ({filteredRecapStudents.length})</span>
             </button>
           </div>
         </div>
 
         <div className="bg-white border border-gray-200 rounded-xl overflow-hidden shadow-sm">
-          <div className="p-4 bg-gray-50 border-b border-gray-200 flex justify-between items-center">
-            <div className="flex items-center space-x-4">
+          <div className="p-4 bg-gray-50 border-b border-gray-200 flex flex-wrap justify-between items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <div className="relative">
                 <Search className="w-4 h-4 absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400" />
-                <input type="text" placeholder="Cari siswa historis..." className="pl-9 pr-4 py-2 border border-gray-300 rounded-lg text-sm w-64 focus:border-blue-500 outline-none" />
+                <input
+                  type="text"
+                  value={recapSearch}
+                  onChange={(e) => setRecapSearch(e.target.value)}
+                  placeholder="Cari nama / NISN siswa..."
+                  className="pl-9 pr-4 py-2 border border-gray-300 rounded-lg text-sm w-64 focus:border-blue-500 outline-none bg-white"
+                />
               </div>
-              <select className="border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white focus:border-blue-500 outline-none">
-                <option value="all">Semua Kelas</option>
-                <option value="10A">Kelas 10A</option>
-                <option value="10B">Kelas 10B</option>
+              <select
+                value={recapClassFilter}
+                onChange={(e) => setRecapClassFilter(e.target.value)}
+                className="border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white focus:border-blue-500 outline-none"
+              >
+                <option value="all">Semua Kelas ({selectedArchive.students.length} Siswa)</option>
+                {classOptions.map((cls) => (
+                  <option key={cls} value={cls}>
+                    Kelas {cls}
+                  </option>
+                ))}
               </select>
             </div>
+            <div className="text-xs text-gray-500">
+              Total Guru Tercatat: <strong>{selectedArchive.teacherCount}</strong> • Ukuran Arsip:{' '}
+              <strong>{formatBytes(selectedArchive.sizeBytes)}</strong>
+            </div>
           </div>
-          
-          <table className="w-full text-left text-sm">
-            <thead className="bg-white border-b border-gray-200">
-              <tr>
-                <th className="px-6 py-3 font-semibold text-gray-600">Peringkat</th>
-                <th className="px-6 py-3 font-semibold text-gray-600">Nama Siswa</th>
-                <th className="px-6 py-3 font-semibold text-gray-600">NISN</th>
-                <th className="px-6 py-3 font-semibold text-gray-600">Kelas</th>
-                <th className="px-6 py-3 font-semibold text-gray-600">Total Poin Akhir</th>
-                <th className="px-6 py-3 font-semibold text-gray-600">Kehadiran</th>
-                <th className="px-6 py-3 font-semibold text-gray-600 text-right">Aksi</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              {archiveStudents.map((student) => (
-                <tr key={student.id} className="hover:bg-gray-50 transition-colors">
-                  <td className="px-6 py-4 text-gray-500 font-medium">#{student.rank}</td>
-                  <td className="px-6 py-4 font-bold text-gray-900">{student.name}</td>
-                  <td className="px-6 py-4 text-gray-500 font-mono text-xs">{student.nisn}</td>
-                  <td className="px-6 py-4">
-                    <span className="bg-blue-50 text-blue-700 px-2.5 py-1 rounded-md text-xs font-semibold">{student.className}</span>
-                  </td>
-                  <td className="px-6 py-4 font-bold text-green-600">{student.totalPoints}</td>
-                  <td className="px-6 py-4 font-medium text-gray-700">{student.attendance}</td>
-                  <td className="px-6 py-4 text-right">
-                    <button className="text-blue-600 hover:text-blue-800 text-sm font-medium inline-flex items-center">
-                      <Eye className="w-4 h-4 mr-1" /> Rapor
-                    </button>
-                  </td>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-white border-b border-gray-200">
+                <tr>
+                  <th className="px-6 py-3 font-semibold text-gray-600">No</th>
+                  <th className="px-6 py-3 font-semibold text-gray-600">Nama Siswa</th>
+                  <th className="px-6 py-3 font-semibold text-gray-600">NISN</th>
+                  <th className="px-6 py-3 font-semibold text-gray-600">Kelas</th>
+                  <th className="px-6 py-3 font-semibold text-gray-600">Kehadiran</th>
+                  <th className="px-6 py-3 font-semibold text-gray-600">Status</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {filteredRecapStudents.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-6 py-10 text-center text-gray-500">
+                      Tidak ada data siswa pada arsip periode ini.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredRecapStudents.map((student, idx) => (
+                    <tr key={student.id} className="hover:bg-gray-50 transition-colors">
+                      <td className="px-6 py-4 text-gray-500 font-medium">{idx + 1}</td>
+                      <td className="px-6 py-4">
+                        <div className="font-bold text-gray-900">{student.name}</div>
+                        <div className="text-xs text-gray-400">{student.email}</div>
+                      </td>
+                      <td className="px-6 py-4 text-gray-500 font-mono text-xs">{student.nisn}</td>
+                      <td className="px-6 py-4">
+                        <span className="bg-blue-50 text-blue-700 px-2.5 py-1 rounded-md text-xs font-semibold">
+                          {student.className}
+                        </span>
+                      </td>
+                      <td className="px-6 py-4 font-medium text-gray-700">{student.attendance}</td>
+                      <td className="px-6 py-4">
+                        <span className="bg-emerald-50 text-emerald-700 px-2.5 py-0.5 rounded-full text-xs font-semibold">
+                          {student.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
     );
@@ -436,71 +682,191 @@ function DatabaseAndArchivePanel() {
 
   return (
     <div className="space-y-8">
-      {/* SECTION: ARSIP AKADEMIK & KOMPILASI */}
+      {/* SECTION 1: ARSIP AKADEMIK & KOMPILASI (100% REAL DATA) */}
       <div>
-        <div className="flex items-center justify-between mb-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
           <div>
             <h3 className="text-xl font-bold text-gray-900 flex items-center">
               <FolderArchive className="w-6 h-6 text-blue-600 mr-2" />
-              Arsip & Rekap Kompilasi
+              Arsip &amp; Rekap Kompilasi
             </h3>
             <p className="text-sm text-gray-500 mt-1">
-              Manajemen pencadangan akhir semester dan rekapitulasi data historis siswa.
+              Pembekuan data historis akhir semester milik <strong>{activeTenant?.name || 'sekolah aktif'}</strong> langsung dari database MySQL.
             </p>
           </div>
-          <button className="bg-blue-600 text-white px-5 py-2.5 rounded-lg font-bold hover:bg-blue-700 transition-colors shadow-sm flex items-center">
+          <button
+            onClick={() => {
+              setArchiveFeedback(null);
+              setShowCreateArchive((v) => !v);
+            }}
+            className="bg-blue-600 text-white px-5 py-2.5 rounded-lg font-bold hover:bg-blue-700 transition-colors shadow-sm flex items-center justify-center whitespace-nowrap"
+          >
             <Archive className="w-5 h-5 mr-2" />
-            Tutup Tahun & Buat Arsip
+            Buat Arsip Periode Ini
           </button>
         </div>
 
+        {archiveFeedback && (
+          <div
+            className={`mb-4 p-3.5 rounded-xl border text-sm font-medium flex items-center gap-2 ${
+              archiveFeedback.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-rose-50 border-rose-200 text-rose-800'
+            }`}
+          >
+            {archiveFeedback.type === 'success' ? (
+              <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            )}
+            <span>{archiveFeedback.text}</span>
+          </div>
+        )}
+
+        {showCreateArchive && (
+          <form
+            onSubmit={handleCreateArchive}
+            className="mb-4 bg-blue-50/70 border border-blue-200 rounded-xl p-5 space-y-4"
+          >
+            <div>
+              <h4 className="font-bold text-blue-950 text-sm">Konfirmasi Pembuatan Snapshot Arsip Semester</h4>
+              <p className="text-xs text-blue-800 mt-0.5">
+                Sistem akan membekukan daftar siswa aktif, rombel kelas, guru, dan ringkasan kehadiran saat ini ke dalam arsip Read-Only. Data operasional aktif tidak akan terhapus.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">Tahun Ajaran</label>
+                <input
+                  type="text"
+                  required
+                  value={archiveYearInput}
+                  onChange={(e) => setArchiveYearInput(e.target.value)}
+                  placeholder="Contoh: 2026/2027"
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white focus:ring-2 focus:ring-blue-500 outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">Semester</label>
+                <select
+                  value={archiveSemesterInput}
+                  onChange={(e) => setArchiveSemesterInput(e.target.value)}
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white focus:ring-2 focus:ring-blue-500 outline-none"
+                >
+                  <option value="Ganjil">Ganjil</option>
+                  <option value="Genap">Genap</option>
+                </select>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="submit"
+                  disabled={creatingArchive}
+                  className="flex-1 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold px-4 py-2 rounded-lg text-sm transition-colors"
+                >
+                  {creatingArchive ? 'Membuat Arsip...' : 'Simpan Arsip'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCreateArchive(false)}
+                  className="bg-white border border-gray-300 text-gray-700 px-3 py-2 rounded-lg text-sm hover:bg-gray-50"
+                >
+                  Batal
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
+
         <div className="bg-white border border-gray-200 rounded-xl shadow-sm overflow-hidden">
-          <table className="w-full text-left text-sm">
-            <thead className="bg-gray-50 border-b border-gray-200">
-              <tr>
-                <th className="px-6 py-3 font-semibold text-gray-600">Tahun & Semester</th>
-                <th className="px-6 py-3 font-semibold text-gray-600">Tanggal Arsip</th>
-                <th className="px-6 py-3 font-semibold text-gray-600">Jumlah Siswa</th>
-                <th className="px-6 py-3 font-semibold text-gray-600">Ukuran Data</th>
-                <th className="px-6 py-3 font-semibold text-gray-600 text-right">Tindakan</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              {archives.map((arc) => (
-                <tr key={arc.id} className="hover:bg-gray-50 transition-colors">
-                  <td className="px-6 py-4">
-                    <div className="font-bold text-gray-900">TA {arc.year}</div>
-                    <div className="text-xs text-gray-500 uppercase tracking-wider font-semibold mt-0.5">Semester {arc.semester}</div>
-                  </td>
-                  <td className="px-6 py-4 text-gray-600">{arc.date}</td>
-                  <td className="px-6 py-4 text-gray-600">{arc.studentCount} Siswa</td>
-                  <td className="px-6 py-4 text-gray-500 text-xs font-mono">{arc.size}</td>
-                  <td className="px-6 py-4 text-right">
-                    <button 
-                      onClick={() => { setSelectedArchive(arc); setViewState('recap'); }}
-                      className="inline-flex items-center justify-center bg-white border border-gray-300 text-gray-700 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-200 px-3 py-1.5 rounded-lg font-medium text-sm transition-colors"
-                    >
-                      <FileBarChart className="w-4 h-4 mr-1.5" /> Lihat Rekap
-                    </button>
-                  </td>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-gray-50 border-b border-gray-200">
+                <tr>
+                  <th className="px-6 py-3 font-semibold text-gray-600">Tahun &amp; Semester</th>
+                  <th className="px-6 py-3 font-semibold text-gray-600">Tanggal Arsip</th>
+                  <th className="px-6 py-3 font-semibold text-gray-600">Jumlah Siswa</th>
+                  <th className="px-6 py-3 font-semibold text-gray-600">Ukuran Data</th>
+                  <th className="px-6 py-3 font-semibold text-gray-600 text-right">Tindakan</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {loading ? (
+                  <tr>
+                    <td colSpan={5} className="px-6 py-8 text-center text-gray-500">
+                      Memuat data arsip sekolah...
+                    </td>
+                  </tr>
+                ) : archives.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-6 py-10 text-center text-gray-500">
+                      <FolderArchive className="w-9 h-9 text-gray-300 mx-auto mb-2" />
+                      <p className="font-semibold text-gray-700">Belum ada arsip semester yang dibuat</p>
+                      <p className="text-xs text-gray-500 mt-1">
+                        Klik tombol <strong>Buat Arsip Periode Ini</strong> di atas untuk menyimpan rekap permanen dari database nyata Anda.
+                      </p>
+                    </td>
+                  </tr>
+                ) : (
+                  archives.map((arc) => (
+                    <tr key={arc.id} className="hover:bg-gray-50 transition-colors">
+                      <td className="px-6 py-4">
+                        <div className="font-bold text-gray-900">TA {arc.academicYear}</div>
+                        <div className="text-xs text-gray-500 uppercase tracking-wider font-semibold mt-0.5">
+                          Semester {arc.semester} • {arc.classCount} Kelas
+                        </div>
+                      </td>
+                      <td className="px-6 py-4 text-gray-600 text-xs">
+                        <div>{new Date(arc.createdAt).toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })}</div>
+                        <div className="text-gray-400 mt-0.5">oleh {arc.createdBy}</div>
+                      </td>
+                      <td className="px-6 py-4 text-gray-700 font-medium">{arc.studentCount} Siswa</td>
+                      <td className="px-6 py-4 text-gray-500 text-xs font-mono">{formatBytes(arc.sizeBytes)}</td>
+                      <td className="px-6 py-4 text-right">
+                        <button
+                          onClick={() => handleOpenRecap(arc)}
+                          disabled={loadingDetail}
+                          className="inline-flex items-center justify-center bg-white border border-gray-300 text-gray-700 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-200 px-3 py-1.5 rounded-lg font-medium text-sm transition-colors disabled:opacity-50"
+                        >
+                          <FileBarChart className="w-4 h-4 mr-1.5" /> Lihat Rekap
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
 
-      {/* SECTION: MIGRASI DATA & BACKUP STUDIO */}
+      {/* SECTION 2: BACKUP & RESTORE STUDIO */}
       <div>
-        <DatabaseExportImportPanel />
+        <DatabaseExportImportPanel backupStatus={backupStatus} onDataChanged={loadAllRealData} />
       </div>
 
-      {/* SECTION: DATABASE METRICS */}
+      {/* SECTION 3: REAL MYSQL DATABASE METRICS */}
       <div>
-        <h3 className="text-xl font-bold text-gray-900 mb-4 flex items-center">
-          <Database className="w-6 h-6 text-gray-700 mr-2" />
-          Status Database Aktif
-        </h3>
+        <div className="flex items-center justify-between mb-4">
+          <h3 className="text-xl font-bold text-gray-900 flex items-center">
+            <Database className="w-6 h-6 text-gray-700 mr-2" />
+            Status Database Aktif (Real-Time MySQL)
+          </h3>
+          <button
+            onClick={loadAllRealData}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:text-blue-800 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Segarkan Metrik
+          </button>
+        </div>
+
+        {statusError && (
+          <div className="mb-4 p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
+            {statusError}
+          </div>
+        )}
+
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100">
             <div className="flex items-center space-x-3 mb-4">
@@ -508,16 +874,23 @@ function DatabaseAndArchivePanel() {
                 <Database className="w-6 h-6" />
               </div>
               <div>
-                <h3 className="font-bold text-gray-900">Firestore Storage</h3>
-                <p className="text-sm text-gray-500">Kapasitas digunakan</p>
+                <h4 className="font-bold text-gray-900">Volume Data Sekolah</h4>
+                <p className="text-xs text-gray-500">Data aktual di MySQL</p>
               </div>
             </div>
-            <div className="w-full bg-gray-200 rounded-full h-2.5 mb-2">
-              <div className="bg-blue-600 h-2.5 rounded-full" style={{ width: '15%' }}></div>
+            <div className="text-2xl font-bold text-gray-900">
+              {backupStatus ? formatBytes(backupStatus.estimatedSizeBytes) : loading ? '...' : '0 B'}
             </div>
-            <div className="flex justify-between text-xs text-gray-500">
-              <span>150 MB</span>
-              <span>1 GB (Free Tier)</span>
+            <div className="mt-2 text-xs text-gray-500 space-y-1">
+              <div>
+                <strong>{backupStatus?.totalDocuments ?? 0}</strong> dokumen aktif pada{' '}
+                <strong>{backupStatus?.activeCollectionsCount ?? 0}</strong>/{backupStatus?.totalAllowedCollections ?? 0} koleksi
+              </div>
+              {backupStatus && backupStatus.ppdbFilesCount > 0 && (
+                <div>
+                  Lampiran PPDB di disk: <strong>{backupStatus.ppdbFilesCount} berkas</strong> ({formatBytes(backupStatus.ppdbFilesBytes)})
+                </div>
+              )}
             </div>
           </div>
 
@@ -527,49 +900,108 @@ function DatabaseAndArchivePanel() {
                 <Activity className="w-6 h-6" />
               </div>
               <div>
-                <h3 className="font-bold text-gray-900">Status Layanan</h3>
-                <p className="text-sm text-gray-500">Koneksi Realtime</p>
+                <h4 className="font-bold text-gray-900">Mesin Database</h4>
+                <p className="text-xs text-gray-500">{backupStatus?.engine || 'MySQL (InnoDB JSON Store)'}</p>
               </div>
             </div>
             <div className="flex items-center space-x-2">
-              <div className="w-3 h-3 bg-green-500 rounded-full animate-pulse"></div>
-              <span className="font-medium text-gray-700">Online & Stabil</span>
+              <div className={`w-3 h-3 rounded-full ${backupStatus?.online ? 'bg-green-500 animate-pulse' : 'bg-amber-400'}`}></div>
+              <span className="font-semibold text-gray-800 text-sm">
+                {loading ? 'Memeriksa koneksi...' : backupStatus?.online ? 'Online & Terisolasi per Tenant' : 'Status Belum Termuat'}
+              </span>
             </div>
+            <p className="text-xs text-gray-500 mt-3">
+              Tenant ID: <code className="font-mono text-gray-700 bg-gray-100 px-1.5 py-0.5 rounded">{tenantId || '-'}</code>
+            </p>
           </div>
 
           <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 flex flex-col justify-between">
             <div className="flex items-center space-x-3 mb-4">
-              <div className="bg-orange-100 p-2 rounded-lg text-orange-600">
+              <div className="bg-indigo-100 p-2 rounded-lg text-indigo-600">
                 <Save className="w-6 h-6" />
               </div>
               <div>
-                <h3 className="font-bold text-gray-900">Pencadangan Harian</h3>
-                <p className="text-sm text-gray-500">Otomatis (Cloud)</p>
+                <h4 className="font-bold text-gray-900">Riwayat Backup Terakhir</h4>
+                <p className="text-xs text-gray-500">Tercatat otomatis di Log Sistem</p>
               </div>
             </div>
-            <button className="w-full bg-white border border-gray-300 text-gray-700 py-2 rounded-lg text-sm font-medium hover:bg-gray-50 transition-colors">
-              Sinkronisasi Manual
-            </button>
+            <div className="text-sm font-bold text-gray-900">
+              {backupStatus?.lastBackupAt
+                ? new Date(backupStatus.lastBackupAt).toLocaleString('id-ID')
+                : 'Belum pernah dibackup'}
+            </div>
+            <div className="text-xs text-gray-500 mt-1">
+              {backupStatus?.lastBackupBy
+                ? `Diekspor oleh ${backupStatus.lastBackupBy}`
+                : 'Disarankan rutin mengunduh Backup JSON v3.0 setiap minggu.'}
+            </div>
           </div>
         </div>
       </div>
 
-      {/* SECTION: DANGER ZONE */}
-      <div className="bg-red-50 border border-red-200 rounded-xl p-6">
-        <h3 className="text-lg font-bold text-red-800 flex items-center mb-2">
-          <AlertTriangle className="w-5 h-5 mr-2" /> Zona Berbahaya (Danger Zone)
-        </h3>
-        <p className="text-sm text-red-600 mb-4">
-          Tindakan di bawah ini bersifat destruktif dan hanya berdampak pada data aktif saat ini. Arsip lama tidak akan terhapus.
-        </p>
-        <div className="flex flex-wrap gap-4">
-          <button className="bg-white border border-red-300 text-red-700 px-4 py-2 rounded-lg text-sm font-medium hover:bg-red-50 transition-colors">
-            Hapus Log Absensi Mentah (&gt; 1 Tahun)
-          </button>
-          <button className="bg-red-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-red-700 transition-colors shadow-sm">
-            Hard Reset Data Transaksional Sistem
-          </button>
+      {/* SECTION 4: SAFE MAINTENANCE / DANGER ZONE */}
+      <div className="bg-red-50 border border-red-200 rounded-xl p-6 space-y-4">
+        <div>
+          <h3 className="text-lg font-bold text-red-800 flex items-center mb-1">
+            <AlertTriangle className="w-5 h-5 mr-2" /> Pemeliharaan &amp; Zona Berbahaya
+          </h3>
+          <p className="text-sm text-red-700">
+            Tindakan di bawah ini bersifat permanen dan hanya berdampak pada sekolah <strong>{activeTenant?.name}</strong>. Selalu unduh Backup JSON v3.0 terlebih dahulu sebelum menjalankan pembersihan.
+          </p>
         </div>
+
+        {cleanupResult && (
+          <div
+            className={`p-3 rounded-lg border text-xs font-medium ${
+              cleanupResult.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-white border-red-300 text-red-800'
+            }`}
+          >
+            {cleanupResult.text}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-4">
+          <button
+            onClick={() => {
+              setCleanupResult(null);
+              setShowCleanupBox((v) => !v);
+            }}
+            className="bg-white border border-red-300 text-red-700 px-4 py-2 rounded-lg text-sm font-semibold hover:bg-red-100/60 transition-colors"
+          >
+            Bersihkan Log Absensi Mentah (&gt; 1 Tahun)
+          </button>
+          <span className="text-xs text-red-700/90">
+            * Fitur Hard Reset penuh dinonaktifkan di level Admin Sekolah demi keamanan data korporasi.
+          </span>
+        </div>
+
+        {showCleanupBox && (
+          <div className="bg-white border border-red-200 rounded-xl p-4 space-y-3 max-w-xl">
+            <p className="text-xs text-gray-700">
+              Untuk menghapus log absensi mentah berusia lebih dari 365 hari milik sekolah ini, ketik persis{' '}
+              <code className="font-mono font-bold text-red-700 bg-red-50 px-1.5 py-0.5 rounded">HAPUS LOG ABSENSI</code>{' '}
+              di bawah ini:
+            </p>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={cleanupConfirmText}
+                onChange={(e) => setCleanupConfirmText(e.target.value)}
+                placeholder="Ketik: HAPUS LOG ABSENSI"
+                className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm font-mono outline-none focus:ring-2 focus:ring-red-500"
+              />
+              <button
+                onClick={handleExecuteCleanup}
+                disabled={cleaningUp || cleanupConfirmText.trim() !== 'HAPUS LOG ABSENSI'}
+                className="bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold px-4 py-2 rounded-lg text-sm transition-colors whitespace-nowrap"
+              >
+                {cleaningUp ? 'Menghapus...' : 'Konfirmasi Hapus'}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

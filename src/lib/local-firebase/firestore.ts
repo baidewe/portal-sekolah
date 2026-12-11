@@ -1,3 +1,5 @@
+import { virtualDatabase } from '../../foundation/sandbox/VirtualDatabase';
+
 export type DocumentData = Record<string, any>;
 export type WhereFilterOp = '<' | '<=' | '==' | '!=' | '>=' | '>' | 'array-contains' | 'in' | 'array-contains-any' | 'not-in';
 export type OrderByDirection = 'asc' | 'desc';
@@ -294,6 +296,17 @@ export function deleteField(): any {
 }
 
 export async function getDoc<T = DocumentData>(docRef: DocumentReference<T>): Promise<DocumentSnapshot<T>> {
+  if (virtualDatabase.isActive()) {
+    const raw = await virtualDatabase.getDoc(docRef.parent.path, docRef.id);
+    const hydrated = raw ? hydrateData(raw) : undefined;
+    return {
+      id: docRef.id,
+      exists: () => Boolean(raw),
+      data: () => hydrated as T | undefined,
+      ref: docRef,
+    };
+  }
+
   const res = await apiPost('/api/db/get-doc', {
     collectionPath: docRef.parent.path,
     docId: docRef.id,
@@ -313,6 +326,27 @@ export async function getDocs<T = DocumentData>(
 ): Promise<QuerySnapshot<T>> {
   const collectionPath = colOrQuery.type === 'query' ? colOrQuery.collectionPath : colOrQuery.path;
   const constraints = colOrQuery.type === 'query' ? colOrQuery.constraints : [];
+
+  if (virtualDatabase.isActive()) {
+    const matched = await virtualDatabase.queryCollection(collectionPath, constraints);
+    const colRef = collection<T>(defaultDb, collectionPath);
+    const docs: QueryDocumentSnapshot<T>[] = matched.map((item) => {
+      const hydrated = hydrateData(item.data) as T;
+      const dRef = doc<T>(colRef, item.id);
+      return {
+        id: item.id,
+        exists: () => true as const,
+        data: () => hydrated,
+        ref: dRef,
+      };
+    });
+    return {
+      docs,
+      empty: docs.length === 0,
+      size: docs.length,
+      forEach: (cb) => docs.forEach(cb),
+    };
+  }
 
   const res = await apiPost('/api/db/query', {
     collectionPath,
@@ -344,6 +378,14 @@ export async function setDoc<T = DocumentData>(
   data: Partial<T> | DocumentData,
   options?: SetOptions
 ): Promise<void> {
+  if (virtualDatabase.isActive()) {
+    await virtualDatabase.setDoc(docRef.parent.path, docRef.id, serializeData(data), {
+      merge: Boolean(options?.merge || options?.mergeFields),
+    });
+    emitCollectionChange(docRef.parent.path);
+    return;
+  }
+
   await apiPost('/api/db/set-doc', {
     collectionPath: docRef.parent.path,
     docId: docRef.id,
@@ -357,6 +399,12 @@ export async function addDoc<T = DocumentData>(
   colRef: CollectionReference<T>,
   data: T | DocumentData
 ): Promise<DocumentReference<T>> {
+  if (virtualDatabase.isActive()) {
+    const newId = await virtualDatabase.addDoc(colRef.path, serializeData(data));
+    emitCollectionChange(colRef.path);
+    return doc<T>(colRef, newId);
+  }
+
   const res = await apiPost('/api/db/add-doc', {
     collectionPath: colRef.path,
     data: serializeData(data),
@@ -369,6 +417,12 @@ export async function updateDoc<T = DocumentData>(
   docRef: DocumentReference<T>,
   data: Partial<T> | DocumentData
 ): Promise<void> {
+  if (virtualDatabase.isActive()) {
+    await virtualDatabase.updateDoc(docRef.parent.path, docRef.id, serializeData(data));
+    emitCollectionChange(docRef.parent.path);
+    return;
+  }
+
   await apiPost('/api/db/update-doc', {
     collectionPath: docRef.parent.path,
     docId: docRef.id,
@@ -378,6 +432,12 @@ export async function updateDoc<T = DocumentData>(
 }
 
 export async function deleteDoc<T = DocumentData>(docRef: DocumentReference<T>): Promise<void> {
+  if (virtualDatabase.isActive()) {
+    await virtualDatabase.deleteDoc(docRef.parent.path, docRef.id);
+    emitCollectionChange(docRef.parent.path);
+    return;
+  }
+
   await apiPost('/api/db/delete-doc', {
     collectionPath: docRef.parent.path,
     docId: docRef.id,
@@ -429,6 +489,11 @@ export function writeBatch(_db?: Firestore): WriteBatch {
     },
     async commit() {
       if (ops.length === 0) return;
+      if (virtualDatabase.isActive()) {
+        await virtualDatabase.runBatch(ops);
+        touchedCollections.forEach((col) => emitCollectionChange(col));
+        return;
+      }
       await apiPost('/api/db/batch', { operations: ops });
       touchedCollections.forEach((col) => emitCollectionChange(col));
     },
@@ -503,8 +568,16 @@ export function onSnapshot<T = DocumentData>(
   }
   set.add(runFetch);
 
-  // Gentle background polling for multi-user changes while tab is visible
+  // Subscribe to Virtual Sandbox global & collection events
+  const unsubVirtual = virtualDatabase.subscribe((col) => {
+    if (col === colPath || col === '*') {
+      runFetch();
+    }
+  });
+
+  // Gentle background polling for multi-user changes while tab is visible (skipped when Virtual Mode is active)
   const timer = setInterval(() => {
+    if (virtualDatabase.isActive()) return;
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
     runFetch();
   }, 10_000);
@@ -512,6 +585,7 @@ export function onSnapshot<T = DocumentData>(
   return () => {
     active = false;
     clearInterval(timer);
+    unsubVirtual();
     collectionListeners.get(colPath)?.delete(runFetch);
   };
 }

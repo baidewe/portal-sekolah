@@ -6,6 +6,8 @@ import { useRef } from 'react';
 import { collection, query, getDocs, orderBy, doc, addDoc, updateDoc, serverTimestamp, deleteDoc, where } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { ExamPrintCenter } from '../curriculum/ExamManagementPanel';
+import SetupChecklistWidget from '../../components/onboarding/SetupChecklistWidget';
+import { useTenant } from '../../foundation/tenant/TenantContext';
 
 export default function TUDashboard() {
   const { profile } = useAuth();
@@ -23,7 +25,7 @@ export default function TUDashboard() {
             <div>
               <h1 className="text-2xl md:text-3xl font-bold text-white mb-1">Tata Usaha (TU)</h1>
               <p className="text-orange-100 text-sm md:text-base">
-                Manajemen Administrasi, Persuratan & Data Siswa {isSuperAdmin ? '(Mode Uji Coba Super Admin)' : ''}
+                Manajemen Administrasi, Persuratan & Data Siswa {isSuperAdmin ? '(Mode Uji Coba Admin Sekolah)' : ''}
               </p>
             </div>
           </div>
@@ -80,6 +82,12 @@ export default function TUDashboard() {
         </div>
       </div>
 
+      <SetupChecklistWidget
+        currentRole="tu"
+        onNavigateTab={(tab) => setActiveTab(tab as any)}
+        supportedTabs={['overview', 'students', 'exam_print', 'letters', 'templates', 'parents']}
+      />
+
       {activeTab === 'overview' && <OverviewPanel />}
       {activeTab === 'students' && <StudentDataPanel />}
       {activeTab === 'exam_print' && (
@@ -132,6 +140,7 @@ function OverviewPanel() {
 }
 
 function TemplatesPanel() {
+  const { activeTenant } = useTenant();
   const [templates, setTemplates] = useState<any[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [formData, setFormData] = useState({ name: '', description: '', content: '' });
@@ -164,7 +173,8 @@ function TemplatesPanel() {
       const response = await fetch('/api/generate-template', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
+        credentials: 'include',
+        body: JSON.stringify({ ...payload, tenantId: activeTenant?.id })
       });
       
       const data = await response.json();

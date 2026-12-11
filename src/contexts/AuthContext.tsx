@@ -175,6 +175,53 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
             }
           }
 
+          // Auto-claim pending tenant admin invitation (created after school WA activation)
+          if (currentUser.email) {
+            try {
+              const emailKey = currentUser.email.toLowerCase().trim();
+              const tenantInvRef = doc(db, 'tenant_admin_invitations', emailKey);
+              const tenantInvSnap = await getDoc(tenantInvRef);
+              if (tenantInvSnap.exists()) {
+                const inv = tenantInvSnap.data();
+                const { setDoc, deleteDoc } = await import('firebase/firestore');
+                const now = Date.now();
+                const targetUid = data?.uid || currentUser.uid;
+
+                if (!data) {
+                  data = {
+                    uid: currentUser.uid,
+                    authUid: currentUser.uid,
+                    name: currentUser.displayName || inv.picName || 'Admin Sekolah',
+                    email: currentUser.email,
+                    photoUrl: currentUser.photoURL || '',
+                    role: 'super_admin',
+                    waNumber: inv.picWa || '',
+                    createdAt: new Date().toISOString(),
+                  } as UserProfile;
+                  await setDoc(docRef, data);
+                }
+
+                if (inv.tenantId) {
+                  const membershipId = `${inv.tenantId}_${targetUid}`;
+                  await setDoc(doc(db, 'tenant_memberships', membershipId), {
+                    id: membershipId,
+                    userId: targetUid,
+                    tenantId: inv.tenantId,
+                    roles: ['super_admin'],
+                    permissions: ['*'],
+                    status: 'ACTIVE',
+                    createdAt: now,
+                    updatedAt: now,
+                  });
+                }
+
+                await deleteDoc(tenantInvRef);
+              }
+            } catch (claimErr) {
+              console.warn('Tenant admin invitation claim skipped:', claimErr);
+            }
+          }
+
           if (data) {
             setProfile(data);
             

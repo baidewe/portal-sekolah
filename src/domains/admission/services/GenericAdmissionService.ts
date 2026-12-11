@@ -56,6 +56,21 @@ export class GenericAdmissionService<T extends { id?: string }> implements BaseS
     }
   }
 
+  /**
+   * Tenant-isolated fetch: strictly returns records belonging to the specified tenantId.
+   */
+  async getAllByTenantResult(tenantId: string): Promise<Result<T[]>> {
+    try {
+      if (!isNotEmptyString(tenantId)) {
+        return fail(ErrorCodes.VALIDATION_ERROR);
+      }
+      const res = await this.repository.findByQuery('tenantId', '==', tenantId);
+      return ok(res);
+    } catch (e) {
+      return fail(ErrorCodes.DATABASE_ERROR);
+    }
+  }
+
   async getByFieldResult(field: string, value: any): Promise<Result<T[]>> {
     try {
       if (!isNotEmptyString(field)) {

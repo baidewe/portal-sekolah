@@ -11,7 +11,7 @@ import { AdmissionAudit } from '../../../domains/admission/entities/AdmissionAud
 import { DocumentItem } from '../../../domains/document/types';
 import { FinanceInvoice, FinancePayment } from '../../../domains/finance/types';
 import { useAuth } from '../../../contexts/AuthContext';
-import { X, CheckCircle, AlertCircle, Eye, FileText, DollarSign, Clock, Download, ChevronRight, Award, Activity } from 'lucide-react';
+import { X, CheckCircle, AlertCircle, Eye, FileText, DollarSign, Clock, Download, ChevronRight, Award, Activity, MessageCircle } from 'lucide-react';
 import { PermissionGuard } from '../../../components/PermissionGuard';
 
 export default function ApplicantDetailModal({ applicantId, onClose, onUpdate }: { applicantId: string, onClose: () => void, onUpdate: () => void }) {
@@ -65,7 +65,7 @@ export default function ApplicantDetailModal({ applicantId, onClose, onUpdate }:
     if (!user) return;
     setVerifying(true);
     setErrorMsg('');
-    const res = await admissionVerificationService.verifyApplicant(applicantId, user.id, notes);
+    const res = await admissionVerificationService.verifyApplicant(applicantId, user.uid, notes);
     setVerifying(false);
     if (res.isFailure) {
       setErrorMsg(res.getError()!);
@@ -83,7 +83,7 @@ export default function ApplicantDetailModal({ applicantId, onClose, onUpdate }:
     }
     setVerifying(true);
     setErrorMsg('');
-    const res = await admissionVerificationService.requestRevision(applicantId, user.id, notes);
+    const res = await admissionVerificationService.requestRevision(applicantId, user.uid, notes);
     setVerifying(false);
     if (res.isFailure) {
       setErrorMsg(res.getError()!);
@@ -219,7 +219,7 @@ export default function ApplicantDetailModal({ applicantId, onClose, onUpdate }:
                         if (!window.confirm('Anda yakin ingin mengkonversi pendaftar ini menjadi siswa aktif?')) return;
                         
                         setVerifying(true);
-                        const res = await admissionConversionService.convertApplicantToStudent(applicantId, user.id);
+                        const res = await admissionConversionService.convertApplicantToStudent(applicantId, user.uid);
                         setVerifying(false);
                         
                         if (res.isFailure) {
@@ -309,10 +309,28 @@ export default function ApplicantDetailModal({ applicantId, onClose, onUpdate }:
                    <div><span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block mb-1">Jenis Kelamin</span> <span className="font-medium text-gray-900">{applicant.gender === 'L' ? 'Laki-laki' : 'Perempuan'}</span></div>
                  </div>
                  <div className="space-y-4">
-                   <div><span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block mb-1">Email</span> <span className="font-medium text-gray-900">{applicant.email}</span></div>
-                   <div><span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block mb-1">No. HP / WA</span> <span className="font-medium text-gray-900">{applicant.phone}</span></div>
-                   <div><span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block mb-1">Agama</span> <span className="font-medium text-gray-900">{applicant.religion}</span></div>
-                   <div><span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block mb-1">Alamat Lengkap</span> <span className="font-medium text-gray-900">{applicant.address}</span></div>
+                   <div><span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block mb-1">Email</span> <span className="font-medium text-gray-900">{applicant.email || '-'}</span></div>
+                   <div>
+                     <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block mb-1">No. HP / WA</span>
+                     <div className="flex flex-wrap items-center gap-2">
+                       <span className="font-medium text-gray-900">{applicant.phone || '-'}</span>
+                       {applicant.phone && (
+                         <a
+                           href={`https://wa.me/${applicant.phone.replace(/\D/g, '').replace(/^0/, '62')}?text=${encodeURIComponent(`Halo ${applicant.fullName}, kami dari Panitia PPDB terkait pendaftaran Anda (${applicant.registrationNumber || ''}).`)}`}
+                           target="_blank"
+                           rel="noopener noreferrer"
+                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 text-xs font-semibold"
+                         >
+                           <MessageCircle className="w-3.5 h-3.5" /> Hubungi WA
+                         </a>
+                       )}
+                     </div>
+                   </div>
+                   {applicant.parentName && (
+                     <div><span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block mb-1">Nama Orang Tua / Wali</span> <span className="font-medium text-gray-900">{applicant.parentName}</span></div>
+                   )}
+                   <div><span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block mb-1">Agama</span> <span className="font-medium text-gray-900">{applicant.religion || '-'}</span></div>
+                   <div><span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block mb-1">Alamat Lengkap</span> <span className="font-medium text-gray-900">{applicant.address || '-'}</span></div>
                  </div>
                </div>
             </div>
@@ -342,13 +360,62 @@ export default function ApplicantDetailModal({ applicantId, onClose, onUpdate }:
 
           {activeTab === 'docs' && (
             <div className="space-y-4">
-              {documents.length === 0 ? (
+              {/* Direct Uploaded KK & KTP from Public PPDB Form */}
+              {(applicant.kkUrl || applicant.ktpUrl) && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {[
+                    { label: 'Kartu Keluarga (KK)', url: applicant.kkUrl },
+                    { label: 'KTP Orang Tua / Wali', url: applicant.ktpUrl },
+                  ]
+                    .filter((item) => Boolean(item.url))
+                    .map((item) => {
+                      const isPdf = item.url!.toLowerCase().endsWith('.pdf');
+                      return (
+                        <div key={item.label} className="bg-white p-5 rounded-xl border border-emerald-200 shadow-sm space-y-3">
+                          <div className="flex items-center justify-between">
+                            <h4 className="font-bold text-gray-900 flex items-center gap-2">
+                              <FileText className="w-5 h-5 text-emerald-600" />
+                              {item.label}
+                            </h4>
+                            <span className="px-2 py-0.5 text-[10px] font-bold uppercase rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              TERLAMPIR
+                            </span>
+                          </div>
+                          {!isPdf && (
+                            <a href={item.url} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-lg border border-gray-200 bg-gray-50">
+                              <img src={item.url} alt={item.label} className="w-full h-44 object-cover hover:scale-[1.02] transition-transform" />
+                            </a>
+                          )}
+                          <div className="flex items-center gap-2">
+                            <a
+                              href={item.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center px-3.5 py-2 border border-gray-200 rounded-lg text-xs font-semibold text-gray-700 bg-white hover:bg-gray-50"
+                            >
+                              <Eye className="w-4 h-4 mr-1.5" /> Buka Ukuran Penuh
+                            </a>
+                            <a
+                              href={item.url}
+                              download
+                              className="inline-flex items-center px-3.5 py-2 border border-emerald-200 rounded-lg text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100"
+                            >
+                              <Download className="w-4 h-4 mr-1.5" /> Unduh
+                            </a>
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
+
+              {documents.length === 0 && !applicant.kkUrl && !applicant.ktpUrl ? (
                 <div className="bg-white p-12 rounded-xl border border-gray-100 text-center shadow-sm">
                   <FileText className="w-12 h-12 text-gray-300 mx-auto mb-3" />
                   <p className="text-gray-900 font-medium">Belum Ada Dokumen</p>
                   <p className="text-sm text-gray-500 mt-1">Pendaftar belum mengunggah dokumen apapun.</p>
                 </div>
-              ) : (
+              ) : documents.length > 0 ? (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {documents.map(doc => (
                     <div key={doc.id} className="bg-white p-5 rounded-xl border border-gray-100 shadow-sm flex items-start">
@@ -373,7 +440,7 @@ export default function ApplicantDetailModal({ applicantId, onClose, onUpdate }:
                     </div>
                   ))}
                 </div>
-              )}
+              ) : null}
             </div>
           )}
 
@@ -592,7 +659,7 @@ export default function ApplicantDetailModal({ applicantId, onClose, onUpdate }:
                           onClick={async () => {
                              if (!user) return;
                              setVerifying(true);
-                             const res = await admissionSelectionService.manuallySelectApplicant(applicantId, user.id, 'NOT_SELECTED' as any, notes);
+                             const res = await admissionSelectionService.manuallySelectApplicant(applicantId, user.uid, 'NOT_SELECTED' as any, notes);
                              setVerifying(false);
                              if (res.isFailure) setErrorMsg(res.getError()!);
                              else { onUpdate(); fetchDetail(); }
@@ -607,7 +674,7 @@ export default function ApplicantDetailModal({ applicantId, onClose, onUpdate }:
                           onClick={async () => {
                              if (!user) return;
                              setVerifying(true);
-                             const res = await admissionSelectionService.manuallySelectApplicant(applicantId, user.id, 'WAITLISTED' as any, notes);
+                             const res = await admissionSelectionService.manuallySelectApplicant(applicantId, user.uid, 'WAITLISTED' as any, notes);
                              setVerifying(false);
                              if (res.isFailure) setErrorMsg(res.getError()!);
                              else { onUpdate(); fetchDetail(); }
@@ -622,7 +689,7 @@ export default function ApplicantDetailModal({ applicantId, onClose, onUpdate }:
                           onClick={async () => {
                              if (!user) return;
                              setVerifying(true);
-                             const res = await admissionSelectionService.manuallySelectApplicant(applicantId, user.id, 'SELECTED' as any, notes);
+                             const res = await admissionSelectionService.manuallySelectApplicant(applicantId, user.uid, 'SELECTED' as any, notes);
                              setVerifying(false);
                              if (res.isFailure) setErrorMsg(res.getError()!);
                              else { onUpdate(); fetchDetail(); }

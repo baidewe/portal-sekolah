@@ -74,6 +74,10 @@ export interface UpdateAvailability {
   forceUpdate: boolean;
   latestVersion?: string;
   releaseNotes?: string;
+  releaseDate?: number;
+  maintenanceMode?: boolean;
+  maintenanceMessage?: string;
+  migrationRequired?: boolean;
 }
 
 export interface IReleaseRepository {
@@ -81,5 +85,6 @@ export interface IReleaseRepository {
   getReleaseByVersion(version: string): Promise<Result<PlatformRelease>>;
   createRelease(release: PlatformRelease): Promise<Result<PlatformRelease>>;
   updateReleaseStatus(id: string, status: ReleaseStatus, updatedBy: string): Promise<Result<PlatformRelease>>;
+  updateRelease(id: string, updates: Partial<PlatformRelease>): Promise<Result<PlatformRelease>>;
   getAllReleases(): Promise<Result<PlatformRelease[]>>;
 }

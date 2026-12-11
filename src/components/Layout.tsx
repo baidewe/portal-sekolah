@@ -1,16 +1,27 @@
 import React, { useState } from 'react';
 import { useAuth, UserRole } from '../contexts/AuthContext';
+import { useTenant } from '../foundation/tenant/TenantContext';
+import { useOnboarding } from '../contexts/OnboardingContext';
 import { LogOut, ChevronDown, UserSquare2, Menu, X } from 'lucide-react';
 import { auth } from "../lib/firebase";
 import GlobalPeriodContextBar from './GlobalPeriodContextBar';
 import VirtualModeBanner from './VirtualModeBanner';
 
 import UpdatePrompt from './UpdatePrompt';
+import SponsoredAdSlot from './ads/SponsoredAdSlot';
 
 export default function Layout({ children }: { children: React.ReactNode }) {
   const { profile, activeRole, switchRole, hasPermission } = useAuth();
+  const { activeTenant } = useTenant();
+  const { readiness } = useOnboarding();
   const [isRoleDropdownOpen, setIsRoleDropdownOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+
+  const displaySchoolName =
+    readiness?.existingData?.schoolName ||
+    activeTenant?.name ||
+    'SMAS ISLAM DIPONEGORO WAGIR';
+  const displaySchoolLogo = readiness?.existingData?.logoUrl || '/logo.png';
 
   const handleLogout = () => {
     auth.signOut();
@@ -26,7 +37,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       case 'admin': return 'Kepala Sekolah';
       case 'tu': return 'Tata Usaha';
       case 'bendahara': return 'Bendahara / Kasir';
-      case 'super_admin': return 'Super Admin';
+      case 'super_admin': return 'Admin Sekolah';
       case 'admission_staff': return 'Panitia PPDB';
       case 'platform_admin': return 'Platform Admin';
       case 'platform_support': return 'Platform Support';
@@ -37,7 +48,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const allRoles: { id: UserRole, label: string }[] = [
     { id: 'platform_admin', label: 'Platform Admin' },
     { id: 'platform_support', label: 'Platform Support' },
-    { id: 'super_admin', label: 'Super Admin' },
+    { id: 'super_admin', label: 'Admin Sekolah' },
     { id: 'admin', label: 'Kepala Sekolah' },
     { id: 'curriculum', label: 'Kurikulum' },
     { id: 'tu', label: 'Tata Usaha' },
@@ -61,16 +72,16 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col print:bg-white print:min-h-0">
       <VirtualModeBanner />
-      <nav className="bg-white shadow-sm border-b border-gray-200 sticky top-0 z-10 print:hidden">
+      <nav className="bg-white shadow-sm border-b border-gray-200 sticky top-0 z-30 print:hidden">
         <div className="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex justify-between h-16">
             <div className="flex items-center">
               {/* Logo Sekolah */}
               <div className="h-10 w-10 bg-white rounded-full p-1 shadow-sm border border-gray-100 flex items-center justify-center overflow-hidden flex-shrink-0">
-                <img src="/logo.png" alt="Logo Sekolah" className="h-full w-full object-contain" onError={(e) => { e.currentTarget.src = 'https://ui-avatars.com/api/?name=S+M+A&background=e0f2fe&color=0369a1&font-size=0.4'; }} />
+                <img src={displaySchoolLogo} alt={`Logo ${displaySchoolName}`} className="h-full w-full object-contain" onError={(e) => { e.currentTarget.src = 'https://ui-avatars.com/api/?name=S+M+A&background=e0f2fe&color=0369a1&font-size=0.4'; }} />
               </div>
               <div className="ml-3 flex flex-col justify-center">
-                <span className="font-bold text-gray-900 text-lg leading-tight truncate max-w-[200px] sm:max-w-xs md:max-w-md lg:max-w-none">SMAS ISLAM DIPONEGORO WAGIR</span>
+                <span className="font-bold text-gray-900 text-lg leading-tight truncate max-w-[200px] sm:max-w-xs md:max-w-md lg:max-w-none">{displaySchoolName}</span>
                 <span className="block text-xs text-blue-600 font-bold tracking-wide uppercase mt-0.5">{getRoleLabel(activeRole)}</span>
               </div>
             </div>
@@ -200,6 +211,15 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       <GlobalPeriodContextBar />
       <main className="flex-1 w-full max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-8 print:p-0 print:m-0 print:max-w-none">
         {children}
+        <SponsoredAdSlot
+          slot="DASHBOARD_BANNER"
+          role={activeRole}
+          className={(profile as any)?.className}
+          schoolName={displaySchoolName}
+          schoolAddress={readiness?.existingData?.address}
+          adExempt={Boolean((activeTenant as any)?.adExempt)}
+          wrapperClassName="mt-8"
+        />
       </main>
       <UpdatePrompt />
     </div>

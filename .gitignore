@@ -10,3 +10,4 @@ backups/
 *.log
 .env*
 !.env.example
+graphify-out/

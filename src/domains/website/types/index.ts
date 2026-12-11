@@ -1,5 +1,22 @@
 export type ContentStatus = 'DRAFT' | 'PUBLISHED' | 'ARCHIVED';
 
+export type WebsiteTemplateId =
+  | 'prestige-academy'
+  | 'modern-dark'
+  | 'classic-academic'
+  | 'madrasah-emerald'
+  | 'bright-elementary';
+
+export type WebsiteFontStyle = 'modern-sans' | 'editorial-serif' | 'friendly-rounded';
+
+export interface WebsiteSectionConfig {
+  showWelcome?: boolean;
+  showPrograms?: boolean;
+  showFacilities?: boolean;
+  showNewsAndEvents?: boolean;
+  showAdmissionsCta?: boolean;
+}
+
 export interface TenantPublicProfile {
   id: string; // tenantId
   tenantId: string;
@@ -8,6 +25,9 @@ export interface TenantPublicProfile {
   shortName: string;
   logoUrl?: string;
   faviconUrl?: string;
+  themeTemplate?: WebsiteTemplateId;
+  fontStyle?: WebsiteFontStyle;
+  sectionConfig?: WebsiteSectionConfig;
   primaryColor: string;
   secondaryColor: string;
   accentColor: string;

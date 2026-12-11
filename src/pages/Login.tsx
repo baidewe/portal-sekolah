@@ -5,6 +5,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { loginWithGoogle, logout } from '../lib/firebase';
 
 import { TenantPublicProfile } from '../domains/website/types';
+import SponsoredAdSlot from '../components/ads/SponsoredAdSlot';
 
 export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicProfile }) {
   const { user, profile, loading } = useAuth();
@@ -150,6 +151,16 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
             </div>
           </div>
         </div>
+
+        {tenantProfile && (
+          <SponsoredAdSlot
+            slot="LOGIN_CARD"
+            role="public"
+            schoolName={tenantProfile.schoolName}
+            schoolAddress={tenantProfile.address}
+            wrapperClassName="mt-5"
+          />
+        )}
       </div>
     </div>
   );

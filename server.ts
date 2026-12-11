@@ -1,12 +1,19 @@
 import 'dotenv/config';
 import express from 'express';
 import cookieParser from 'cookie-parser';
+import fs from 'fs';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
 import { initDatabase } from './server/db';
 import { createAuthRouter } from './server/auth';
 import { createFirestoreRouter } from './server/firestoreApi';
 import { createStorageRouter, getUploadsRootDir } from './server/storageApi';
+import { createPpdbRouter } from './server/ppdbApi';
+import { createBackupRouter } from './server/backupApi';
+import { createTenantIntegrationsRouter } from './server/tenantIntegrationsApi';
+import { createTeacherAiRouter } from './server/teacherAiApi';
+import { createCurriculumKbRouter } from './server/curriculumKbApi';
+import { callTenantAI, sendTenantWhatsApp } from './server/aiGateway';
+import { startMonthlyParentWaScheduler } from './server/parentMonthlyWaJob';
 
 async function startServer() {
   const app = express();
@@ -15,13 +22,14 @@ async function startServer() {
   // Trust proxy for cPanel / Passenger / Nginx reverse proxy
   app.set('trust proxy', 1);
 
-  app.use(express.json({ limit: '15mb' }));
+  app.use(express.json({ limit: '25mb' }));
   app.use(cookieParser());
 
   // Initialize MySQL tables on startup
   try {
     await initDatabase();
     console.log(`[db] Connected to MySQL database "${process.env.DB_NAME || 'portal_sekolah'}"`);
+    startMonthlyParentWaScheduler();
   } catch (err) {
     console.error('[db] Failed to connect/initialize MySQL:', err);
   }
@@ -31,40 +39,45 @@ async function startServer() {
     res.json({ status: 'ok', database: 'mysql', timestamp: Date.now() });
   });
 
-  // Serve locally uploaded files (persisted in uploads/ on local disk or cPanel)
-  app.use('/uploads', express.static(getUploadsRootDir()));
+  // Serve locally uploaded files (persisted in uploads/ on local disk or cPanel) with nosniff security header
+  app.use(
+    '/uploads',
+    (_req, res, next) => {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      next();
+    },
+    express.static(getUploadsRootDir())
+  );
 
   // Core Local/cPanel APIs (replacing Firebase Auth, Firestore, and Storage)
   app.use('/api/auth', createAuthRouter());
   app.use('/api/db', createFirestoreRouter());
   app.use('/api/storage', createStorageRouter());
+  app.use('/api/ppdb', createPpdbRouter());
+  app.use('/api/backup', createBackupRouter());
+  app.use('/api/tenant-integrations', createTenantIntegrationsRouter());
+  app.use('/api/curriculum-kb', createCurriculumKbRouter());
+  app.use('/api/ai/teacher', createTeacherAiRouter());
 
   app.post('/api/analyze-calendar', async (req, res) => {
     try {
-      const { imageBase64, mimeType } = req.body;
+      const { imageBase64, mimeType, tenantId } = req.body || {};
       if (!imageBase64) {
-        return res.status(400).json({ success: false, error: 'Image is required' });
+        return res.status(400).json({ success: false, error: 'Gambar kalender wajib diunggah.' });
       }
-
-      const apiKey = process.env.GEMINI_API_KEY;
-      if (!apiKey) {
-        console.error('GEMINI_API_KEY is not set.');
-        return res.status(500).json({ success: false, error: 'API Key Gemini tidak ditemukan. Harap atur GEMINI_API_KEY di file .env / cPanel.' });
-      }
-
-      const { GoogleGenAI } = await import('@google/genai');
-      const ai = new GoogleGenAI({ apiKey });
 
       const prompt = `Anda adalah asisten admin sekolah ahli. 
-Analisis gambar kalender akademik ini. Ekstrak daftar agenda/kegiatan penting seperti: hari libur, ujian, rapat, awal masuk, dll.
-Format output HARUS berupa JSON array of objects. Setiap object memiliki 2 field: 
+Analisis gambar kalender akademik ini. Ekstrak daftar agenda/kegiatan penting seperti: hari libur, ujian, rapat, awal masuk, pembagian rapor, dll.
+Format output HARUS berupa JSON array of objects. Setiap object memiliki 3 field: 
 1. "date" (format YYYY-MM-DD atau range "YYYY-MM-DD to YYYY-MM-DD")
 2. "description" (nama kegiatan)
+3. "isHoliday" (boolean: true jika hari libur / libur KBM / cuti bersama / tanggal merah, false jika bukan libur)
 
 PENTING: Hanya kembalikan array JSON murni, jangan ada teks pembuka/penutup, jangan gunakan block markdown \`\`\`json.`;
 
-      const response = await ai.models.generateContent({
-        model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+      const aiRes = await callTenantAI(req, {
+        tenantId,
+        feature: 'analyze_calendar',
         contents: [
           {
             role: 'user',
@@ -83,36 +96,54 @@ PENTING: Hanya kembalikan array JSON murni, jangan ada teks pembuka/penutup, jan
           responseMimeType: 'application/json',
           temperature: 0.1,
         },
+        fallbackErrorMessage: 'Terjadi kesalahan sistem saat menganalisis kalender.',
       });
 
-      let textResult = response.text || '[]';
-      textResult = textResult.replace(/```json/gi, '').replace(/```/g, '').trim();
-      let events = [];
-      try {
-        events = JSON.parse(textResult);
-      } catch {
-        console.error('Failed to parse Gemini output:', textResult);
-        return res.status(500).json({ success: false, error: 'Gagal memproses hasil kalender' });
+      if (!aiRes.ok) {
+        return res.status(aiRes.status || 500).json({
+          success: false,
+          code: aiRes.code,
+          error: aiRes.error,
+        });
       }
 
-      res.json({ success: true, events });
+      let textResult = aiRes.response?.text || '[]';
+      textResult = textResult.replace(/```json/gi, '').replace(/```/g, '').trim();
+      let parsed: any = [];
+      try {
+        parsed = JSON.parse(textResult);
+      } catch {
+        console.error('Failed to parse Gemini output:', textResult);
+        return res.status(500).json({ success: false, error: 'Gagal memproses hasil JSON dari AI kalender.' });
+      }
+
+      const rawEvents = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.events)
+          ? parsed.events
+          : [];
+
+      const events = rawEvents
+        .filter((item: any) => item && (item.date || item.description))
+        .map((item: any) => ({
+          date: String(item.date || '').trim(),
+          description: String(item.description || '').trim(),
+          isHoliday: Boolean(item.isHoliday),
+        }));
+
+      res.json({ success: true, events, model: aiRes.model });
     } catch (error) {
       console.error('Error analyzing calendar:', error);
-      res.status(500).json({ success: false, error: 'Terjadi kesalahan sistem saat menganalisis' });
+      res.status(500).json({
+        success: false,
+        error: 'Terjadi kesalahan sistem saat menganalisis kalender.',
+      });
     }
   });
 
   app.post('/api/generate-template', async (req, res) => {
     try {
-      const { imageBase64, mimeType, textContent } = req.body;
-
-      const apiKey = process.env.GEMINI_API_KEY;
-      if (!apiKey) {
-        return res.status(500).json({ success: false, error: 'API Key Gemini tidak ditemukan.' });
-      }
-
-      const { GoogleGenAI } = await import('@google/genai');
-      const ai = new GoogleGenAI({ apiKey });
+      const { imageBase64, mimeType, textContent, tenantId } = req.body || {};
 
       const prompt = `Anda adalah asisten administrasi sekolah ahli. Analisis dokumen surat berikut ini (baik dari teks maupun gambar). 
 Tugas Anda adalah mengubahnya menjadi sebuah template surat re-usable. 
@@ -138,78 +169,68 @@ Format output HARUS berupa JSON object dengan 3 field:
         return res.status(400).json({ success: false, error: 'Teks atau Gambar harus disertakan.' });
       }
 
-      const response = await ai.models.generateContent({
-        model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+      const aiRes = await callTenantAI(req, {
+        tenantId,
+        feature: 'generate_template',
         contents: [{ role: 'user', parts }],
         config: {
           responseMimeType: 'application/json',
           temperature: 0.1,
         },
+        fallbackErrorMessage: 'Terjadi kesalahan sistem saat menganalisis dokumen.',
       });
 
-      let textResult = response.text || '{}';
+      if (!aiRes.ok) {
+        return res.status(aiRes.status || 500).json({
+          success: false,
+          code: aiRes.code,
+          error: aiRes.error,
+        });
+      }
+
+      let textResult = aiRes.response?.text || '{}';
       textResult = textResult.replace(/```json/gi, '').replace(/```/g, '').trim();
 
       try {
         const templateData = JSON.parse(textResult);
-        res.json({ success: true, data: templateData });
+        res.json({ success: true, data: templateData, model: aiRes.model });
       } catch {
         console.error('Failed to parse Gemini template output:', textResult);
         return res.status(500).json({ success: false, error: 'Gagal membuat template' });
       }
     } catch (error) {
       console.error('Error generating template:', error);
-      res.status(500).json({ success: false, error: 'Terjadi kesalahan sistem saat menganalisis' });
+      res.status(500).json({
+        success: false,
+        error: 'Terjadi kesalahan sistem saat menganalisis dokumen.',
+      });
     }
   });
 
   app.post('/api/send-wa', async (req, res) => {
     try {
-      const { target, message } = req.body;
-
-      const WA_API_TOKEN = process.env.FONNTE_TOKEN;
-      const ID_GRUP_LAPORAN = process.env.FONNTE_GROUP_ID;
-      const actualTarget = target || ID_GRUP_LAPORAN;
-
-      if (!WA_API_TOKEN) {
-        return res.status(500).json({ success: false, error: 'FONNTE_TOKEN belum dikonfigurasi di environment.' });
+      const { target, message, tenantId } = req.body || {};
+      const waRes = await sendTenantWhatsApp(req, { tenantId, target, message });
+      if (!waRes.ok) {
+        return res.status(waRes.status || 500).json({
+          success: false,
+          code: waRes.code,
+          error: waRes.error,
+        });
       }
-      if (!actualTarget) {
-        return res.status(400).json({ success: false, error: 'Target nomor/grup WhatsApp belum diisi.' });
-      }
-
-      const response = await fetch('https://api.fonnte.com/send', {
-        method: 'POST',
-        headers: {
-          Authorization: WA_API_TOKEN,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          target: actualTarget,
-          message: message,
-          delay: '1',
-        }),
-      });
-
-      const data = await response.json();
-      res.json({ success: true, data });
+      res.json({ success: true, data: waRes.data });
     } catch (error) {
       console.error('Error sending WA:', error);
-      res.status(500).json({ success: false, error: 'Failed to send WA message' });
+      res.status(500).json({ success: false, error: 'Gagal mengirim pesan WhatsApp.' });
     }
   });
 
   app.post('/api/ai/ask', async (req, res) => {
     try {
-      const { role, query, context } = req.body;
-
-      const apiKey = process.env.GEMINI_API_KEY;
-      if (!apiKey) {
-        return res.status(500).json({ success: false, error: 'API Key Gemini tidak ditemukan. Harap atur GEMINI_API_KEY di file .env / cPanel.' });
+      const { role, query, context, tenantId } = req.body || {};
+      if (!query || !String(query).trim()) {
+        return res.status(400).json({ success: false, error: 'Pertanyaan/perintah AI wajib diisi.' });
       }
-
-      const { GoogleGenAI } = await import('@google/genai');
-      const ai = new GoogleGenAI({ apiKey });
 
       let systemInstruction = 'Anda adalah asisten AI yang membantu.';
       switch (role) {
@@ -233,36 +254,59 @@ Format output HARUS berupa JSON object dengan 3 field:
           break;
       }
 
-      let finalPrompt = query;
+      let finalPrompt = String(query);
       if (context) {
-        finalPrompt = `[Konteks Sistem/Data]:\n${JSON.stringify(context, null, 2)}\n\n[Pertanyaan/Perintah]:\n${query}`;
+        finalPrompt = `[Konteks Sistem/Data]:\n${JSON.stringify(context, null, 2)}\n\n[Pertanyaan/Perintah]:\n${finalPrompt}`;
       }
 
-      const response = await ai.models.generateContent({
-        model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+      const aiRes = await callTenantAI(req, {
+        tenantId,
+        feature: `ai_ask_${String(role || 'general').replace(/[^a-z0-9_]/gi, '').slice(0, 30)}`,
         contents: [{ role: 'user', parts: [{ text: finalPrompt }] }],
         config: {
-          systemInstruction: systemInstruction,
+          systemInstruction,
           temperature: 0.4,
         },
+        fallbackErrorMessage: 'Gagal memproses permintaan AI.',
       });
 
-      res.json({ success: true, data: response.text });
+      if (!aiRes.ok) {
+        return res.status(aiRes.status || 500).json({
+          success: false,
+          code: aiRes.code,
+          error: aiRes.error,
+        });
+      }
+
+      res.json({ success: true, data: aiRes.response?.text, model: aiRes.model });
     } catch (error) {
       console.error('Error in AI Engine:', error);
-      res.status(500).json({ success: false, error: 'Gagal memproses permintaan AI' });
+      res.status(500).json({
+        success: false,
+        error: 'Gagal memproses permintaan AI.',
+      });
     }
   });
 
-  // Vite middleware for development; static dist serving for production (cPanel)
+  // Ensure unknown /api/* routes always return JSON 404 instead of SPA index.html
+  app.use('/api', (_req, res) => {
+    res.status(404).json({
+      success: false,
+      error: 'Endpoint API tidak ditemukan. Jika baru saja memperbarui kode, silakan restart server Node.js.',
+    });
+  });
+
+  // Vite middleware for development; static dist serving for production (cPanel / Passenger)
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), 'dist');
+    const cwdDist = path.join(process.cwd(), 'dist');
+    const distPath = fs.existsSync(path.join(cwdDist, 'index.html')) ? cwdDist : __dirname;
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));

@@ -7,8 +7,10 @@ import { admissionPaymentService } from '../../../domains/admission/services/Adm
 import { Loader2, Users, FileText, CheckCircle, Clock, AlertCircle, XCircle, Award } from 'lucide-react';
 import { getDocs, query, collection, where } from 'firebase/firestore';
 import { db } from '../../../lib/firebase';
+import { useTenant } from '../../../foundation/tenant/TenantContext';
 
 export default function AdminDashboardTab() {
+  const { activeTenant } = useTenant();
   const [loading, setLoading] = useState(true);
   const [metrics, setMetrics] = useState({
     total: 0,
@@ -27,12 +29,13 @@ export default function AdminDashboardTab() {
   });
 
   useEffect(() => {
+    if (!activeTenant?.id) return;
     const fetchMetrics = async () => {
       setLoading(true);
       try {
         const [appRes, waveRes] = await Promise.all([
-          applicantService.getAllResult(),
-          admissionWaveService.getAllResult()
+          applicantService.getAllByTenantResult(activeTenant.id),
+          admissionWaveService.getAllByTenantResult(activeTenant.id)
         ]);
 
         if (appRes.isSuccess && waveRes.isSuccess) {
@@ -61,10 +64,14 @@ export default function AdminDashboardTab() {
             if (a.status === ApplicantStatus.ENROLLED) enrolled++;
           });
 
-          // Unpaid count: we can query finance_invoices for 'ADM-' and status = 'unpaid'
-          const q = query(collection(db, 'finance_invoices'), where('status', '==', 'unpaid'));
-          const snap = await getDocs(q);
-          const unpaidInvoices = snap.docs.filter(d => d.data().invoiceNumber?.startsWith('ADM-')).length;
+          // Tenant-isolated unpaid admission invoices
+          const q = query(
+            collection(db, 'finance_invoices'),
+            where('tenantId', '==', activeTenant.id),
+            where('status', '==', 'unpaid')
+          );
+          const snap = await getDocs(q).catch(() => null);
+          const unpaidInvoices = snap ? snap.docs.filter(d => d.data().invoiceNumber?.startsWith('ADM-')).length : 0;
 
           let totalQuota = 0;
           waves.filter(w => w.status === WaveStatus.OPEN).forEach(w => {
@@ -96,7 +103,7 @@ export default function AdminDashboardTab() {
       }
     };
     fetchMetrics();
-  }, []);
+  }, [activeTenant?.id]);
 
   if (loading) {
     return (

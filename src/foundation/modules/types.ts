@@ -1,11 +1,13 @@
-export type ModuleStatus = 'ACTIVE' | 'BETA' | 'DEPRECATED' | 'ARCHIVED';
+export type ModuleStatus = 'ACTIVE' | 'BETA' | 'MAINTENANCE' | 'DEPRECATED' | 'ARCHIVED';
 
 export interface PlatformModule {
   id: string;
   code: string;
   name: string;
   description: string;
+  category?: 'core' | 'academic' | 'operations' | 'growth';
   status: ModuleStatus;
+  maintenanceMessage?: string;
   version: string;
   minPlatformVersion?: string;
   dependencies: string[]; // array of module codes

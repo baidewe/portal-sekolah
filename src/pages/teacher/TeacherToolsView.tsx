@@ -1,19 +1,24 @@
 import React, { useState, useEffect } from 'react';
 import { ExternalLink, Key } from 'lucide-react';
 import { getTeacherToolsResult } from '../../domains/teacher/services';
+import { useTenant } from '../../foundation/tenant/TenantContext';
 
 export default function TeacherToolsView() {
+  const { activeTenant } = useTenant();
   const [tools, setTools] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     fetchTools();
-  }, []);
+  }, [activeTenant?.id]);
 
   const fetchTools = async () => {
     try {
       const res = await getTeacherToolsResult();
-      if (res.isSuccess) setTools(res.getValue());
+      if (res.isSuccess) {
+        const list = res.getValue() || [];
+        setTools(list.filter((t: any) => !activeTenant?.id || !t.tenantId || t.tenantId === activeTenant.id));
+      }
     } catch (e) {
       console.error("Error fetching tools:", e);
     } finally {

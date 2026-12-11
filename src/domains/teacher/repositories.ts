@@ -28,7 +28,7 @@ export class FirestoreRepository<T> implements BaseRepository<T> {
 
     if (item.id) {
       const ref = doc(db, this.collectionName, item.id);
-      await updateDoc(ref, item as any);
+      await setDoc(ref, item as any, { merge: true });
       return item;
     } else {
       const docRef = await addDoc(collection(db, this.collectionName), item as any);

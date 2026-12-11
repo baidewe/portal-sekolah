@@ -1,33 +1,49 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
+import { CheckCircle2, Megaphone, Sparkles, X, ShieldCheck, GraduationCap, HeartPulse, BookOpen } from 'lucide-react';
 import { platformHubService } from '../../../domains/platform/services';
 import { SaasWebsiteConfig } from '../../../domains/platform/types';
+import { AdCategory, AD_CATEGORY_LABELS } from '../../../foundation/ads/types';
+import { platformAdService } from '../../../foundation/ads/PlatformAdService';
 
 const DEFAULT_CONFIG: SaasWebsiteConfig = {
   hero: {
-    headline: 'Transformasi Digital Sekolah Anda dalam <span class="text-blue-600">Satu Platform</span>',
-    subheadline: 'Sistem Informasi Manajemen Sekolah (SIMS) berbasis cloud yang terintegrasi. Kelola PPDB, Akademik, Keuangan, hingga Komunikasi Orang Tua dengan mudah.',
-    ctaText: 'Mulai Berlangganan Sekarang',
+    headline: 'Portal Sekolah Digital <span class="text-blue-600">100% Gratis</span> untuk Seluruh Sekolah Indonesia',
+    subheadline:
+      'Semua 13 modul manajemen sekolah — PPDB, Akademik & Jadwal AI, Absensi Guru, Keuangan SPP, Tata Usaha, hingga Portal Orang Tua — gratis selamanya tanpa biaya langganan.',
+    ctaText: 'Daftarkan Sekolah Gratis',
     ctaLink: '/subscribe',
-    secondaryCtaText: 'Pelajari Lebih Lanjut',
+    secondaryCtaText: 'Pelajari Fitur',
     secondaryCtaLink: '#fitur',
   },
   features: [
-    { id: 'f1', title: 'Data Terisolasi & Aman', desc: 'Setiap sekolah memiliki ruang penyimpanan data yang terisolasi sepenuhnya (Multi-Tenant).', icon: '🔒' },
-    { id: 'f2', title: 'Modular & Fleksibel', desc: 'Bayar hanya untuk modul yang Anda butuhkan. Tambah fitur seiring pertumbuhan sekolah.', icon: '🧩' },
-    { id: 'f3', title: 'Akses Darimana Saja', desc: 'Berbasis Cloud penuh, kelola sekolah dari laptop, tablet, atau smartphone Anda.', icon: '☁️' }
+    {
+      id: 'f1',
+      title: 'Gratis Penuh Seluruh Modul',
+      desc: 'Tidak ada paywall atau batasan jumlah siswa. Sekolah langsung mendapat akses penuh ke seluruh 13 modul inti.',
+      icon: '🎓',
+    },
+    {
+      id: 'f2',
+      title: 'Data Terisolasi & Aman',
+      desc: 'Setiap sekolah memiliki ruang data terisolasi penuh (Multi-Tenant) dengan kontrol akses berbasis peran yang ketat.',
+      icon: '🔒',
+    },
+    {
+      id: 'f3',
+      title: 'Didukung Sponsor Edukasi Terkurasi',
+      desc: 'Biaya server disubsidi oleh mitra pendidikan, buku, kampus, nutrisi sehat, dan kesehatan/psikologi anak yang aman bagi sekolah.',
+      icon: '🤝',
+    },
   ],
-  pricing: [
-    { id: 'p1', name: 'Basic', price: 'Rp 500k', period: '/ bulan', desc: 'Ideal untuk sekolah kecil yang baru mulai digitalisasi.', features: ['Website Profil Sekolah', 'Manajemen Siswa & Guru', 'Akademik Dasar'], popular: false },
-    { id: 'p2', name: 'Professional', price: 'Rp 1.5M', period: '/ bulan', desc: 'Pilihan populer untuk sekolah menengah dengan kebutuhan lengkap.', features: ['Semua fitur Basic', 'Modul PPDB Online', 'Modul Keuangan Dasar', 'Portal Orang Tua'], popular: true },
-    { id: 'p3', name: 'Enterprise', price: 'Custom', period: '', desc: 'Untuk yayasan atau sekolah besar dengan kebutuhan khusus.', features: ['Semua fitur Professional', 'Multi-Sekolah (Yayasan)', 'Integrasi API Kustom', 'Dedicated Support'], popular: false }
-  ],
-  updatedAt: Date.now()
+  pricing: [],
+  updatedAt: Date.now(),
 };
 
 export default function SaasLanding() {
   const [config, setConfig] = useState<SaasWebsiteConfig>(DEFAULT_CONFIG);
   const [loading, setLoading] = useState(true);
+  const [showSponsorModal, setShowSponsorModal] = useState(false);
 
   useEffect(() => {
     const loadConfig = async () => {
@@ -41,7 +57,11 @@ export default function SaasLanding() {
   }, []);
 
   if (loading) {
-    return <div className="min-h-screen flex items-center justify-center"><div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-blue-600"></div></div>;
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-blue-600"></div>
+      </div>
+    );
   }
 
   return (
@@ -52,21 +72,35 @@ export default function SaasLanding() {
           <div className="flex justify-between items-center h-16">
             <div className="flex items-center space-x-2">
               <div className="w-8 h-8 bg-blue-600 rounded-lg flex items-center justify-center">
-                <span className="text-white font-bold text-xl">S</span>
+                <span className="text-white font-bold text-xl">E</span>
               </div>
-              <span className="text-xl font-bold tracking-tight text-gray-900">School<span className="text-blue-600">SaaS</span></span>
+              <span className="text-xl font-bold tracking-tight text-gray-900">
+                Edu<span className="text-blue-600">OS</span>
+              </span>
             </div>
             <div className="hidden md:flex items-center space-x-8">
-              <a href="#fitur" className="text-sm font-medium text-gray-600 hover:text-blue-600 transition-colors">Fitur</a>
-              <a href="#modul" className="text-sm font-medium text-gray-600 hover:text-blue-600 transition-colors">Modul</a>
-              <a href="#harga" className="text-sm font-medium text-gray-600 hover:text-blue-600 transition-colors">Harga</a>
+              <a href="#fitur" className="text-sm font-medium text-gray-600 hover:text-blue-600 transition-colors">
+                Keunggulan
+              </a>
+              <a href="#gratis" className="text-sm font-medium text-gray-600 hover:text-blue-600 transition-colors">
+                Gratis untuk Sekolah
+              </a>
+              <a href="#mitra-iklan" className="text-sm font-medium text-gray-600 hover:text-blue-600 transition-colors">
+                Mitra & Pasang Iklan
+              </a>
             </div>
-            <div className="flex items-center space-x-4">
+            <div className="flex items-center space-x-3">
+              <Link to="/activate" className="hidden sm:inline text-sm font-medium text-indigo-600 hover:text-indigo-800 transition-colors">
+                Aktivasi Kode
+              </Link>
               <Link to="/login" className="text-sm font-medium text-gray-600 hover:text-blue-600 transition-colors">
                 Masuk
               </Link>
-              <Link to="/subscribe" className="text-sm font-medium bg-blue-600 text-white px-4 py-2 rounded-full hover:bg-blue-700 transition-colors shadow-sm">
-                Coba Gratis
+              <Link
+                to="/subscribe"
+                className="text-sm font-semibold bg-blue-600 text-white px-4 py-2 rounded-full hover:bg-blue-700 transition-colors shadow-sm"
+              >
+                Daftar Gratis
               </Link>
             </div>
           </div>
@@ -75,39 +109,52 @@ export default function SaasLanding() {
 
       {/* Hero Section */}
       <main className="flex-1">
-        <section className="relative overflow-hidden bg-white pt-24 pb-32">
+        <section className="relative overflow-hidden bg-white pt-20 pb-28">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
             <div className="text-center max-w-3xl mx-auto">
-              <h1 
+              <div className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold mb-6">
+                <Sparkles className="w-3.5 h-3.5" />
+                100% GRATIS SELAMANYA UNTUK SEKOLAH INDONESIA
+              </div>
+              <h1
                 className="text-4xl md:text-5xl lg:text-6xl font-extrabold tracking-tight text-gray-900 mb-6 leading-tight"
                 dangerouslySetInnerHTML={{ __html: config.hero.headline }}
               />
               <p className="text-lg md:text-xl text-gray-600 mb-10 leading-relaxed">
                 {config.hero.subheadline}
               </p>
-              <div className="flex flex-col sm:flex-row items-center justify-center space-y-4 sm:space-y-0 sm:space-x-4">
-                <Link to={config.hero.ctaLink} className="w-full sm:w-auto text-base font-semibold bg-blue-600 text-white px-8 py-3.5 rounded-full hover:bg-blue-700 transition-colors shadow-md shadow-blue-500/20">
-                  {config.hero.ctaText}
+              <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
+                <Link
+                  to={config.hero.ctaLink || '/subscribe'}
+                  className="w-full sm:w-auto text-base font-semibold bg-blue-600 text-white px-8 py-3.5 rounded-full hover:bg-blue-700 transition-colors shadow-md shadow-blue-500/20"
+                >
+                  {config.hero.ctaText || 'Daftarkan Sekolah Gratis'}
                 </Link>
-                <a href={config.hero.secondaryCtaLink} className="w-full sm:w-auto text-base font-semibold bg-white text-gray-700 px-8 py-3.5 rounded-full border border-gray-200 hover:bg-gray-50 transition-colors">
-                  {config.hero.secondaryCtaText}
-                </a>
+                <button
+                  type="button"
+                  onClick={() => setShowSponsorModal(true)}
+                  className="w-full sm:w-auto text-base font-semibold bg-white text-indigo-700 px-8 py-3.5 rounded-full border border-indigo-200 hover:bg-indigo-50 transition-colors inline-flex items-center justify-center gap-2"
+                >
+                  <Megaphone className="w-4 h-4" />
+                  Pasang Iklan / Jadi Mitra
+                </button>
               </div>
             </div>
           </div>
-          
-          {/* Decorative background element */}
+
           <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[800px] h-[800px] bg-blue-50 rounded-full blur-3xl opacity-50 -z-10"></div>
         </section>
 
         {/* Feature Highlights */}
-        <section id="fitur" className="py-24 bg-gray-50 border-t border-gray-100">
+        <section id="fitur" className="py-20 bg-gray-50 border-t border-gray-100">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-            <div className="text-center max-w-2xl mx-auto mb-16">
-              <h2 className="text-3xl font-bold text-gray-900 mb-4">Mengapa Memilih Kami?</h2>
-              <p className="text-gray-600 text-lg">Platform kami didesain khusus untuk memenuhi kebutuhan manajerial sekolah modern dengan arsitektur multi-tenant yang aman.</p>
+            <div className="text-center max-w-2xl mx-auto mb-14">
+              <h2 className="text-3xl font-bold text-gray-900 mb-4">Mengapa Sekolah Memilih EduOS?</h2>
+              <p className="text-gray-600 text-lg">
+                Dirancang khusus untuk kebutuhan sekolah Indonesia dengan arsitektur cloud multi-tenant yang aman, ringan, dan bebas biaya langganan.
+              </p>
             </div>
-            
+
             <div className="grid md:grid-cols-3 gap-8">
               {config.features.map((f, i) => (
                 <div key={i} className="bg-white p-8 rounded-2xl shadow-sm border border-gray-100 hover:shadow-md transition-shadow">
@@ -120,37 +167,93 @@ export default function SaasLanding() {
           </div>
         </section>
 
-        {/* Pricing/Subscription Teaser */}
-        <section id="harga" className="py-24 bg-white border-t border-gray-100">
+        {/* Free for Schools + Curated Sponsor Network */}
+        <section id="gratis" className="py-24 bg-white border-t border-gray-100">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-            <div className="text-center max-w-2xl mx-auto mb-16">
-              <h2 className="text-3xl font-bold text-gray-900 mb-4">Paket Berlangganan</h2>
-              <p className="text-gray-600 text-lg">Pilih paket yang paling sesuai dengan skala dan kebutuhan sekolah Anda.</p>
+            <div className="text-center max-w-2xl mx-auto mb-14">
+              <h2 className="text-3xl font-bold text-gray-900 mb-4">Ekosistem Terbuka & Berkelanjutan</h2>
+              <p className="text-gray-600 text-lg">
+                Sekolah menikmati sistem kelas enterprise secara gratis penuh, sementara mitra pendidikan & kesehatan anak menjangkau audiens yang tepat sasaran.
+              </p>
             </div>
-            
-            <div className="grid md:grid-cols-3 gap-8 max-w-5xl mx-auto">
-              {config.pricing.map((p, i) => (
-                <div key={i} className={`bg-white rounded-3xl p-8 border ${p.popular ? 'border-blue-500 shadow-xl shadow-blue-500/10 relative' : 'border-gray-200 shadow-sm'}`}>
-                  {p.popular && <span className="absolute -top-4 left-1/2 -translate-x-1/2 bg-blue-500 text-white px-4 py-1 rounded-full text-sm font-bold tracking-wide">PALING POPULER</span>}
-                  <h3 className="text-2xl font-bold text-gray-900 mb-2">{p.name}</h3>
-                  <p className="text-gray-500 mb-6 min-h-[48px]">{p.desc}</p>
-                  <div className="mb-8">
-                    <span className="text-4xl font-extrabold text-gray-900">{p.price}</span>
-                    <span className="text-gray-500 font-medium ml-2">{p.period}</span>
+
+            <div className="grid lg:grid-cols-2 gap-8 max-w-5xl mx-auto">
+              {/* Card 1: 100% Free for Schools */}
+              <div className="bg-white rounded-3xl p-8 border-2 border-blue-500 shadow-xl shadow-blue-500/10 flex flex-col justify-between">
+                <div>
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-50 text-blue-700 text-xs font-bold mb-4">
+                    <GraduationCap className="w-3.5 h-3.5" /> UNTUK SEKOLAH & MADRASAH
+                  </span>
+                  <h3 className="text-2xl font-bold text-gray-900">Akses Penuh Seluruh Modul</h3>
+                  <div className="mt-4 mb-6 flex items-baseline gap-2">
+                    <span className="text-4xl font-extrabold text-gray-900">Rp 0</span>
+                    <span className="text-emerald-600 font-semibold">/ Gratis Selamanya</span>
                   </div>
-                  <ul className="space-y-4 mb-8">
-                    {p.features.map((f, j) => (
-                      <li key={j} className="flex items-start">
-                        <svg className="w-5 h-5 text-green-500 mr-3 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>
-                        <span className="text-gray-600">{f}</span>
+                  <ul className="space-y-3 mb-8 text-sm text-gray-600">
+                    {[
+                      'Seluruh 13 modul aktif tanpa batasan (Akademik, PPDB, Keuangan SPP, TU, Supervisi, Website Sekolah)',
+                      'Analisis Kalender Akademik AI & Otomatisasi Jadwal Mengajar',
+                      'Portal khusus Siswa, Orang Tua, Guru, Kurikulum, Bendahara, & Kepala Sekolah',
+                      'Tanpa batasan jumlah siswa, guru, maupun wali murid',
+                      'Iklan terkurasi khusus edukasi & kesehatan anak (100% aman bagi lingkungan sekolah)',
+                    ].map((item, idx) => (
+                      <li key={idx} className="flex items-start gap-2.5">
+                        <CheckCircle2 className="w-5 h-5 text-emerald-500 shrink-0 mt-0.5" />
+                        <span>{item}</span>
                       </li>
                     ))}
                   </ul>
-                  <Link to={`/subscribe?plan=${p.name.toLowerCase()}`} className={`block w-full text-center py-3 rounded-xl font-semibold transition-colors ${p.popular ? 'bg-blue-600 text-white hover:bg-blue-700' : 'bg-gray-50 text-gray-900 hover:bg-gray-100'}`}>
-                    Pilih Paket
-                  </Link>
                 </div>
-              ))}
+                <Link
+                  to="/subscribe"
+                  className="block w-full text-center py-3.5 rounded-xl font-bold bg-blue-600 text-white hover:bg-blue-700 transition-colors"
+                >
+                  Daftarkan Sekolah Anda Gratis
+                </Link>
+              </div>
+
+              {/* Card 2: For Curated Education & Child Wellness Advertisers */}
+              <div
+                id="mitra-iklan"
+                className="bg-gradient-to-br from-slate-900 to-indigo-950 text-white rounded-3xl p-8 border border-indigo-800 shadow-xl flex flex-col justify-between"
+              >
+                <div>
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-500/20 border border-indigo-400/30 text-indigo-200 text-xs font-bold mb-4">
+                    <Megaphone className="w-3.5 h-3.5" /> UNTUK MITRA SPONSOR & PENGIKLAN
+                  </span>
+                  <h3 className="text-2xl font-bold">Jangkau Jutaan Siswa, Orang Tua & Guru</h3>
+                  <p className="text-indigo-200 text-sm mt-3 leading-relaxed">
+                    Tayangkan program Anda secara presisi berdasarkan <strong>peran</strong>, <strong>jenjang/kelas (mis. khusus Kelas XII)</strong>, dan <strong>wilayah sekolah</strong>.
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 my-6 text-xs">
+                    <div className="p-3 rounded-xl bg-white/10 border border-white/10 flex items-center gap-2.5">
+                      <BookOpen className="w-4 h-4 text-sky-300 shrink-0" />
+                      <span>Universitas, Penerbit Buku, ATK, Bootcamp & Bimbel</span>
+                    </div>
+                    <div className="p-3 rounded-xl bg-white/10 border border-white/10 flex items-center gap-2.5">
+                      <HeartPulse className="w-4 h-4 text-emerald-300 shrink-0" />
+                      <span>Makanan Sehat, Layanan Kesehatan & Psikologi Anak</span>
+                    </div>
+                  </div>
+                  <ul className="space-y-2.5 mb-8 text-sm text-indigo-100">
+                    <li className="flex items-start gap-2">
+                      <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                      <span>Penempatan elegan di Halaman Login, Dashboard Portal, dan Website Sekolah</span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                      <span>Laporan performa transparan (Impressions, Clicks, & CTR)</span>
+                    </li>
+                  </ul>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowSponsorModal(true)}
+                  className="block w-full text-center py-3.5 rounded-xl font-bold bg-white text-indigo-950 hover:bg-indigo-50 transition-colors"
+                >
+                  Ajukan Pemasangan Iklan / Sponsorship
+                </button>
+              </div>
             </div>
           </div>
         </section>
@@ -162,35 +265,208 @@ export default function SaasLanding() {
           <div className="col-span-2">
             <div className="flex items-center space-x-2 mb-4">
               <div className="w-8 h-8 bg-blue-500 rounded-lg flex items-center justify-center">
-                <span className="text-white font-bold text-xl">S</span>
+                <span className="text-white font-bold text-xl">E</span>
               </div>
-              <span className="text-xl font-bold tracking-tight text-white">School<span className="text-blue-400">SaaS</span></span>
+              <span className="text-xl font-bold tracking-tight text-white">
+                Edu<span className="text-blue-400">OS</span>
+              </span>
             </div>
-            <p className="text-gray-400 max-w-sm">
-              Memberdayakan institusi pendidikan melalui teknologi manajemen sekolah yang modern, aman, dan terjangkau.
+            <p className="text-gray-400 max-w-sm text-sm">
+              Memberdayakan sekolah Indonesia melalui portal manajemen pendidikan gratis penuh yang didukung jaringan mitra edukasi & kesehatan anak terkurasi.
             </p>
           </div>
           <div>
-            <h4 className="text-lg font-bold mb-4">Produk</h4>
-            <ul className="space-y-2 text-gray-400">
-              <li><a href="#fitur" className="hover:text-white transition-colors">Fitur</a></li>
-              <li><a href="#modul" className="hover:text-white transition-colors">Modul</a></li>
-              <li><a href="#harga" className="hover:text-white transition-colors">Harga</a></li>
+            <h4 className="text-base font-bold mb-4">Platform</h4>
+            <ul className="space-y-2 text-sm text-gray-400">
+              <li><a href="#fitur" className="hover:text-white transition-colors">Keunggulan</a></li>
+              <li><a href="#gratis" className="hover:text-white transition-colors">Gratis untuk Sekolah</a></li>
+              <li>
+                <button type="button" onClick={() => setShowSponsorModal(true)} className="hover:text-white transition-colors">
+                  Pasang Iklan
+                </button>
+              </li>
             </ul>
           </div>
           <div>
-            <h4 className="text-lg font-bold mb-4">Perusahaan</h4>
-            <ul className="space-y-2 text-gray-400">
-              <li><a href="#" className="hover:text-white transition-colors">Tentang Kami</a></li>
-              <li><a href="#" className="hover:text-white transition-colors">Kontak</a></li>
+            <h4 className="text-base font-bold mb-4">Akses</h4>
+            <ul className="space-y-2 text-sm text-gray-400">
+              <li><Link to="/subscribe" className="hover:text-white transition-colors">Daftar Sekolah</Link></li>
+              <li><Link to="/activate" className="hover:text-white transition-colors">Aktivasi Kode WA</Link></li>
+              <li><Link to="/login" className="hover:text-white transition-colors">Login Portal</Link></li>
               <li><Link to="/platform/login" className="hover:text-white transition-colors">Admin Platform</Link></li>
             </ul>
           </div>
         </div>
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-12 pt-8 border-t border-gray-800 text-gray-500 text-sm text-center">
-          &copy; {new Date().getFullYear()} SchoolSaaS Platform. All rights reserved.
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-10 pt-8 border-t border-gray-800 text-gray-500 text-sm text-center">
+          &copy; {new Date().getFullYear()} EduOS Platform. All rights reserved.
         </div>
       </footer>
+
+      {/* Sponsor / Advertiser Inquiry Modal */}
+      {showSponsorModal && <SponsorInquiryModal onClose={() => setShowSponsorModal(false)} />}
+    </div>
+  );
+}
+
+function SponsorInquiryModal({ onClose }: { onClose: () => void }) {
+  const [form, setForm] = useState({
+    organizationName: '',
+    contactName: '',
+    email: '',
+    phone: '',
+    category: 'UNIVERSITAS' as AdCategory,
+    targetAudience: '',
+    notes: '',
+  });
+  const [submitting, setSubmitting] = useState(false);
+  const [done, setDone] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitting(true);
+    try {
+      const res = await platformAdService.submitAdInquiry(form);
+      if (res.isFailure) {
+        alert(res.getError());
+      } else {
+        setDone(true);
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl shadow-2xl border border-gray-200 w-full max-w-lg max-h-[90vh] overflow-y-auto">
+        <div className="px-6 py-4 bg-gray-50 border-b border-gray-200 flex items-center justify-between sticky top-0">
+          <h3 className="font-bold text-gray-900 flex items-center gap-2">
+            <Megaphone className="w-5 h-5 text-indigo-600" />
+            Pengajuan Mitra & Pemasangan Iklan
+          </h3>
+          <button type="button" onClick={onClose} className="text-gray-400 hover:text-gray-600">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {done ? (
+          <div className="p-8 text-center space-y-3">
+            <CheckCircle2 className="w-12 h-12 text-emerald-500 mx-auto" />
+            <h4 className="text-lg font-bold text-gray-900">Pengajuan Diterima!</h4>
+            <p className="text-sm text-gray-600">
+              Terima kasih telah mengajukan kemitraan iklan di EduOS. Tim kami akan menghubungi Anda melalui email/WhatsApp untuk kurasi materi dan penjadwalan tayang.
+            </p>
+            <button
+              type="button"
+              onClick={onClose}
+              className="mt-2 px-5 py-2.5 bg-indigo-600 text-white rounded-xl text-sm font-semibold hover:bg-indigo-700"
+            >
+              Selesai
+            </button>
+          </div>
+        ) : (
+          <form onSubmit={handleSubmit} className="p-6 space-y-4 text-sm">
+            <div>
+              <label className="block font-medium text-gray-700 mb-1">Nama Perusahaan / Universitas / Lembaga</label>
+              <input
+                type="text"
+                required
+                value={form.organizationName}
+                onChange={(e) => setForm({ ...form, organizationName: e.target.value })}
+                placeholder="Contoh: Universitas X / Penerbit Buku Y / Klinik Anak Z"
+                className="w-full border border-gray-300 rounded-lg px-3 py-2"
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-medium text-gray-700 mb-1">Nama PIC / Kontak</label>
+                <input
+                  type="text"
+                  required
+                  value={form.contactName}
+                  onChange={(e) => setForm({ ...form, contactName: e.target.value })}
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-gray-700 mb-1">No. WhatsApp / Telepon</label>
+                <input
+                  type="text"
+                  required
+                  value={form.phone}
+                  onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                  placeholder="08xxxxxxxxxx"
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-medium text-gray-700 mb-1">Email Resmi</label>
+                <input
+                  type="email"
+                  required
+                  value={form.email}
+                  onChange={(e) => setForm({ ...form, email: e.target.value })}
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-gray-700 mb-1">Kategori Produk / Layanan</label>
+                <select
+                  value={form.category}
+                  onChange={(e) => setForm({ ...form, category: e.target.value as AdCategory })}
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 bg-white"
+                >
+                  {(Object.keys(AD_CATEGORY_LABELS) as AdCategory[]).map((cat) => (
+                    <option key={cat} value={cat}>
+                      {AD_CATEGORY_LABELS[cat]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div>
+              <label className="block font-medium text-gray-700 mb-1">Target Audiens yang Diinginkan</label>
+              <input
+                type="text"
+                required
+                value={form.targetAudience}
+                onChange={(e) => setForm({ ...form, targetAudience: e.target.value })}
+                placeholder="Contoh: Siswa Kelas XII SMA/SMK & Orang Tua di Jawa Timur"
+                className="w-full border border-gray-300 rounded-lg px-3 py-2"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-gray-700 mb-1">Ringkasan Program / Promo</label>
+              <textarea
+                rows={3}
+                required
+                value={form.notes}
+                onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                placeholder="Ceritakan singkat tentang program edukasi/kesehatan yang ingin ditampilkan..."
+                className="w-full border border-gray-300 rounded-lg px-3 py-2"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-gray-100">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="px-5 py-2 text-sm font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {submitting ? 'Mengirim...' : 'Kirim Pengajuan'}
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
     </div>
   );
 }

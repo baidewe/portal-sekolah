@@ -7,35 +7,39 @@ const sanitizeObject = <T>(obj: T): T => {
   return JSON.parse(JSON.stringify(obj, (k, v) => (v === undefined ? null : v)));
 };
 
-export const getExamRooms = async (): Promise<ExamRoom[]> => {
+export const getExamRooms = async (tenantId?: string): Promise<ExamRoom[]> => {
   if (virtualDatabase.isActive()) {
     const items = await virtualDatabase.getDocs('exam_rooms');
-    return items.map(d => {
-      let layout = d.layout;
-      if ((!layout || !Array.isArray(layout)) && d.layoutJson) {
+    return items
+      .filter((d) => !tenantId || !d.tenantId || d.tenantId === tenantId)
+      .map(d => {
+        let layout = d.layout;
+        if ((!layout || !Array.isArray(layout)) && d.layoutJson) {
+          try {
+            layout = JSON.parse(d.layoutJson);
+          } catch {
+            layout = null;
+          }
+        }
+        return { id: d.id, ...d, layout } as ExamRoom;
+      });
+  }
+  const q = query(collection(db, 'exam_rooms'));
+  const snap = await getDocs(q);
+  return snap.docs
+    .map(d => {
+      const data = d.data();
+      let layout = data.layout;
+      if ((!layout || !Array.isArray(layout)) && data.layoutJson) {
         try {
-          layout = JSON.parse(d.layoutJson);
+          layout = JSON.parse(data.layoutJson);
         } catch {
           layout = null;
         }
       }
-      return { id: d.id, ...d, layout } as ExamRoom;
-    });
-  }
-  const q = query(collection(db, 'exam_rooms'));
-  const snap = await getDocs(q);
-  return snap.docs.map(d => {
-    const data = d.data();
-    let layout = data.layout;
-    if ((!layout || !Array.isArray(layout)) && data.layoutJson) {
-      try {
-        layout = JSON.parse(data.layoutJson);
-      } catch {
-        layout = null;
-      }
-    }
-    return { id: d.id, ...data, layout } as ExamRoom;
-  });
+      return { id: d.id, ...data, layout } as ExamRoom;
+    })
+    .filter((d: any) => !tenantId || !d.tenantId || d.tenantId === tenantId);
 };
 
 export const saveExamRoom = async (room: Partial<ExamRoom>): Promise<void> => {
@@ -72,14 +76,18 @@ export const deleteExamRoom = async (id: string): Promise<void> => {
   await deleteDoc(doc(db, 'exam_rooms', id));
 };
 
-export const getExamSchedules = async (): Promise<ExamSchedule[]> => {
+export const getExamSchedules = async (tenantId?: string): Promise<ExamSchedule[]> => {
   if (virtualDatabase.isActive()) {
     const items = await virtualDatabase.getDocs('exam_schedules');
-    return items.map(d => ({ id: d.id, ...d } as ExamSchedule));
+    return items
+      .filter((d) => !tenantId || !d.tenantId || d.tenantId === tenantId)
+      .map(d => ({ id: d.id, ...d } as ExamSchedule));
   }
   const q = query(collection(db, 'exam_schedules'));
   const snap = await getDocs(q);
-  return snap.docs.map(d => ({ id: d.id, ...d.data() } as ExamSchedule));
+  return snap.docs
+    .map(d => ({ id: d.id, ...d.data() } as ExamSchedule))
+    .filter((d: any) => !tenantId || !d.tenantId || d.tenantId === tenantId);
 };
 
 export const saveExamSchedule = async (schedule: Partial<ExamSchedule>): Promise<void> => {
@@ -117,14 +125,18 @@ export const publishExamSchedule = async (id: string): Promise<void> => {
   await updateDoc(doc(db, 'exam_schedules', id), { status: 'published' });
 };
 
-export const getExamReports = async (): Promise<ExamReport[]> => {
+export const getExamReports = async (tenantId?: string): Promise<ExamReport[]> => {
   if (virtualDatabase.isActive()) {
     const items = await virtualDatabase.getDocs('exam_reports');
-    return items.map(d => ({ id: d.id, ...d } as ExamReport));
+    return items
+      .filter((d) => !tenantId || !d.tenantId || d.tenantId === tenantId)
+      .map(d => ({ id: d.id, ...d } as ExamReport));
   }
   const q = query(collection(db, 'exam_reports'));
   const snap = await getDocs(q);
-  return snap.docs.map(d => ({ id: d.id, ...d.data() } as ExamReport));
+  return snap.docs
+    .map(d => ({ id: d.id, ...d.data() } as ExamReport))
+    .filter((d: any) => !tenantId || !d.tenantId || d.tenantId === tenantId);
 };
 
 export const saveExamReport = async (report: Partial<ExamReport>): Promise<void> => {

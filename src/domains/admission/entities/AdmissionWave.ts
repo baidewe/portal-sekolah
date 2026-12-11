@@ -15,6 +15,7 @@ export enum WaveStatus {
 
 export interface AdmissionWave {
   id?: string;
+  tenantId?: string;
   name: string;
   academicYear: string;
   startDate: number;

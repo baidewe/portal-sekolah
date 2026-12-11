@@ -1,0 +1,482 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Calendar,
+  CheckCircle2,
+  Clock,
+  ShieldAlert,
+  Bell,
+  Send,
+  X,
+  FileText,
+  ArrowRight,
+} from 'lucide-react';
+import { collection, query, where, getDocs, addDoc } from 'firebase/firestore';
+import { db } from '../../lib/firebase';
+import {
+  getTeacherSchedulesResult,
+  getCurriculumMasterResult,
+  getTeacherDocumentsResult,
+} from '../../domains/teacher/services';
+import { useTenant } from '../../foundation/tenant/TenantContext';
+
+interface TeacherTodaySummaryProps {
+  profile: any;
+  frozen: boolean;
+  onNavigateTab: (tabId: string) => void;
+}
+
+const DAY_NAMES = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Minggu'];
+
+export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: TeacherTodaySummaryProps) {
+  const { activeTenant } = useTenant();
+  const tenantId = activeTenant?.id || '';
+
+  const [todaySchedules, setTodaySchedules] = useState<any[]>([]);
+  const [completedCount, setCompletedCount] = useState(0);
+  const [piketToday, setPiketToday] = useState<{ teacherId: string; teacherName: string } | null>(null);
+  const [openAbsencesCount, setOpenAbsencesCount] = useState(0);
+  const [latestAnnouncement, setLatestAnnouncement] = useState<{ title: string; content: string; date?: string } | null>(null);
+  const [schoolClasses, setSchoolClasses] = useState<string[]>([]);
+  const [teacherDocs, setTeacherDocs] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  // Leave / Task Handover Modal state
+  const [showLeaveModal, setShowLeaveModal] = useState(false);
+  const [leaveClass, setLeaveClass] = useState('');
+  const [leaveSubject, setLeaveSubject] = useState('');
+  const [leavePeriod, setLeavePeriod] = useState('');
+  const [leaveReason, setLeaveReason] = useState('Sakit');
+  const [leaveTask, setLeaveTask] = useState('');
+  const [leaveDocId, setLeaveDocId] = useState('');
+  const [submittingLeave, setSubmittingLeave] = useState(false);
+  const [leaveSuccess, setLeaveSuccess] = useState('');
+
+  const today = new Date();
+  const dayMap = [6, 0, 1, 2, 3, 4, 5]; // JS 0=Sun -> 6, 1=Mon -> 0
+  const todayIdx = dayMap[today.getDay()];
+  const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  const todayLabel = today.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+
+  const loadSummary = async () => {
+    if (!profile?.uid) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const [schedRes, masterRes, docsRes, attSnap, absSnap, annSnap] = await Promise.all([
+        getTeacherSchedulesResult(profile.uid),
+        getCurriculumMasterResult(),
+        getTeacherDocumentsResult(profile.uid),
+        getDocs(query(collection(db, 'attendance_logs'), where('teacherId', '==', profile.uid))),
+        getDocs(query(collection(db, 'teacher_absences'), where('date', '==', todayIso))),
+        getDocs(collection(db, 'school_announcements')),
+      ]);
+
+      const allScheds = schedRes.isSuccess ? schedRes.getValue() || [] : [];
+      const myTodayScheds = allScheds
+        .filter((s: any) => s.dayIndex === todayIdx)
+        .sort((a: any, b: any) => (a.periodIndex ?? 0) - (b.periodIndex ?? 0));
+      setTodaySchedules(myTodayScheds);
+
+      // Count how many of today's classes have already been logged
+      const todayLoggedKeys = new Set(
+        attSnap.docs
+          .map((d) => d.data() as any)
+          .filter((a) => String(a.tanggal || a.date || '') === todayIso)
+          .map((a) => `${a.className}::${a.subject}`)
+      );
+      const done = myTodayScheds.filter((s: any) => todayLoggedKeys.has(`${s.className}::${s.subject}`)).length;
+      setCompletedCount(done);
+
+      if (masterRes.isSuccess && masterRes.getValue()) {
+        const master = masterRes.getValue();
+        if (Array.isArray(master.classes)) setSchoolClasses(master.classes);
+        if (Array.isArray(master.piketTeachers)) {
+          const matchedPiket = master.piketTeachers.find((p: any) => Number(p.dayIndex) === todayIdx && p.teacherId);
+          setPiketToday(matchedPiket || null);
+        }
+      }
+
+      if (docsRes.isSuccess) {
+        setTeacherDocs(docsRes.getValue() || []);
+      }
+
+      const openAbsences = absSnap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as any) }))
+        .filter((a) => (!tenantId || !a.tenantId || a.tenantId === tenantId) && a.status === 'OPEN');
+      setOpenAbsencesCount(openAbsences.length);
+
+      const announcements = annSnap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as any) }))
+        .filter((a) => !tenantId || !a.tenantId || a.tenantId === tenantId)
+        .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+      if (announcements.length > 0) {
+        setLatestAnnouncement({
+          title: announcements[0].title || 'Pengumuman Sekolah',
+          content: announcements[0].content || announcements[0].message || '',
+          date: announcements[0].date,
+        });
+      }
+    } catch (err) {
+      console.error('Error loading TeacherTodaySummary:', err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadSummary();
+  }, [profile?.uid, tenantId]);
+
+  const isMePiketToday = Boolean(piketToday && piketToday.teacherId === profile?.uid);
+
+  const openLeaveForm = () => {
+    setLeaveSuccess('');
+    if (todaySchedules.length > 0) {
+      setLeaveClass(todaySchedules[0].className || '');
+      setLeaveSubject(todaySchedules[0].subject || '');
+      setLeavePeriod(`Jam ke-${(todaySchedules[0].periodIndex ?? 0) + 1}`);
+    } else if (schoolClasses.length > 0) {
+      setLeaveClass(schoolClasses[0]);
+    }
+    setShowLeaveModal(true);
+  };
+
+  const handleSubmitLeave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!leaveClass.trim() || !leaveSubject.trim() || !leaveTask.trim()) {
+      alert('Lengkapi kelas, mata pelajaran, dan instruksi tugas untuk Guru Piket.');
+      return;
+    }
+
+    setSubmittingLeave(true);
+    try {
+      const selectedDoc = teacherDocs.find((d) => d.id === leaveDocId);
+      await addDoc(collection(db, 'teacher_absences'), {
+        tenantId: tenantId || null,
+        date: todayIso,
+        dayIndex: todayIdx,
+        teacherId: profile.uid,
+        teacherName: profile.name || profile.displayName || profile.email,
+        className: leaveClass.trim(),
+        subject: leaveSubject.trim(),
+        periodLabel: leavePeriod.trim() || 'Jadwal Hari Ini',
+        reason: leaveReason,
+        taskInstructions: leaveTask.trim(),
+        attachmentUrl: selectedDoc?.link || null,
+        attachmentTitle: selectedDoc ? `${selectedDoc.jenis}: ${selectedDoc.judul}` : null,
+        status: 'OPEN',
+        createdAt: Date.now(),
+      });
+
+      setLeaveTask('');
+      setLeaveDocId('');
+      setShowLeaveModal(false);
+      setLeaveSuccess(`Titip tugas untuk Kelas ${leaveClass} (${leaveSubject}) berhasil dikirim ke Antrean Guru Piket hari ini.`);
+      await loadSummary();
+    } catch (err) {
+      console.error('Error submitting leave handover:', err);
+      alert('Gagal mengirim laporan izin & titip tugas.');
+    } finally {
+      setSubmittingLeave(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      {leaveSuccess && (
+        <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs sm:text-sm font-medium flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{leaveSuccess}</span>
+          </div>
+          <button onClick={() => setLeaveSuccess('')} className="text-emerald-700 hover:text-emerald-900">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        {/* CARD 1: AGENDA MENGAJAR HARI INI */}
+        <div className="bg-white rounded-2xl border border-gray-200 p-4 shadow-xs flex flex-col justify-between gap-3">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="p-2 rounded-xl bg-blue-50 text-blue-600">
+                <Calendar className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider">{todayLabel}</div>
+                <h4 className="font-bold text-gray-900 text-sm">
+                  {loading
+                    ? 'Memuat jadwal...'
+                    : todaySchedules.length > 0
+                      ? `${todaySchedules.length} Sesi Mengajar Hari Ini`
+                      : 'Tidak Ada Jadwal KBM Hari Ini'}
+                </h4>
+              </div>
+            </div>
+            {todaySchedules.length > 0 && (
+              <span
+                className={`text-[11px] font-bold px-2 py-0.5 rounded-full whitespace-nowrap ${
+                  completedCount >= todaySchedules.length
+                    ? 'bg-emerald-100 text-emerald-700'
+                    : 'bg-blue-50 text-blue-700'
+                }`}
+              >
+                {completedCount}/{todaySchedules.length} Absen
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigateTab('absensi')}
+              className="text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 px-3 py-1.5 rounded-lg inline-flex items-center gap-1 transition-colors"
+            >
+              Buka Absensi <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={openLeaveForm}
+              disabled={frozen}
+              className="text-xs font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-3 py-1.5 rounded-lg inline-flex items-center gap-1 transition-colors disabled:opacity-50"
+            >
+              <Send className="w-3.5 h-3.5" /> Izin / Titip Tugas
+            </button>
+          </div>
+        </div>
+
+        {/* CARD 2: STATUS GURU PIKET HARI INI (DARI KURIKULUM) */}
+        <div
+          className={`rounded-2xl border p-4 shadow-xs flex flex-col justify-between gap-3 ${
+            isMePiketToday
+              ? 'bg-amber-50/80 border-amber-300'
+              : 'bg-white border-gray-200'
+          }`}
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className={`p-2 rounded-xl ${isMePiketToday ? 'bg-amber-200 text-amber-800' : 'bg-orange-50 text-orange-600'}`}>
+                <ShieldAlert className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">
+                  Jadwal Piket ({DAY_NAMES[todayIdx]})
+                </div>
+                <h4 className="font-bold text-gray-900 text-sm">
+                  {isMePiketToday
+                    ? 'Anda Bertugas Piket Hari Ini'
+                    : piketToday?.teacherName
+                      ? piketToday.teacherName
+                      : 'Belum Diatur Kurikulum'}
+                </h4>
+              </div>
+            </div>
+            {openAbsencesCount > 0 && (
+              <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 border border-rose-200 whitespace-nowrap">
+                {openAbsencesCount} Titip Tugas
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs text-gray-600">
+              {openAbsencesCount > 0
+                ? `${openAbsencesCount} kelas kosong menunggu diambil alih.`
+                : 'Belum ada laporan kelas kosong hari ini.'}
+            </span>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('piket')}
+              className="text-xs font-semibold text-amber-800 hover:text-amber-950 inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              Panel Piket <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* CARD 3: PENGUMUMAN TERBARU SEKOLAH */}
+        <div className="bg-white rounded-2xl border border-gray-200 p-4 shadow-xs flex flex-col justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 rounded-xl bg-indigo-50 text-indigo-600">
+              <Bell className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider">Info Sekolah</div>
+              <h4 className="font-bold text-gray-900 text-sm truncate">
+                {latestAnnouncement ? latestAnnouncement.title : 'Belum Ada Pengumuman Terbaru'}
+              </h4>
+            </div>
+          </div>
+          <p className="text-xs text-gray-600 line-clamp-2">
+            {latestAnnouncement
+              ? latestAnnouncement.content
+              : 'Pengumuman resmi dari Kepala Sekolah atau Admin akan muncul otomatis di sini.'}
+          </p>
+        </div>
+      </div>
+
+      {/* MODAL: LAPOR BERHALANGAN & TITIP TUGAS KE GURU PIKET */}
+      {showLeaveModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="bg-white rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden">
+            <div className="px-6 py-4 bg-amber-50 border-b border-amber-200 flex items-center justify-between">
+              <div>
+                <h3 className="font-bold text-amber-950 text-base">Lapor Berhalangan &amp; Titip Tugas</h3>
+                <p className="text-xs text-amber-800 mt-0.5">
+                  Otomatis masuk ke Antrean Guru Piket hari ini ({piketToday?.teacherName || 'Petugas Piket'}).
+                </p>
+              </div>
+              <button onClick={() => setShowLeaveModal(false)} className="text-amber-700 hover:text-amber-950 p-1">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitLeave} className="p-6 space-y-4">
+              {todaySchedules.length > 0 && (
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 mb-1">Pilih Cepat dari Jadwal Anda Hari Ini</label>
+                  <select
+                    onChange={(e) => {
+                      const idx = e.target.value;
+                      if (idx === '') return;
+                      const sc = todaySchedules[Number(idx)];
+                      setLeaveClass(sc.className || '');
+                      setLeaveSubject(sc.subject || '');
+                      setLeavePeriod(`Jam ke-${(sc.periodIndex ?? 0) + 1}`);
+                    }}
+                    className="w-full border border-blue-200 bg-blue-50/50 rounded-lg px-3 py-2 text-sm outline-none focus:border-blue-500"
+                  >
+                    <option value="">-- Pilih Sesi Jadwal --</option>
+                    {todaySchedules.map((sc, i) => (
+                      <option key={sc.id || i} value={i}>
+                        Jam ke-{(sc.periodIndex ?? 0) + 1}: Kelas {sc.className} — {sc.subject}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 mb-1">Kelas</label>
+                  {schoolClasses.length > 0 ? (
+                    <select
+                      required
+                      value={leaveClass}
+                      onChange={(e) => setLeaveClass(e.target.value)}
+                      className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white"
+                    >
+                      <option value="">-- Pilih Kelas --</option>
+                      {schoolClasses.map((cls) => (
+                        <option key={cls} value={cls}>{cls}</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      required
+                      value={leaveClass}
+                      onChange={(e) => setLeaveClass(e.target.value)}
+                      placeholder="Contoh: XI-1"
+                      className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                    />
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 mb-1">Mata Pelajaran</label>
+                  <input
+                    type="text"
+                    required
+                    value={leaveSubject}
+                    onChange={(e) => setLeaveSubject(e.target.value)}
+                    placeholder="Contoh: Fisika"
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 mb-1">Alasan Berhalangan</label>
+                  <select
+                    value={leaveReason}
+                    onChange={(e) => setLeaveReason(e.target.value)}
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white"
+                  >
+                    <option value="Sakit">Sakit</option>
+                    <option value="Dinas Luar / Pelatihan">Dinas Luar / Pelatihan</option>
+                    <option value="Izin Pribadi / Keluarga">Izin Pribadi / Keluarga</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 mb-1">Jam Pelajaran</label>
+                  <input
+                    type="text"
+                    value={leavePeriod}
+                    onChange={(e) => setLeavePeriod(e.target.value)}
+                    placeholder="Contoh: Jam ke-1 s/d 2"
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-gray-700 mb-1">Instruksi Materi / Tugas untuk Siswa</label>
+                <textarea
+                  required
+                  rows={3}
+                  value={leaveTask}
+                  onChange={(e) => setLeaveTask(e.target.value)}
+                  placeholder="Contoh: Mengerjakan latihan soal halaman 45 no. 1–5 di buku tulis, dikumpulkan ke ketua kelas sebelum jam berakhir."
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm resize-none focus:ring-2 focus:ring-amber-500 outline-none"
+                />
+              </div>
+
+              {teacherDocs.length > 0 && (
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 mb-1 flex items-center gap-1">
+                    <FileText className="w-3.5 h-3.5 text-blue-600" /> Lampirkan Dokumen RPP / LKPD Anda (Opsional)
+                  </label>
+                  <select
+                    value={leaveDocId}
+                    onChange={(e) => setLeaveDocId(e.target.value)}
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white"
+                  >
+                    <option value="">-- Tanpa Lampiran Dokumen --</option>
+                    {teacherDocs.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        [{d.jenis}] {d.judul} ({d.className || '-'})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-gray-100">
+                <button
+                  type="button"
+                  onClick={() => setShowLeaveModal(false)}
+                  className="px-4 py-2 rounded-lg text-sm font-medium text-gray-700 bg-gray-100 hover:bg-gray-200"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingLeave}
+                  className="px-5 py-2 rounded-lg text-sm font-bold text-white bg-amber-600 hover:bg-amber-700 disabled:opacity-50 inline-flex items-center gap-1.5"
+                >
+                  <Clock className="w-4 h-4" />
+                  {submittingLeave ? 'Mengirim...' : 'Kirim ke Guru Piket'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

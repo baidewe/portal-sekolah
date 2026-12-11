@@ -24,6 +24,7 @@ import PublicList from './PublicList';
 import PublicPages from './PublicPages';
 import SaasLanding from '../saas/SaasLanding';
 import SaasSubscribe from '../saas/SaasSubscribe';
+import ActivateSchool from '../saas/ActivateSchool';
 
 const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
   const { user, profile, loading } = useAuth();
@@ -110,7 +111,7 @@ export default function RootRouter() {
                   <Route path="/setup-profile" element={<SetupProfile />} />
                   
                   {/* PPDB Admissions */}
-                  <Route path="/ppdb" element={<PPDBLanding />} />
+                  <Route path="/ppdb" element={<PPDBLanding tenantProfile={customDomainProfile} />} />
                   <Route path="/ppdb/login" element={<ApplicantLogin />} />
                   <Route path="/ppdb/dashboard/*" element={<ApplicantGuard><ApplicantDashboard /></ApplicantGuard>} />
                   
@@ -139,6 +140,7 @@ export default function RootRouter() {
                 {/* SaaS Public Routes */}
                 <Route path="/" element={<SaasLanding />} />
                 <Route path="/subscribe" element={<SaasSubscribe />} />
+                <Route path="/activate" element={<ActivateSchool />} />
                 
                 {/* Tenant Public Website via Path (e.g. /s/dipowagir) */}
                 <Route path="/s/:domain/*" element={<PublicWebsiteLoader />} />
@@ -201,7 +203,7 @@ function TenantPublicWebsite({ profile }: { profile: TenantPublicProfile }) {
       </Route>
       {/* If a tenant has their own PPDB landing */}
       <Route path="login" element={<Login tenantProfile={profile} />} />
-      <Route path="ppdb" element={<PPDBLanding />} />
+      <Route path="ppdb" element={<PPDBLanding tenantProfile={profile} />} />
     </Routes>
   );
 }

@@ -1,0 +1,600 @@
+import { RowDataPacket } from 'mysql2';
+import { getDbPool } from './db';
+import {
+  CurriculumFramework,
+  CurriculumPhase,
+  SchoolLevel,
+  PHASE_DESCRIPTIONS,
+  FORBIDDEN_LABELING_WORDS,
+  findNationalCpReference,
+} from './curriculumKnowledgeBase';
+
+/**
+ * Deterministic Curriculum Rule Engine (Layer 1) + Tier-2 School KB Loader
+ *
+ * Responsibilities handled deterministically in code (NEVER left to LLM guesswork):
+ * 1. Class & School Level -> Official Kurikulum Merdeka Phase (A–F) + JP duration + P5 guidance.
+ * 2. Precision Academic Calendar Effective JP Calculator (schedule days × semester dates − holidays/exam blocks).
+ * 3. Tier-2 School KOSP & ATP Knowledge Base resolution per tenantId.
+ * 4. Real 3-source Student Evidence Aggregation from MySQL (academic_grades + attendance_logs + student_cases).
+ * 5. Post-AI deterministic validation (JP exactness + anti-labeling tone guard).
+ */
+
+export interface SchoolSubjectAtpOverride {
+  subject: string;
+  phase?: CurriculumPhase | '';
+  customCp?: string;
+  atpNotes?: string;
+  kktp?: number;
+}
+
+export interface SchoolCurriculumKB {
+  tenantId: string;
+  curriculumFramework: CurriculumFramework;
+  schoolLevel: SchoolLevel;
+  visionMissionValues: string;
+  defaultKktp: number;
+  p5Themes: string;
+  localContentNotes: string;
+  subjectAtpOverrides: SchoolSubjectAtpOverride[];
+  updatedAt?: number;
+  updatedBy?: string;
+}
+
+export function inferSchoolLevelFromName(schoolName: string): SchoolLevel {
+  const n = String(schoolName || '').toUpperCase();
+  if (/\bSMK\b/.test(n)) return 'SMK';
+  if (/\bMA\b|\bMAS\b|MADRASAH ALIYAH/.test(n)) return 'MA';
+  if (/\bSMA\b|\bSMAS\b|\bSMAN\b/.test(n)) return 'SMA';
+  if (/\bMTS\b|MADRASAH TSANAWIYAH/.test(n)) return 'MTs';
+  if (/\bSMP\b|\bSMPN\b|\bSMPS\b/.test(n)) return 'SMP';
+  if (/\bMI\b|MADRASAH IBTIDAIYAH/.test(n)) return 'MI';
+  if (/\bSD\b|\bSDN\b|\bSDS\b/.test(n)) return 'SD';
+  return 'SMA';
+}
+
+/**
+ * Deterministically resolves Indonesian Phase (A–F) from className + schoolLevel.
+ */
+export function resolvePhaseAndLevel(
+  className: string,
+  schoolLevel: SchoolLevel = 'SMA'
+): {
+  phase: CurriculumPhase;
+  gradeNumber: number | null;
+  gradesLabel: string;
+  jpMinutes: number;
+  p5RatioHint: string;
+} {
+  const c = String(className || '').trim().toUpperCase();
+
+  let gradeNumber: number | null = null;
+  if (/^XII\b|^12\b/.test(c)) gradeNumber = 12;
+  else if (/^XI\b|^11\b/.test(c)) gradeNumber = 11;
+  else if (/^X\b|^10\b/.test(c)) gradeNumber = 10;
+  else if (/^IX\b|^9\b/.test(c)) gradeNumber = 9;
+  else if (/^VIII\b|^8\b/.test(c)) gradeNumber = 8;
+  else if (/^VII\b|^7\b/.test(c)) gradeNumber = 7;
+  else if (/^VI\b|^6\b/.test(c)) gradeNumber = 6;
+  else if (/^V\b|^5\b/.test(c)) gradeNumber = 5;
+  else if (/^IV\b|^4\b/.test(c)) gradeNumber = 4;
+  else if (/^III\b|^3\b/.test(c)) gradeNumber = 3;
+  else if (/^II\b|^2\b/.test(c)) gradeNumber = 2;
+  else if (/^I\b|^1\b/.test(c)) gradeNumber = 1;
+
+  let phase: CurriculumPhase = 'E';
+  if (gradeNumber !== null) {
+    if (gradeNumber <= 2) phase = 'A';
+    else if (gradeNumber <= 4) phase = 'B';
+    else if (gradeNumber <= 6) phase = 'C';
+    else if (gradeNumber <= 9) phase = 'D';
+    else if (gradeNumber === 10) phase = 'E';
+    else phase = 'F';
+  } else {
+    if (schoolLevel === 'SD' || schoolLevel === 'MI') phase = 'B';
+    else if (schoolLevel === 'SMP' || schoolLevel === 'MTs') phase = 'D';
+    else phase = 'E';
+  }
+
+  const meta = PHASE_DESCRIPTIONS[phase];
+  return {
+    phase,
+    gradeNumber,
+    gradesLabel: meta.grades,
+    jpMinutes: meta.jpMinutes,
+    p5RatioHint: meta.p5RatioHint,
+  };
+}
+
+/**
+ * Loads Tier-2 School Curriculum Knowledge Base (KOSP + Custom ATP) for a tenant.
+ */
+export async function getSchoolCurriculumKB(tenantId: string): Promise<SchoolCurriculumKB> {
+  const pool = getDbPool();
+  const [kbRows] = await pool.query<RowDataPacket[]>(
+    `SELECT data FROM app_documents WHERE collection_path = 'curriculum_kb' AND doc_id = ? LIMIT 1`,
+    [tenantId]
+  );
+
+  // Also read tenant / school_profiles name for smart defaults
+  const [tenantRows] = await pool.query<RowDataPacket[]>(
+    `SELECT data FROM app_documents WHERE collection_path = 'tenants' AND doc_id = ? LIMIT 1`,
+    [tenantId]
+  );
+  const tenantName = tenantRows.length > 0 ? String(JSON.parse(tenantRows[0].data)?.name || '') : '';
+  const inferredLevel = inferSchoolLevelFromName(tenantName);
+
+  const defaults: SchoolCurriculumKB = {
+    tenantId,
+    curriculumFramework: 'KURIKULUM_MERDEKA',
+    schoolLevel: inferredLevel,
+    visionMissionValues: '',
+    defaultKktp: 75,
+    p5Themes: 'Gaya Hidup Berkelanjutan, Kearifan Lokal, Bangunlah Jiwa dan Raganya',
+    localContentNotes: '',
+    subjectAtpOverrides: [],
+  };
+
+  if (kbRows.length === 0) return defaults;
+
+  try {
+    const saved = JSON.parse(kbRows[0].data);
+    return {
+      ...defaults,
+      ...saved,
+      tenantId,
+      subjectAtpOverrides: Array.isArray(saved.subjectAtpOverrides) ? saved.subjectAtpOverrides : [],
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export function findSchoolAtpOverride(
+  kb: SchoolCurriculumKB,
+  subject: string,
+  phase: CurriculumPhase
+): SchoolSubjectAtpOverride | null {
+  const norm = String(subject || '').toLowerCase().trim();
+  if (!norm) return null;
+  return (
+    kb.subjectAtpOverrides.find(
+      (item) =>
+        item.subject.toLowerCase().trim() === norm &&
+        (!item.phase || item.phase === phase)
+    ) ||
+    kb.subjectAtpOverrides.find((item) => item.subject.toLowerCase().trim() === norm) ||
+    null
+  );
+}
+
+/**
+ * Builds the combined Curriculum Grounding Context (Tier-1 National CP + Tier-2 School KOSP/ATP)
+ * injected into Gemini prompts so every AI output is strictly grounded in official standards.
+ */
+export async function buildCurriculumGroundingBlock(params: {
+  tenantId: string;
+  subject: string;
+  className: string;
+}): Promise<{
+  phaseInfo: ReturnType<typeof resolvePhaseAndLevel>;
+  schoolKb: SchoolCurriculumKB;
+  nationalCp: ReturnType<typeof findNationalCpReference>;
+  schoolAtp: SchoolSubjectAtpOverride | null;
+  groundingPromptText: string;
+  groundingMeta: {
+    framework: CurriculumFramework;
+    schoolLevel: SchoolLevel;
+    phase: CurriculumPhase;
+    nationalCpMatched: boolean;
+    schoolKbApplied: boolean;
+    kktp: number;
+  };
+}> {
+  const schoolKb = await getSchoolCurriculumKB(params.tenantId);
+  const phaseInfo = resolvePhaseAndLevel(params.className, schoolKb.schoolLevel);
+  const nationalCp = findNationalCpReference(params.subject, phaseInfo.phase);
+  const schoolAtp = findSchoolAtpOverride(schoolKb, params.subject, phaseInfo.phase);
+
+  const frameworkLabel =
+    schoolKb.curriculumFramework === 'K13'
+      ? 'Kurikulum 2013 (KI-KD)'
+      : schoolKb.curriculumFramework === 'MADRASAH_KMA'
+        ? 'Kurikulum Merdeka Madrasah (KMA / BSKAP 2024)'
+        : 'Kurikulum Merdeka (BSKAP 032/H/KR/2024 & Permendikbudristek 12/2024)';
+
+  const kktp = schoolAtp?.kktp || schoolKb.defaultKktp || 75;
+  const schoolKbApplied = Boolean(
+    schoolKb.visionMissionValues ||
+      schoolKb.localContentNotes ||
+      schoolAtp?.customCp ||
+      schoolAtp?.atpNotes
+  );
+
+  const lines: string[] = [
+    '=== BASIS PENGETAHUAN & ATURAN KURIKULUM WAJIB (GROUNDING) ===',
+    `- Kerangka Kurikulum Sekolah: ${frameworkLabel}`,
+    `- Jenjang & Fase: ${schoolKb.schoolLevel} | Kelas ${params.className || '-'} | Fase ${phaseInfo.phase} (${phaseInfo.gradesLabel})`,
+    `- Durasi Standar 1 JP: ${phaseInfo.jpMinutes} menit | Ketentuan Kokurikuler: ${phaseInfo.p5RatioHint}`,
+    `- KKTP / KKM Acuan: ${kktp}`,
+  ];
+
+  if (nationalCp.matched) {
+    lines.push(`- Referensi CP Nasional (${nationalCp.subjectName} Fase ${phaseInfo.phase}):`);
+    lines.push(`  • Elemen Resmi: ${nationalCp.elements.join(', ')}`);
+    lines.push(`  • Ruang Lingkup Materi Resmi: ${nationalCp.coreScope.join('; ')}`);
+    lines.push(`  • Ringkasan CP: ${nationalCp.cpSummary}`);
+  } else {
+    lines.push(`- Referensi Fase ${phaseInfo.phase}: ${nationalCp.cpSummary}`);
+  }
+
+  if (schoolKb.visionMissionValues) {
+    lines.push(`- Nilai Khas / Visi Sekolah (KOSP): ${schoolKb.visionMissionValues}`);
+  }
+  if (schoolKb.localContentNotes) {
+    lines.push(`- Muatan Lokal / Kekhasan Sekolah: ${schoolKb.localContentNotes}`);
+  }
+  if (schoolKb.p5Themes) {
+    lines.push(`- Tema P5 / Kokurikuler Sekolah: ${schoolKb.p5Themes}`);
+  }
+  if (schoolAtp?.customCp) {
+    lines.push(`- CP Khusus Sekolah untuk ${params.subject}: ${schoolAtp.customCp}`);
+  }
+  if (schoolAtp?.atpNotes) {
+    lines.push(`- Alur Tujuan Pembelajaran (ATP) MGMP Sekolah: ${schoolAtp.atpNotes}`);
+  }
+  lines.push('=== AKHIR BASIS PENGETAHUAN ===');
+
+  return {
+    phaseInfo,
+    schoolKb,
+    nationalCp,
+    schoolAtp,
+    groundingPromptText: lines.join('\n'),
+    groundingMeta: {
+      framework: schoolKb.curriculumFramework,
+      schoolLevel: schoolKb.schoolLevel,
+      phase: phaseInfo.phase,
+      nationalCpMatched: nationalCp.matched,
+      schoolKbApplied,
+      kktp,
+    },
+  };
+}
+
+/**
+ * Deterministic Precision Calendar Effective JP Calculator.
+ * Intersects semester date range × teacher's teaching days (dayIndex 0..5) − academic_calendar holidays & exam blocks.
+ */
+export async function computePrecisionEffectiveJP(params: {
+  tenantId: string;
+  teacherId: string;
+  subject: string;
+  className: string;
+}): Promise<{
+  jpPerWeek: number;
+  teachingDays: number[];
+  effectiveWeeks: number;
+  effectiveMeetings: number;
+  holidayMeetingsCut: number;
+  holidayDatesCut: { date: string; description: string }[];
+  holidayDeductedJP: number;
+  availableJP: number;
+  semesterRange: { start: string; end: string; semesterName: string };
+  source: 'calendar_precision' | 'teaching_load_fallback';
+}> {
+  const pool = getDbPool();
+
+  // 1. Determine active semester date range
+  const [semRows] = await pool.query<RowDataPacket[]>(
+    `SELECT data FROM app_documents WHERE collection_path = 'academic_semesters'`
+  );
+  const semesters = semRows.map((r) => {
+    try { return JSON.parse(r.data); } catch { return null; }
+  }).filter(Boolean);
+  const activeSem = semesters.find((s: any) => s.isActive || s.status === 'active') || semesters[0];
+
+  const now = new Date();
+  const semName = String(activeSem?.name || (now.getMonth() >= 6 ? 'Ganjil' : 'Genap'));
+  const isGenap = semName.toLowerCase().includes('genap');
+
+  let startDate: Date;
+  let endDate: Date;
+  if (activeSem?.startDate && activeSem?.endDate) {
+    startDate = new Date(activeSem.startDate);
+    endDate = new Date(activeSem.endDate);
+  } else if (isGenap) {
+    const yr = now.getMonth() < 6 ? now.getFullYear() : now.getFullYear() + 1;
+    startDate = new Date(yr, 0, 5); // Jan 5
+    endDate = new Date(yr, 5, 15);  // Jun 15 (~22 calendar weeks)
+  } else {
+    const yr = now.getMonth() >= 6 ? now.getFullYear() : now.getFullYear() - 1;
+    startDate = new Date(yr, 6, 15); // Jul 15
+    endDate = new Date(yr, 11, 15);  // Dec 15 (~22 calendar weeks)
+  }
+
+  // 2. Load academic_calendar holidays & exam blocks (tenant-scoped first, fallback to legacy global)
+  const [calRows] = await pool.query<RowDataPacket[]>(
+    `SELECT doc_id, data FROM app_documents WHERE collection_path = 'curriculum_data' AND doc_id IN (?, 'academic_calendar')`,
+    [`academic_calendar_${params.tenantId}`]
+  );
+  const tenantCalRow = calRows.find((r) => r.doc_id === `academic_calendar_${params.tenantId}`);
+  const legacyCalRow = calRows.find((r) => r.doc_id === 'academic_calendar');
+  const chosenCalRow = tenantCalRow || legacyCalRow;
+  const calendarEvents: any[] =
+    chosenCalRow && Array.isArray(JSON.parse(chosenCalRow.data)?.academic_calendar)
+      ? JSON.parse(chosenCalRow.data).academic_calendar
+      : [];
+
+  const nonEffectiveDateMap = new Map<string, string>();
+  const addRange = (startStr: string, endStr: string, desc: string) => {
+    const s = new Date(startStr);
+    const e = new Date(endStr);
+    if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) return;
+    const cursor = new Date(s.getTime());
+    let guard = 0;
+    while (cursor <= e && guard < 120) {
+      const iso = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, '0')}-${String(cursor.getDate()).padStart(2, '0')}`;
+      nonEffectiveDateMap.set(iso, desc);
+      cursor.setDate(cursor.getDate() + 1);
+      guard++;
+    }
+  };
+
+  for (const ev of calendarEvents) {
+    const desc = String(ev?.description || '');
+    const isNonEffective =
+      Boolean(ev?.isHoliday) ||
+      /libur|cuti|rapor|pas|sas|pts|sts|ujian|asesmen akhir|mpla|mpls/i.test(desc);
+    if (!isNonEffective) continue;
+    const rawDate = String(ev?.date || '').trim();
+    if (!rawDate) continue;
+    if (rawDate.includes(' to ')) {
+      const [s, e] = rawDate.split(' to ').map((x) => x.trim());
+      addRange(s, e, desc || 'Hari Libur / Non-KBM');
+    } else {
+      nonEffectiveDateMap.set(rawDate, desc || 'Hari Libur / Non-KBM');
+    }
+  }
+
+  // 3. Determine teacher's scheduled dayIndex & JP per day for (subject, className)
+  const [schedRows] = await pool.query<RowDataPacket[]>(
+    `SELECT data FROM app_documents WHERE collection_path = 'schedules'`
+  );
+  const jpByDay = new Map<number, number>();
+  for (const r of schedRows) {
+    try {
+      const s = JSON.parse(r.data);
+      if (s.teacherId === params.teacherId && s.subject === params.subject && s.className === params.className) {
+        const dIdx = Number(s.dayIndex);
+        if (dIdx >= 0 && dIdx <= 5) {
+          jpByDay.set(dIdx, (jpByDay.get(dIdx) || 0) + Number(s.duration || 1));
+        }
+      }
+    } catch { /* ignore */ }
+  }
+
+  let source: 'calendar_precision' | 'teaching_load_fallback' = 'calendar_precision';
+  if (jpByDay.size === 0) {
+    source = 'teaching_load_fallback';
+    // Fallback to teachingLoads in curriculum_data
+    const [currRows] = await pool.query<RowDataPacket[]>(
+      `SELECT doc_id, data FROM app_documents WHERE collection_path = 'curriculum_data'`
+    );
+    let hoursPerWeek = 2;
+    for (const r of currRows) {
+      if (r.doc_id === 'academic_calendar') continue;
+      try {
+        const d = JSON.parse(r.data);
+        if (Array.isArray(d.teachingLoads)) {
+          const match = d.teachingLoads.find(
+            (l: any) => l.teacherId === params.teacherId && l.subject === params.subject && l.className === params.className
+          );
+          if (match && Number(match.hours) > 0) {
+            hoursPerWeek = Number(match.hours);
+            break;
+          }
+        }
+      } catch { /* ignore */ }
+    }
+    // Assume 1 meeting/week on Monday (dayIndex 0) if <= 3 JP, else split Mon & Thu
+    if (hoursPerWeek <= 3) {
+      jpByDay.set(0, hoursPerWeek);
+    } else {
+      const half = Math.ceil(hoursPerWeek / 2);
+      jpByDay.set(0, half);
+      jpByDay.set(3, hoursPerWeek - half);
+    }
+  }
+
+  const jpPerWeek = Array.from(jpByDay.values()).reduce((a, b) => a + b, 0);
+  const teachingDays = Array.from(jpByDay.keys()).sort();
+
+  // 4. Walk every date in semesterRange to compute exact effective meetings & holiday deductions
+  const dayMap = [6, 0, 1, 2, 3, 4, 5]; // JS getDay() -> 0=Mon..5=Sat, 6=Sun
+  let effectiveMeetings = 0;
+  let holidayMeetingsCut = 0;
+  let effectiveJP = 0;
+  let holidayDeductedJP = 0;
+  const holidayDatesCut: { date: string; description: string }[] = [];
+
+  const cursor = new Date(startDate.getTime());
+  let guard = 0;
+  while (cursor <= endDate && guard < 220) {
+    const dIdx = dayMap[cursor.getDay()];
+    if (jpByDay.has(dIdx)) {
+      const jpForDay = jpByDay.get(dIdx)!;
+      const iso = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, '0')}-${String(cursor.getDate()).padStart(2, '0')}`;
+      if (nonEffectiveDateMap.has(iso)) {
+        holidayMeetingsCut++;
+        holidayDeductedJP += jpForDay;
+        holidayDatesCut.push({ date: iso, description: nonEffectiveDateMap.get(iso)! });
+      } else {
+        effectiveMeetings++;
+        effectiveJP += jpForDay;
+      }
+    }
+    cursor.setDate(cursor.getDate() + 1);
+    guard++;
+  }
+
+  // Cap sensible Indonesian effective semester range (14–20 weeks) when calendar dates are empty
+  const effectiveWeeks = jpPerWeek > 0 ? Math.max(1, Math.round(effectiveJP / jpPerWeek)) : 18;
+  const fmt = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+  return {
+    jpPerWeek,
+    teachingDays,
+    effectiveWeeks,
+    effectiveMeetings,
+    holidayMeetingsCut,
+    holidayDatesCut: holidayDatesCut.slice(0, 12),
+    holidayDeductedJP,
+    availableJP: Math.max(jpPerWeek, effectiveJP),
+    semesterRange: { start: fmt(startDate), end: fmt(endDate), semesterName: semName },
+    source,
+  };
+}
+
+/**
+ * Pulls ALL 3 real evidence sources for a student directly from MySQL:
+ * 1) academic_grades + academic_assessments (subject averages, highest & lowest subject)
+ * 2) attendance_logs (real H/T/S/I/A totals & attendance %)
+ * 3) student_cases (real teacher & homeroom notes)
+ */
+export async function aggregateRealStudentEvidence(params: {
+  tenantId: string;
+  studentId?: string;
+  studentName?: string;
+  className?: string;
+}): Promise<{
+  attendance: { totalSessions: number; hadir: number; terlambat: number; sakit: number; izin: number; alfa: number; attendancePercent: number | null };
+  grades: { overallAvg: number | null; subjectCount: number; subjects: { subject: string; avg: number; count: number }[]; highestSubject?: string; lowestSubject?: string };
+  recentNotes: { category: string; notes: string; teacherName?: string }[];
+}> {
+  const empty = {
+    attendance: { totalSessions: 0, hadir: 0, terlambat: 0, sakit: 0, izin: 0, alfa: 0, attendancePercent: null },
+    grades: { overallAvg: null, subjectCount: 0, subjects: [] as { subject: string; avg: number; count: number }[] },
+    recentNotes: [] as { category: string; notes: string; teacherName?: string }[],
+  };
+
+  if (!params.studentId) return empty;
+
+  const pool = getDbPool();
+  const [tenantRows] = await pool.query<RowDataPacket[]>(
+    `SELECT doc_id FROM app_documents WHERE collection_path = 'tenants' ORDER BY created_at ASC`
+  );
+  const isPrimary = tenantRows.length === 1 || tenantRows[0]?.doc_id === params.tenantId;
+  const belongs = (row: RowDataPacket, parsed: any) => {
+    const dt = parsed?.tenantId || row.tenant_id || null;
+    return dt ? dt === params.tenantId : isPrimary;
+  };
+
+  // 1) Attendance aggregation
+  const [attRows] = await pool.query<RowDataPacket[]>(
+    `SELECT tenant_id, data FROM app_documents WHERE collection_path = 'attendance_logs'`
+  );
+  let hadir = 0, terlambat = 0, sakit = 0, izin = 0, alfa = 0;
+  for (const r of attRows) {
+    try {
+      const log = JSON.parse(r.data);
+      if (!belongs(r, log) || !Array.isArray(log.students)) continue;
+      const st = log.students.find((s: any) => (s.uid || s.id || s.studentId) === params.studentId);
+      if (!st) continue;
+      const code = String(st.status || st.attendance || '').trim().toLowerCase();
+      if (code === 'h' || code === 'hadir') hadir++;
+      else if (code === 't' || code === 'terlambat') terlambat++;
+      else if (code === 's' || code === 'sakit') sakit++;
+      else if (code === 'i' || code === 'izin') izin++;
+      else if (code === 'a' || code === 'alfa' || code === 'alpa') alfa++;
+    } catch { /* ignore */ }
+  }
+  const totalSessions = hadir + terlambat + sakit + izin + alfa;
+  const attendancePercent = totalSessions > 0 ? Math.round(((hadir + terlambat) / totalSessions) * 100) : null;
+
+  // 2) Grades aggregation
+  const [assRows] = await pool.query<RowDataPacket[]>(
+    `SELECT doc_id, tenant_id, data FROM app_documents WHERE collection_path = 'academic_assessments'`
+  );
+  const assMap = new Map<string, any>();
+  for (const r of assRows) {
+    try {
+      const a = JSON.parse(r.data);
+      if (belongs(r, a)) assMap.set(r.doc_id, a);
+    } catch { /* ignore */ }
+  }
+
+  const [gradeRows] = await pool.query<RowDataPacket[]>(
+    `SELECT tenant_id, data FROM app_documents WHERE collection_path = 'academic_grades'`
+  );
+  const bySubject = new Map<string, number[]>();
+  for (const r of gradeRows) {
+    try {
+      const g = JSON.parse(r.data);
+      if (!belongs(r, g)) continue;
+      if (g.studentId !== params.studentId || typeof g.score !== 'number') continue;
+      const subj = g.subject || assMap.get(g.assessmentId)?.subject || 'Mata Pelajaran';
+      const arr = bySubject.get(subj) || [];
+      arr.push(Number(g.score));
+      bySubject.set(subj, arr);
+    } catch { /* ignore */ }
+  }
+
+  const subjects = Array.from(bySubject.entries())
+    .map(([subject, scores]) => ({
+      subject,
+      count: scores.length,
+      avg: Math.round(scores.reduce((s, v) => s + v, 0) / scores.length),
+    }))
+    .sort((a, b) => b.avg - a.avg);
+
+  const overallAvg =
+    subjects.length > 0 ? Math.round(subjects.reduce((s, x) => s + x.avg, 0) / subjects.length) : null;
+
+  // 3) Teacher & Homeroom special notes (student_cases)
+  const [caseRows] = await pool.query<RowDataPacket[]>(
+    `SELECT tenant_id, data FROM app_documents WHERE collection_path = 'student_cases'`
+  );
+  const recentNotes: { category: string; notes: string; teacherName?: string; createdAt?: number }[] = [];
+  for (const r of caseRows) {
+    try {
+      const c = JSON.parse(r.data);
+      if (!belongs(r, c)) continue;
+      if (c.studentId !== params.studentId) continue;
+      recentNotes.push({
+        category: String(c.category || 'Catatan Guru'),
+        notes: String(c.notes || '').slice(0, 220),
+        teacherName: c.teacherName,
+        createdAt: Number(c.createdAt || 0),
+      });
+    } catch { /* ignore */ }
+  }
+  recentNotes.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+  return {
+    attendance: { totalSessions, hadir, terlambat, sakit, izin, alfa, attendancePercent },
+    grades: {
+      overallAvg,
+      subjectCount: subjects.length,
+      subjects,
+      highestSubject: subjects[0] ? `${subjects[0].subject} (${subjects[0].avg})` : undefined,
+      lowestSubject:
+        subjects.length > 1
+          ? `${subjects[subjects.length - 1].subject} (${subjects[subjects.length - 1].avg})`
+          : undefined,
+    },
+    recentNotes: recentNotes.slice(0, 6).map(({ category, notes, teacherName }) => ({ category, notes, teacherName })),
+  };
+}
+
+/**
+ * Post-AI Deterministic Tone Guard (removes/replaces any harsh labeling words per BSKAP Assessment Guide).
+ */
+export function sanitizePedagogicalTone(text: string): string {
+  let clean = String(text || '').trim();
+  for (const word of FORBIDDEN_LABELING_WORDS) {
+    const rx = new RegExp(`\\b${word}\\b`, 'gi');
+    clean = clean.replace(rx, 'perlu pendampingan lebih lanjut');
+  }
+  return clean;
+}

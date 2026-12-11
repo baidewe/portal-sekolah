@@ -1,8 +1,21 @@
 import React, { useState, useEffect } from 'react';
-import { Users, AlertCircle, Save, Calendar, CheckSquare, Search, CheckCircle } from 'lucide-react';
-import { getAllTeachersResult, getSchedulesByDayResult, getStudentsByClassResult, submitPiketAttendanceResult } from '../../domains/teacher/services';
+import { Users, AlertCircle, Save, Calendar, CheckSquare, Search, CheckCircle, ClipboardList, ExternalLink, ShieldCheck } from 'lucide-react';
+import { collection, query, where, getDocs, doc, updateDoc } from 'firebase/firestore';
+import { db } from '../../lib/firebase';
+import {
+  getAllTeachersResult,
+  getSchedulesByDayResult,
+  getStudentsByClassResult,
+  submitPiketAttendanceResult,
+  submitStudentAttendanceResult,
+  getCurriculumMasterResult,
+} from '../../domains/teacher/services';
+import { useTenant } from '../../foundation/tenant/TenantContext';
 
-export default function PiketPanel({ profile }: any) {
+const PIKET_DAY_NAMES = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+
+export default function PiketPanel({ profile, frozen }: any) {
+  const { activeTenant } = useTenant();
   const [selectedClass, setSelectedClass] = useState('');
   const [absentTeacher, setAbsentTeacher] = useState('');
   const [subject, setSubject] = useState('');
@@ -14,49 +27,88 @@ export default function PiketPanel({ profile }: any) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [status, setStatus] = useState<'idle' | 'success' | 'error'>('idle');
   const [searchClass, setSearchClass] = useState('');
+  const [availableClasses, setAvailableClasses] = useState<string[]>([]);
   const [todaySchedules, setTodaySchedules] = useState<any[]>([]);
   const [teachers, setTeachers] = useState<Record<string, string>>({});
+  const [piketRotation, setPiketRotation] = useState<{ dayIndex: number; teacherId: string; teacherName: string }[]>([]);
+  const [todayAbsences, setTodayAbsences] = useState<any[]>([]);
+  const [activeAbsenceId, setActiveAbsenceId] = useState<string | null>(null);
+
+  const dayMap = [6, 0, 1, 2, 3, 4, 5];
+  const todayIdx = dayMap[new Date().getDay()];
+  const todayIso = new Date().toISOString().split('T')[0];
+
+  const loadAbsencesQueue = async () => {
+    try {
+      const snap = await getDocs(query(collection(db, 'teacher_absences'), where('date', '==', todayIso)));
+      const list = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as any) }))
+        .filter((a) => !activeTenant?.id || !a.tenantId || a.tenantId === activeTenant.id)
+        .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+      setTodayAbsences(list);
+    } catch (e) {
+      console.error('Error loading teacher_absences:', e);
+    }
+  };
 
   useEffect(() => {
     const fetchSchedulesAndTeachers = async () => {
       try {
-        const resTeachers = await getAllTeachersResult();
+        const [resTeachers, masterRes] = await Promise.all([
+          getAllTeachersResult(),
+          getCurriculumMasterResult(),
+        ]);
+
         const teacherMap: Record<string, string> = {};
         if (resTeachers.isSuccess) {
-           resTeachers.getValue().forEach((t: any) => {
-             teacherMap[t.id] = t.name;
-           });
+          resTeachers.getValue().forEach((t: any) => {
+            teacherMap[t.id] = t.name;
+          });
         }
         setTeachers(teacherMap);
 
-        const dayMap = [6, 0, 1, 2, 3, 4, 5];
-        const todayIdx = dayMap[new Date().getDay()];
-        
         const resSched = await getSchedulesByDayResult(todayIdx);
         let scheds: any[] = [];
         if (resSched.isSuccess) {
-           scheds = resSched.getValue();
+          scheds = resSched.getValue();
         }
-        
+
         scheds.sort((a, b) => (a.periodIndex || 0) - (b.periodIndex || 0));
         setTodaySchedules(scheds);
+
+        if (masterRes.isSuccess && masterRes.getValue()) {
+          const master = masterRes.getValue();
+          if (Array.isArray(master.piketTeachers)) {
+            setPiketRotation(master.piketTeachers);
+          }
+        }
+
+        const masterClasses =
+          masterRes.isSuccess && Array.isArray(masterRes.getValue()?.classes)
+            ? (masterRes.getValue().classes as string[])
+            : [];
+        const schedClasses = scheds.map((s) => s.className).filter(Boolean) as string[];
+        setAvailableClasses(Array.from(new Set([...masterClasses, ...schedClasses])).sort());
+
+        await loadAbsencesQueue();
       } catch (e) {
         console.error(e);
       }
     };
     fetchSchedulesAndTeachers();
-  }, []);
+  }, [activeTenant?.id]);
 
-  const fetchStudents = async () => {
-    if (!searchClass) return;
+  const fetchStudents = async (classOverride?: string) => {
+    const cls = (classOverride ?? searchClass).trim();
+    if (!cls) return;
     setLoading(true);
     try {
-      const res = await getStudentsByClassResult(searchClass);
-      const data = res.isSuccess ? res.getValue().map((u: any) => ({ ...u, uid: u.id, status: 'H' })) : [];
+      const res = await getStudentsByClassResult(cls);
+      const data = res.isSuccess ? res.getValue().map((u: any) => ({ ...u, uid: u.uid || u.id, status: 'H' })) : [];
       setStudents(data);
-      setSelectedClass(searchClass);
+      setSelectedClass(cls);
     } catch (error) {
-      console.error("Error fetching students:", error);
+      console.error('Error fetching students:', error);
     } finally {
       setLoading(false);
     }
@@ -67,11 +119,15 @@ export default function PiketPanel({ profile }: any) {
   };
 
   const handleSubmit = async () => {
+    if (frozen) {
+      alert('Periode akademik sedang dikunci (Frozen).');
+      return;
+    }
     if (!selectedClass || students.length === 0) return;
     setIsSubmitting(true);
     setStatus('idle');
     try {
-            const hadirCount = students.filter(s => s.status === 'H').length;
+      const hadirCount = students.filter(s => s.status === 'H').length;
       const terlambatCount = students.filter(s => s.status === 'T').length;
       const sakitCount = students.filter(s => s.status === 'S').length;
       const izinCount = students.filter(s => s.status === 'I').length;
@@ -87,8 +143,16 @@ export default function PiketPanel({ profile }: any) {
           default: return 0;
         }
       };
-      
+
+      const todayStr = new Date().toISOString().split('T')[0];
+      const perStudentRecords = students.map(s => ({
+        uid: s.uid,
+        name: s.name || 'Siswa',
+        status: s.status || 'H',
+      }));
+
       const log = {
+        tenantId: activeTenant?.id,
         piketTeacherId: profile.uid,
         piketTeacherName: profile.name,
         absentTeacherName: absentTeacher,
@@ -97,6 +161,9 @@ export default function PiketPanel({ profile }: any) {
         pertemuan,
         materi,
         notes,
+        tanggal: todayStr,
+        date: todayStr,
+        students: perStudentRecords,
         attendance: {
           hadir: hadirCount,
           terlambat: terlambatCount,
@@ -105,15 +172,47 @@ export default function PiketPanel({ profile }: any) {
           alfa: alfaCount
         }
       };
-      
+
       const studentsToUpdate = students.map(s => ({
-         uid: s.uid,
-         pointsToAdd: calculatePoints(s.status),
-         points: s.points || 0
+        uid: s.uid,
+        pointsToAdd: calculatePoints(s.status),
+        points: s.points || 0
       })).filter(s => s.pointsToAdd > 0);
 
       const res = await submitPiketAttendanceResult({ log, studentsToUpdate });
       if (res.isFailure) throw new Error(res.getError());
+
+      // Also mirror into attendance_logs (without double-adding points) so Wali Kelas Heatmap & Monthly WA see it
+      await submitStudentAttendanceResult({
+        log: {
+          tenantId: activeTenant?.id,
+          teacherId: profile.uid,
+          teacherName: `${profile.name} (Piket: ${absentTeacher})`,
+          className: selectedClass,
+          subject,
+          pertemuan: Number(pertemuan) || 1,
+          materi: materi || notes || 'Pengganti Guru Piket',
+          tanggal: todayStr,
+          date: todayStr,
+          source: 'piket',
+          students: perStudentRecords,
+          stats: { hadir: hadirCount, terlambat: terlambatCount, sakit: sakitCount, izin: izinCount, alfa: alfaCount },
+        },
+        studentsToUpdate: [],
+      }).catch(() => null);
+
+      // Mark linked teacher_absence as HANDLED if taken over from the queue
+      if (activeAbsenceId) {
+        await updateDoc(doc(db, 'teacher_absences', activeAbsenceId), {
+          status: 'HANDLED',
+          handledById: profile.uid,
+          handledByName: profile.name || profile.email,
+          handledAt: Date.now(),
+        }).catch(() => null);
+        setActiveAbsenceId(null);
+        await loadAbsencesQueue();
+      }
+
       setStatus('success');
       
       // Reset form
@@ -135,17 +234,135 @@ export default function PiketPanel({ profile }: any) {
 
   return (
     <div className="space-y-6">
-      <div className="bg-amber-50 border border-amber-200 p-5 rounded-xl shadow-sm mb-6 flex items-start space-x-4">
-        <div className="bg-amber-100 p-3 rounded-full text-amber-600">
-          <AlertCircle className="w-6 h-6" />
+      {/* JADWAL & ROTASI GURU PIKET RESMI DARI KURIKULUM */}
+      <div className="bg-amber-50 border border-amber-200 p-5 rounded-xl shadow-sm space-y-4">
+        <div className="flex items-start space-x-4">
+          <div className="bg-amber-100 p-3 rounded-full text-amber-600 shrink-0">
+            <AlertCircle className="w-6 h-6" />
+          </div>
+          <div className="flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h4 className="font-bold text-amber-900 text-lg">Mode &amp; Jadwal Guru Piket</h4>
+              {piketRotation.find((p) => Number(p.dayIndex) === todayIdx && p.teacherId === profile?.uid) && (
+                <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
+                  <ShieldCheck className="w-3.5 h-3.5" /> Anda Petugas Piket Hari Ini
+                </span>
+              )}
+            </div>
+            <p className="text-amber-800 text-sm mt-1">
+              Rotasi petugas piket ditetapkan oleh Waka Kurikulum. Gunakan panel ini untuk mengambil alih kelas kosong dan mencatat laporan piket harian.
+            </p>
+          </div>
         </div>
-        <div>
-          <h4 className="font-bold text-amber-900 text-lg">Mode Guru Piket</h4>
-          <p className="text-amber-700 mt-1">
-            Gunakan fitur ini untuk mengambil alih absensi kelas jika guru mata pelajaran berhalangan hadir atau kesulitan menggunakan sistem.
-          </p>
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 pt-2 border-t border-amber-200/70">
+          {PIKET_DAY_NAMES.map((dayName, idx) => {
+            const assigned = piketRotation.find((p) => Number(p.dayIndex) === idx);
+            const isToday = idx === todayIdx;
+            return (
+              <div
+                key={dayName}
+                className={`p-2.5 rounded-lg border text-xs ${
+                  isToday
+                    ? 'bg-amber-200/70 border-amber-400 text-amber-950 font-bold'
+                    : 'bg-white/80 border-amber-200/80 text-gray-700'
+                }`}
+              >
+                <div className="text-[10px] uppercase tracking-wider opacity-75">
+                  {dayName} {isToday ? '(Hari Ini)' : ''}
+                </div>
+                <div className="truncate mt-0.5 font-semibold">
+                  {assigned?.teacherName || 'Belum diatur'}
+                </div>
+              </div>
+            );
+          })}
         </div>
       </div>
+
+      {/* ANTREAN TITIP TUGAS GURU BERHALANGAN HARI INI */}
+      {todayAbsences.length > 0 && (
+        <div className="bg-white p-5 rounded-xl border border-rose-200 shadow-sm space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="font-bold text-gray-900 text-base flex items-center gap-2">
+              <ClipboardList className="w-5 h-5 text-rose-600" />
+              Antrean Izin &amp; Titip Tugas Hari Ini ({todayAbsences.filter((a) => a.status === 'OPEN').length} Menunggu)
+            </h3>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {todayAbsences.map((item) => {
+              const isHandled = item.status === 'HANDLED';
+              const isSelected = activeAbsenceId === item.id;
+              return (
+                <div
+                  key={item.id}
+                  className={`p-4 rounded-xl border transition-all space-y-2 ${
+                    isHandled
+                      ? 'bg-emerald-50/50 border-emerald-200'
+                      : isSelected
+                        ? 'bg-blue-50 border-blue-400 ring-2 ring-blue-100'
+                        : 'bg-rose-50/40 border-rose-200'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="font-bold text-gray-900 text-sm">
+                        Kelas {item.className} — {item.subject}
+                      </div>
+                      <div className="text-xs text-gray-600">
+                        Guru: <strong>{item.teacherName}</strong> • {item.periodLabel}
+                      </div>
+                    </div>
+                    <span
+                      className={`text-[11px] font-bold px-2 py-0.5 rounded-full whitespace-nowrap ${
+                        isHandled ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'
+                      }`}
+                    >
+                      {isHandled ? 'Sudah Ditangani' : item.reason}
+                    </span>
+                  </div>
+                  <p className="text-xs text-gray-700 bg-white/90 p-2.5 rounded-lg border border-gray-100">
+                    <strong>Instruksi Tugas:</strong> {item.taskInstructions}
+                  </p>
+                  {item.attachmentUrl && (
+                    <a
+                      href={item.attachmentUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:underline"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" /> Lampiran: {item.attachmentTitle || 'Buka Dokumen'}
+                    </a>
+                  )}
+                  <div className="pt-1 flex justify-end">
+                    {isHandled ? (
+                      <span className="text-[11px] text-emerald-700 font-semibold">
+                        Ditangani oleh {item.handledByName}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveAbsenceId(item.id);
+                          setSearchClass(item.className);
+                          setSubject(item.subject);
+                          setAbsentTeacher(item.teacherName);
+                          setMateri(item.taskInstructions);
+                          setNotes(`Titip tugas (${item.reason}) dari ${item.teacherName}`);
+                          fetchStudents(item.className);
+                        }}
+                        className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-3.5 py-1.5 rounded-lg transition-colors"
+                      >
+                        {isSelected ? 'Sedang Diisi di Bawah' : 'Ambil Alih Kelas Ini'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       <div className="bg-white p-6 rounded-xl border border-gray-100 shadow-sm space-y-4">
         <h3 className="font-bold text-gray-800 text-lg border-b pb-2">Informasi Kelas Pengganti</h3>
@@ -160,6 +377,7 @@ export default function PiketPanel({ profile }: any) {
                 setSearchClass(s.className);
                 setSubject(s.subject);
                 setAbsentTeacher(teachers[s.teacherId] || '');
+                fetchStudents(s.className);
               }
             }}
             className="w-full p-2.5 border border-blue-200 rounded-lg focus:ring-blue-500 focus:border-blue-500 bg-white"
@@ -176,19 +394,36 @@ export default function PiketPanel({ profile }: any) {
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Cari Kelas</label>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Pilih Kelas</label>
             <div className="flex space-x-2">
-              <input
-                type="text"
-                value={searchClass}
-                onChange={(e) => setSearchClass(e.target.value)}
-                placeholder="Contoh: XII-IPA 1"
-                className="w-full p-2 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500"
-              />
+              {availableClasses.length > 0 ? (
+                <select
+                  value={searchClass}
+                  onChange={(e) => {
+                    setSearchClass(e.target.value);
+                    if (e.target.value) fetchStudents(e.target.value);
+                  }}
+                  className="w-full p-2 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 bg-white"
+                >
+                  <option value="">-- Pilih Kelas Sekolah --</option>
+                  {availableClasses.map((cls) => (
+                    <option key={cls} value={cls}>Kelas {cls}</option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  value={searchClass}
+                  onChange={(e) => setSearchClass(e.target.value)}
+                  placeholder="Contoh: XI-1"
+                  className="w-full p-2 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500"
+                />
+              )}
               <button 
-                onClick={fetchStudents}
+                onClick={() => fetchStudents()}
                 disabled={loading || !searchClass}
                 className="bg-blue-600 hover:bg-blue-700 text-white p-2 rounded-lg disabled:opacity-50 flex items-center justify-center"
+                title="Muat daftar siswa"
               >
                 {loading ? <span className="animate-spin text-xl">↻</span> : <Search className="w-5 h-5" />}
               </button>
@@ -305,9 +540,9 @@ export default function PiketPanel({ profile }: any) {
           <div className="p-4 bg-gray-50 border-t border-gray-200 flex justify-end">
             <button
               onClick={handleSubmit}
-              disabled={isSubmitting || !absentTeacher || !subject}
+              disabled={isSubmitting || frozen || !absentTeacher || !subject}
               className={`flex items-center px-6 py-2.5 rounded-lg text-white font-medium ${
-                isSubmitting || !absentTeacher || !subject ? 'bg-gray-400 cursor-not-allowed' : 'bg-blue-600 hover:bg-blue-700'
+                isSubmitting || frozen || !absentTeacher || !subject ? 'bg-gray-400 cursor-not-allowed' : 'bg-blue-600 hover:bg-blue-700'
               }`}
             >
               {isSubmitting ? (

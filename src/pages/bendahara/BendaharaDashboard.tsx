@@ -5,6 +5,7 @@ import PersetujuanPembayaranPanel from './PersetujuanPembayaranPanel';
 import RiwayatPembayaranPanel from './RiwayatPembayaranPanel';
 import LaporanTunggakanPanel from './LaporanTunggakanPanel';
 import FinancePeriodPanel from './FinancePeriodPanel';
+import SetupChecklistWidget from '../../components/onboarding/SetupChecklistWidget';
 
 export default function BendaharaDashboard() {
   const [activeTab, setActiveTab] = useState<'persetujuan' | 'riwayat' | 'master' | 'laporan' | 'period'>('persetujuan');
@@ -32,6 +33,12 @@ export default function BendaharaDashboard() {
           <p className="text-gray-500 max-w-2xl">Kelola persetujuan tagihan dari siswa, kelola master tagihan, dan pantau rekap tunggakan siswa.</p>
         </div>
       </div>
+
+      <SetupChecklistWidget
+        currentRole="bendahara"
+        onNavigateTab={(tab) => setActiveTab(tab as any)}
+        supportedTabs={['persetujuan', 'riwayat', 'master', 'laporan', 'period']}
+      />
 
       <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
         <div className="flex border-b border-gray-100 overflow-x-auto hide-scrollbar">

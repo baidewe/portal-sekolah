@@ -1,22 +1,28 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { 
   getTeacherSchedulesResult, getTeacherAttendanceLogsResult, getStudentsByClassResult, getTeacherExamSchedulesResult, submitExamReportResult,
   submitStudentAttendanceResult, getTeacherDocumentsResult, saveTeacherDocumentResult,
-  deleteTeacherDocumentResult
+  deleteTeacherDocumentResult, getCurriculumMasterResult
 } from '../../domains/teacher/services';
-import { useGoogleLogin } from '@react-oauth/google';
-import { Users, FileText, CheckSquare, Award, MessageSquare, AlertCircle, X, Edit2, Eye, Clock, FileDown, RefreshCw, Trash2, Key, Calendar, BookOpen, CheckCircle } from 'lucide-react';
+import { collection, query, where, getDocs, addDoc, deleteDoc, doc } from 'firebase/firestore';
+import { db } from '../../lib/firebase';
+import Papa from 'papaparse';
+import { Users, FileText, CheckSquare, Award, MessageSquare, AlertCircle, X, Edit2, Eye, Clock, FileDown, RefreshCw, Trash2, Key, Calendar, BookOpen, CheckCircle, Search, Upload, Link as LinkIcon, Sparkles, Copy, Printer, StickyNote, ShieldCheck } from 'lucide-react';
 import KetersediaanPanel from './KetersediaanPanel';
 import TeacherToolsView from './TeacherToolsView';
 import PiketPanel from './PiketPanel';
 import ProtaPromesPanel from './ProtaPromesPanel';
 import WaliKelasPanel from './WaliKelasPanel';
 import SupervisiAdministrasiPanel from './SupervisiAdministrasiPanel';
+import TeacherTodaySummary from './TeacherTodaySummary';
+import TeacherJournalHistoryPanel from './TeacherJournalHistoryPanel';
 import { exportToCSV } from '../../lib/exportUtils';
 import { getAcademicCalendar, getExamSchedules, getAssessments, saveAssessment, saveGrade } from '../../domains/academic/services';
 import { isAcademicFrozen } from '../../domains/academic/freezeService';
 import { useVirtualMode } from '../../contexts/VirtualModeContext';
+import SchoolNotReadyBanner from '../../components/onboarding/SchoolNotReadyBanner';
+import { useTenant } from '../../foundation/tenant/TenantContext';
 
 export default function TeacherDashboard() {
   const { profile } = useAuth();
@@ -30,17 +36,16 @@ export default function TeacherDashboard() {
       const {isAcademicFrozen} = await import('../../domains/academic/freezeService'); 
       setFrozen(await isAcademicFrozen()); 
       
-      const { getMasterCurriculumConfig } = await import('../../domains/academic/services');
-      const masterRes = await getMasterCurriculumConfig();
+      const masterRes = await getCurriculumMasterResult();
       if (masterRes.isSuccess && masterRes.getValue()?.homeroomTeachers) {
-        const ht = masterRes.getValue()!.homeroomTeachers!.find(h => h.teacherId === profile?.uid);
+        const ht = masterRes.getValue()!.homeroomTeachers!.find((h: any) => h.teacherId === profile?.uid);
         if (ht) setHomeroomClass(ht.className);
       }
     })(); 
   }, [profile?.uid]);
 
   const tabs = [
-    { id: 'absensi', label: 'Absensi', icon: <Users className="w-5 h-5" /> },
+    { id: 'absensi', label: 'Absensi & Jurnal', icon: <Users className="w-5 h-5" /> },
     { id: 'piket', label: 'Guru Piket', icon: <AlertCircle className="w-5 h-5" /> },
     ...(homeroomClass ? [{ id: 'walikelas', label: 'Wali Kelas', icon: <Users className="w-5 h-5 text-indigo-500" /> }] : []),
     { id: 'promes', label: 'Prota & Promes', icon: <BookOpen className="w-5 h-5" /> },
@@ -58,6 +63,10 @@ export default function TeacherDashboard() {
         <h2 className="text-2xl font-bold text-gray-900 mb-2">Dashboard Guru</h2>
         <p className="text-gray-500">Kelola kelas, absensi, materi, dan nilai siswa.</p>
       </div>
+
+      <SchoolNotReadyBanner roleLabel="Guru" />
+
+      <TeacherTodaySummary profile={profile} frozen={frozen} onNavigateTab={setActiveTab} />
 
       <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
         <div className="border-b border-gray-200">
@@ -87,7 +96,7 @@ export default function TeacherDashboard() {
           {activeTab === 'materi' && <MateriPanel profile={profile} frozen={frozen} />}
           {activeTab === 'nilai' && <NilaiPanel profile={profile} frozen={frozen} />}
           {activeTab === 'supervisi' && <SupervisiAdministrasiPanel />}
-          {activeTab === 'catatan' && <CatatanPanel profile={profile} />}
+          {activeTab === 'catatan' && <CatatanPanel profile={profile} frozen={frozen} />}
           {activeTab === 'ketersediaan' && <KetersediaanPanel />}
           {activeTab === 'tools' && <TeacherToolsView />}
         </div>
@@ -97,12 +106,22 @@ export default function TeacherDashboard() {
 }
 
 function AbsensiPanel({ profile, frozen }: any) {
+  const { activeTenant } = useTenant();
   const { isVirtualMode, vSchedules } = useVirtualMode();
+  const [absensiSubTab, setAbsensiSubTab] = useState<'form' | 'history'>('form');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [status, setStatus] = useState<'idle' | 'success' | 'error'>('idle');
+  const [waNote, setWaNote] = useState<string>('');
   const [pertemuan, setPertemuan] = useState('1');
   const [tanggal, setTanggal] = useState(new Date().toISOString().split('T')[0]);
   const [materi, setMateri] = useState('');
+  const [classCondition, setClassCondition] = useState('Kondusif');
+  const [targetAchieved, setTargetAchieved] = useState(true);
+  const [homework, setHomework] = useState('');
+  const [quickNoteStudent, setQuickNoteStudent] = useState<any | null>(null);
+  const [quickNoteText, setQuickNoteText] = useState('');
+  const [quickNoteSaving, setQuickNoteSaving] = useState(false);
+  const [quickNoteSavedMsg, setQuickNoteSavedMsg] = useState('');
   
   const [students, setStudents] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -227,7 +246,9 @@ function AbsensiPanel({ profile, frozen }: any) {
         const room = rooms.find((r: any) => r.id === schedule.roomId);
         if (room) {
           setStudents(room.students.map((s: any) => ({
-            ...s, attendance: 'H' // Default Hadir
+            ...s,
+            uid: s.uid || s.id,
+            status: 'H',
           })));
         }
       } catch (e) {
@@ -284,8 +305,13 @@ function AbsensiPanel({ profile, frozen }: any) {
   };
 
   const handleSubmit = async () => {
+    if (frozen) {
+      alert('Periode akademik sedang dikunci (Frozen). Absensi tidak dapat diubah.');
+      return;
+    }
     setIsSubmitting(true);
     setStatus('idle');
+    setWaNote('');
     try {
       const hadirCount = students.filter(s => s.status === 'H').length;
       const terlambatCount = students.filter(s => s.status === 'T').length;
@@ -310,28 +336,60 @@ function AbsensiPanel({ profile, frozen }: any) {
          points: s.points || 0
       })).filter(s => s.pointsToAdd > 0);
 
-      const log = {
-        teacherId: profile.uid,
-        teacherName: profile.name,
-        className: selectedClass,
-        subject: selectedSubject,
-        pertemuan: Number(pertemuan),
-        materi: materi,
-        tanggal: tanggal,
-        stats: {
-          hadir: hadirCount,
-          terlambat: terlambatCount,
-          sakit: sakitCount,
-          izin: izinCount,
-          alfa: alfaCount
-        }
-      };
-      
-      const res = await submitStudentAttendanceResult({ log, studentsToUpdate });
-      if (res.isFailure) throw new Error(res.getError());
+      const perStudentRecords = students.map(s => ({
+        uid: s.uid,
+        name: s.name || 'Siswa',
+        nis: s.nis || s.nisn || '',
+        status: s.status || 'H',
+      }));
 
-      // Refetch last session info immediately to update state
-      await fetchLastSession(selectedClass, selectedSubject);
+      if (isExamMode) {
+        const examReportRes = await submitExamReportResult({
+          tenantId: activeTenant?.id,
+          examScheduleId: selectedScheduleId,
+          teacherId: profile.uid,
+          teacherName: profile.name,
+          roomName: selectedClass,
+          subject: selectedSubject,
+          date: tanggal,
+          notes: materi,
+          students: perStudentRecords,
+          stats: { hadir: hadirCount, terlambat: terlambatCount, sakit: sakitCount, izin: izinCount, alfa: alfaCount },
+        });
+        if (examReportRes.isFailure) throw new Error(examReportRes.getError());
+      } else {
+        const log = {
+          tenantId: activeTenant?.id,
+          teacherId: profile.uid,
+          teacherName: profile.name,
+          className: selectedClass,
+          subject: selectedSubject,
+          pertemuan: Number(pertemuan),
+          materi: materi,
+          classCondition,
+          targetAchieved,
+          homework: homework.trim() || null,
+          tanggal: tanggal,
+          date: tanggal,
+          students: perStudentRecords,
+          stats: {
+            hadir: hadirCount,
+            terlambat: terlambatCount,
+            sakit: sakitCount,
+            izin: izinCount,
+            alfa: alfaCount
+          }
+        };
+
+        const res = await submitStudentAttendanceResult({ log, studentsToUpdate });
+        if (res.isFailure) throw new Error(res.getError());
+
+        // Refetch last session info immediately to update state
+        await fetchLastSession(selectedClass, selectedSubject);
+      }
+
+      // Database save succeeded! Mark success immediately before optional WA send.
+      setStatus('success');
 
       const now = new Date();
       const timeString = `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`;
@@ -355,46 +413,146 @@ ${rekapAbsensi}
 
 Sistem Administrasi Sekolah 🚀`;
 
-      const response = await fetch('/api/send-wa', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          message: reportMessage,
-        }),
-      });
-
-      const data = await response.json();
-      if (data.success) {
-        setStatus('success');
-      } else {
-        setStatus('error');
+      try {
+        const response = await fetch('/api/send-wa', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            tenantId: activeTenant?.id,
+            message: reportMessage,
+          }),
+        });
+        const data = await response.json().catch(() => ({ success: false }));
+        if (!data.success) {
+          setWaNote(data.code === 'WA_TOKEN_NOT_CONFIGURED'
+            ? 'Absensi tersimpan. (Notifikasi WA grup tidak dikirim karena Fonnte sekolah belum diatur)'
+            : `Absensi tersimpan. (WA gagal: ${data.error || 'cek integrasi WA'})`);
+        }
+      } catch {
+        setWaNote('Absensi tersimpan. (Notifikasi WA grup dilewati)');
       }
     } catch (error) {
       console.error(error);
       setStatus('error');
     } finally {
       setIsSubmitting(false);
-      setTimeout(() => setStatus('idle'), 5000);
+      setTimeout(() => setStatus('idle'), 6000);
     }
   };
 
+  const handleQuickNoteSave = async (noteLabel: string, categoryLabel = 'Perkembangan Belajar') => {
+    if (!quickNoteStudent || !noteLabel.trim()) return;
+    setQuickNoteSaving(true);
+    try {
+      await addDoc(collection(db, 'student_cases'), {
+        tenantId: activeTenant?.id || null,
+        studentId: quickNoteStudent.uid,
+        studentName: quickNoteStudent.name,
+        className: selectedClass,
+        teacherId: profile?.uid || '',
+        teacherName: profile?.name || profile?.email || 'Guru',
+        category: categoryLabel,
+        notes: `[${selectedSubject || 'KBM'} - ${tanggal}] ${noteLabel.trim()}`,
+        source: 'attendance_quick_note',
+        createdAt: Date.now(),
+      });
+      setQuickNoteSavedMsg(`Catatan cepat untuk ${quickNoteStudent.name} tersimpan!`);
+      setQuickNoteStudent(null);
+      setQuickNoteText('');
+      setTimeout(() => setQuickNoteSavedMsg(''), 4000);
+    } catch (err) {
+      console.error('Quick note error:', err);
+      alert('Gagal menyimpan catatan cepat.');
+    } finally {
+      setQuickNoteSaving(false);
+    }
+  };
+
+  if (absensiSubTab === 'history') {
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 pb-4">
+          <h3 className="text-lg font-bold text-gray-900">Absensi &amp; Jurnal KBM</h3>
+          <div className="inline-flex bg-gray-100 p-1 rounded-lg">
+            <button
+              onClick={() => setAbsensiSubTab('form')}
+              className="px-3.5 py-1.5 rounded-md text-xs font-semibold text-gray-600 hover:text-gray-900"
+            >
+              Isi Absensi &amp; Jurnal
+            </button>
+            <button
+              onClick={() => setAbsensiSubTab('history')}
+              className="px-3.5 py-1.5 rounded-md text-xs font-semibold bg-white text-blue-700 shadow-2xs"
+            >
+              Riwayat Jurnal KBM Saya
+            </button>
+          </div>
+        </div>
+        <TeacherJournalHistoryPanel profile={profile} />
+      </div>
+    );
+  }
+
   if (!isClassSelected && !loading) {
     return (
-      <div className="bg-gray-50 p-10 rounded-2xl border border-gray-200 text-center">
-        <Clock className="w-16 h-16 text-gray-300 mx-auto mb-4" />
-        <h3 className="text-xl font-bold text-gray-800 mb-2">Tidak Ada Jadwal Mengajar</h3>
-        <p className="text-gray-500">Anda tidak memiliki jadwal mengajar pada hari ini berdasarkan kurikulum sistem.</p>
+      <div className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 pb-4">
+          <h3 className="text-lg font-bold text-gray-900">Absensi &amp; Jurnal KBM</h3>
+          <div className="inline-flex bg-gray-100 p-1 rounded-lg">
+            <button
+              onClick={() => setAbsensiSubTab('form')}
+              className="px-3.5 py-1.5 rounded-md text-xs font-semibold bg-white text-blue-700 shadow-2xs"
+            >
+              Isi Absensi &amp; Jurnal
+            </button>
+            <button
+              onClick={() => setAbsensiSubTab('history')}
+              className="px-3.5 py-1.5 rounded-md text-xs font-semibold text-gray-600 hover:text-gray-900"
+            >
+              Riwayat Jurnal KBM Saya
+            </button>
+          </div>
+        </div>
+        <div className="bg-gray-50 p-10 rounded-2xl border border-gray-200 text-center">
+          <Clock className="w-16 h-16 text-gray-300 mx-auto mb-4" />
+          <h3 className="text-xl font-bold text-gray-800 mb-2">
+            {holidayName ? `Hari Libur KBM: ${holidayName}` : 'Tidak Ada Jadwal Mengajar Hari Ini'}
+          </h3>
+          <p className="text-gray-500 text-sm">
+            Anda tidak memiliki jadwal KBM pada hari ini berdasarkan kurikulum sistem. Anda tetap dapat melihat riwayat jurnal mengajar di tab <strong>Riwayat Jurnal KBM Saya</strong>.
+          </p>
+        </div>
       </div>
     );
   }
 
   return (
     <div className="space-y-6">
-      <div className="flex justify-between items-center mb-2">
-        <h3 className="text-lg font-bold text-gray-900">Absensi Kelas (Otomatis)</h3>
+      <div className="flex flex-wrap justify-between items-center gap-3 mb-2 border-b border-gray-100 pb-4">
+        <h3 className="text-lg font-bold text-gray-900">Absensi &amp; Jurnal KBM (Otomatis)</h3>
+        <div className="inline-flex bg-gray-100 p-1 rounded-lg">
+          <button
+            onClick={() => setAbsensiSubTab('form')}
+            className="px-3.5 py-1.5 rounded-md text-xs font-semibold bg-white text-blue-700 shadow-2xs"
+          >
+            Isi Absensi &amp; Jurnal
+          </button>
+          <button
+            onClick={() => setAbsensiSubTab('history')}
+            className="px-3.5 py-1.5 rounded-md text-xs font-semibold text-gray-600 hover:text-gray-900"
+          >
+            Riwayat Jurnal KBM Saya
+          </button>
+        </div>
       </div>
+
+      {quickNoteSavedMsg && (
+        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">
+          <CheckCircle className="w-4 h-4 text-emerald-600" />
+          <span>{quickNoteSavedMsg}</span>
+        </div>
+      )}
 
       <div className="bg-indigo-50 border border-indigo-200 p-5 rounded-xl shadow-sm mb-6">
         <h3 className="text-lg font-bold text-indigo-900 flex items-center mb-2">
@@ -405,18 +563,20 @@ Sistem Administrasi Sekolah 🚀`;
           Sistem otomatis mengarahkan Anda ke kelas yang sesuai dengan jadwal kurikulum.
         </p>
         
-        {todaySchedules.length > 1 ? (
+        {mergedTimeline.length > 1 ? (
           <div className="flex flex-col sm:flex-row items-center gap-4">
             <select 
               value={selectedScheduleId}
               onChange={(e) => {
-                const schedule = todaySchedules.find(s => s.id === e.target.value);
+                const schedule = mergedTimeline.find(s => s.id === e.target.value);
                 if (schedule) handleScheduleSelect(schedule, e.target.value);
               }}
               className="border border-indigo-300 rounded-lg px-4 py-2 outline-none focus:border-indigo-500 w-full sm:w-auto bg-white font-medium text-gray-700 shadow-sm"
             >
-              {todaySchedules.map((s, idx) => (
-                <option key={s.id} value={s.id}>Jam ke-{s.periodIndex + 1}: {s.className} - {s.subject}</option>
+              {mergedTimeline.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.isExam ? `[UJIAN] ${s.roomName || s.className}` : `Jam ke-${(s.periodIndex ?? 0) + 1}: ${s.className}`} - {s.subject}
+                </option>
               ))}
             </select>
           </div>
@@ -514,6 +674,70 @@ Sistem Administrasi Sekolah 🚀`;
         )}
       </div>
 
+      {/* JURNAL KBM 1-KLIK: KONDISI KELAS, KETERCAPAIAN, & PR/TUGAS */}
+      {!isExamMode && (
+        <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="space-y-1.5">
+              <span className="text-xs font-bold text-slate-700 uppercase tracking-wider block">Kondisi Kelas (1-Klik)</span>
+              <div className="flex flex-wrap gap-1.5">
+                {['Kondusif', 'Kurang Fokus', 'Kendala Sarana', 'Perlu Perhatian'].map((cond) => (
+                  <button
+                    key={cond}
+                    type="button"
+                    onClick={() => setClassCondition(cond)}
+                    className={`px-3 py-1 rounded-full text-xs font-semibold border transition-colors ${
+                      classCondition === cond
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'
+                    }`}
+                  >
+                    {cond}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="text-xs font-bold text-slate-700 uppercase tracking-wider block">Ketercapaian Materi</span>
+              <div className="inline-flex bg-white border border-slate-300 rounded-lg p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setTargetAchieved(true)}
+                  className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
+                    targetAchieved ? 'bg-emerald-600 text-white' : 'text-slate-600'
+                  }`}
+                >
+                  Tuntas
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTargetAchieved(false)}
+                  className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
+                    !targetAchieved ? 'bg-amber-600 text-white' : 'text-slate-600'
+                  }`}
+                >
+                  Lanjut Pertemuan Berikutnya
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <label className="text-xs font-bold text-slate-700 block mb-1">
+              Tugas / PR Rumah (Opsional — tampil di jurnal KBM &amp; info belajar)
+            </label>
+            <input
+              type="text"
+              value={homework}
+              onChange={(e) => setHomework(e.target.value)}
+              placeholder="Contoh: Kerjakan LKS halaman 32 nomor 1–5 (dikumpulkan pertemuan berikutnya)..."
+              className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white outline-none focus:border-blue-500"
+            />
+          </div>
+        </div>
+      )}
+
       {loading ? (
         <div className="flex items-center justify-center p-12">
           <div className="animate-spin h-8 w-8 border-4 border-blue-500 rounded-full border-t-transparent"></div>
@@ -535,6 +759,19 @@ Sistem Administrasi Sekolah 🚀`;
                   <div className="w-full h-full flex items-center justify-center bg-gray-100 text-gray-400">
                     <Users className="w-12 h-12 opacity-50" />
                   </div>
+                )}
+                {!frozen && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickNoteStudent(student);
+                      setQuickNoteText('');
+                    }}
+                    className="absolute top-2 right-2 bg-white/95 hover:bg-amber-50 text-amber-700 border border-amber-200 rounded-lg p-1.5 shadow-xs transition-colors"
+                    title="Tambah Catatan Cepat (1-Klik)"
+                  >
+                    <StickyNote className="w-3.5 h-3.5" />
+                  </button>
                 )}
               </div>
               <div className="p-3 text-center border-b border-gray-100 flex-1">
@@ -578,13 +815,19 @@ Sistem Administrasi Sekolah 🚀`;
             </div>
             
             <div className="flex w-full sm:w-auto items-center space-x-3">
-              {status === 'success' && <span className="text-green-600 font-medium text-sm flex items-center"><CheckSquare className="w-4 h-4 mr-1"/>Tersimpan</span>}
+              {status === 'success' && (
+                <span className="text-green-600 font-medium text-sm flex items-center">
+                  <CheckSquare className="w-4 h-4 mr-1" />
+                  Tersimpan
+                </span>
+              )}
+              {waNote && <span className="text-xs text-amber-700 max-w-xs truncate" title={waNote}>{waNote}</span>}
               {status === 'error' && <span className="text-red-600 font-medium text-sm">Gagal Menyimpan</span>}
               <button
                 onClick={handleSubmit}
-                disabled={isSubmitting}
+                disabled={isSubmitting || frozen}
                 className={`flex-1 sm:flex-none flex items-center justify-center px-6 py-2.5 rounded-xl text-white font-medium shadow-sm transition-all ${
-                  isSubmitting ? 'bg-blue-400 cursor-not-allowed' : 'bg-blue-600 hover:bg-blue-700 hover:shadow active:scale-95'
+                  isSubmitting || frozen ? 'bg-blue-400 cursor-not-allowed' : 'bg-blue-600 hover:bg-blue-700 hover:shadow active:scale-95'
                 }`}
               >
                 {isSubmitting ? (
@@ -604,232 +847,322 @@ Sistem Administrasi Sekolah 🚀`;
       )}
       </>
       ) : null}
+
+      {/* MODAL CATATAN CEPAT 1-KLIK LANGSUNG DARI KARTU SISWA */}
+      {quickNoteStudent && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
+            <div className="px-5 py-3.5 bg-amber-50 border-b border-amber-200 flex items-center justify-between">
+              <div>
+                <h4 className="font-bold text-amber-950 text-sm">Catatan Cepat — {quickNoteStudent.name}</h4>
+                <p className="text-[11px] text-amber-800">Kelas {selectedClass} • Langsung tersimpan ke Catatan Khusus &amp; Wali Kelas</p>
+              </div>
+              <button onClick={() => setQuickNoteStudent(null)} className="text-amber-700 hover:text-amber-950 p-1">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <div>
+                <span className="text-xs font-bold text-gray-600 block mb-2">Pilih Cepat (1-Klik Langsung Simpan):</span>
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    { label: 'Aktif & Membantu di Kelas', cat: 'Prestasi / Apresiasi', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100' },
+                    { label: 'Tidak Membawa Tugas / PR', cat: 'Perkembangan Belajar', cls: 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100' },
+                    { label: 'Izin ke UKS Saat KBM', cat: 'Bimbingan / Konseling', cls: 'bg-blue-50 text-blue-800 border-blue-200 hover:bg-blue-100' },
+                    { label: 'Kurang Fokus / Mengantuk', cat: 'Perkembangan Belajar', cls: 'bg-orange-50 text-orange-800 border-orange-200 hover:bg-orange-100' },
+                    { label: 'Perlu Bimbingan Tambahan', cat: 'Bimbingan / Konseling', cls: 'bg-purple-50 text-purple-800 border-purple-200 hover:bg-purple-100' },
+                  ].map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      disabled={quickNoteSaving}
+                      onClick={() => handleQuickNoteSave(preset.label, preset.cat)}
+                      className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors ${preset.cls}`}
+                    >
+                      + {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="pt-3 border-t border-gray-100 space-y-2">
+                <label className="text-xs font-bold text-gray-600 block">Atau Tulis Catatan Singkat Sendiri:</label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={quickNoteText}
+                    onChange={(e) => setQuickNoteText(e.target.value)}
+                    placeholder="Tulis catatan singkat..."
+                    className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-blue-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={quickNoteSaving || !quickNoteText.trim()}
+                    onClick={() => handleQuickNoteSave(quickNoteText, 'Perkembangan Belajar')}
+                    className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold px-4 py-2 rounded-lg"
+                  >
+                    Simpan
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
-function MateriPanel({ profile }: any) {
+function MateriPanel({ profile, frozen }: any) {
+  const { activeTenant } = useTenant();
   const { isVirtualMode, vSchedules } = useVirtualMode();
   const [showForm, setShowForm] = useState(false);
-  const [documents, setDocuments] = useState<{ pertemuan: string, jenis: string, judul: string, link: string, fileName?: string, fileUrl?: string, id: string, teacherId?: string, className?: string, subject?: string }[]>([]);
+  const [documents, setDocuments] = useState<{ pertemuan: string; jenis: string; judul: string; link: string; fileName?: string; fileUrl?: string; id: string; teacherId?: string; className?: string; subject?: string }[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [isUploading, setIsUploading] = useState(false);
-  
+
   const [pertemuan, setPertemuan] = useState('1');
   const [jenis, setJenis] = useState('RPP');
   const [judul, setJudul] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [link, setLink] = useState(''); // Keep for existing docs
-  
-  // New states for Class & Subject
+  const [link, setLink] = useState('');
+  const [uploadMode, setUploadMode] = useState<'file' | 'link'>('file');
+
   const [teacherSchedules, setTeacherSchedules] = useState<any[]>([]);
+  const [fallbackClasses, setFallbackClasses] = useState<string[]>([]);
   const [selectedClass, setSelectedClass] = useState('');
-
-
-
-
   const [selectedSubject, setSelectedSubject] = useState('');
-  
-  // Filter state
+  const [customSubject, setCustomSubject] = useState('');
   const [filterClass, setFilterClass] = useState('');
+  const [aiDraftText, setAiDraftText] = useState('');
+  const [aiDraftLoading, setAiDraftLoading] = useState(false);
+  const [aiDraftError, setAiDraftError] = useState('');
+  const [aiDraftGrounding, setAiDraftGrounding] = useState<any | null>(null);
+  const [allMyPromes, setAllMyPromes] = useState<any[]>([]);
+  const [selectedPromesChapter, setSelectedPromesChapter] = useState<{ title: string; targetJP: number } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  React.useEffect(() => {
+  const handleGenerateAiDraft = async () => {
+    const finalSubject = subjectsForSelectedClass.length > 0 ? selectedSubject : customSubject.trim();
+    if (!finalSubject || !judul.trim()) {
+      setAiDraftError('Isi Mata Pelajaran dan Judul Topik terlebih dahulu sebelum meminta draft AI.');
+      return;
+    }
+    setAiDraftLoading(true);
+    setAiDraftError('');
+    setAiDraftGrounding(null);
+    try {
+      const res = await fetch('/api/ai/teacher/draft-document', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          tenantId: activeTenant?.id,
+          jenis,
+          subject: finalSubject,
+          className: selectedClass,
+          topic: judul.trim(),
+          pertemuan,
+          linkedPromesTitle: selectedPromesChapter?.title,
+          linkedPromesJP: selectedPromesChapter?.targetJP,
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        setAiDraftError(json?.error || 'Gagal menyusun draft dengan AI.');
+        return;
+      }
+      setAiDraftText(json.draft || '');
+      setAiDraftGrounding(json.grounding || null);
+    } catch {
+      setAiDraftError('Gagal terhubung ke server AI.');
+    } finally {
+      setAiDraftLoading(false);
+    }
+  };
+
+  const handleAttachAiDraftAsFile = () => {
+    if (!aiDraftText.trim()) return;
+    const htmlContent = `<!DOCTYPE html><html lang="id"><head><meta charset="utf-8"><title>${judul}</title><style>body{font-family:system-ui,sans-serif;max-width:800px;margin:32px auto;padding:0 20px;line-height:1.6;color:#111}pre{white-space:pre-wrap;font-family:inherit}</style></head><body><h1>${jenis}: ${judul}</h1><p><strong>Kelas:</strong> ${selectedClass || '-'} | <strong>Pertemuan:</strong> Ke-${pertemuan}</p><hr/><pre>${aiDraftText.replace(/</g, '&lt;')}</pre></body></html>`;
+    const blob = new Blob([htmlContent], { type: 'text/html' });
+    const safeTitle = (judul || jenis).replace(/[^a-zA-Z0-9_\-]+/g, '_').slice(0, 40);
+    const virtualFile = new File([blob], `${jenis}_${safeTitle}_AI.html`, { type: 'text/html' });
+    setUploadMode('file');
+    setSelectedFile(virtualFile);
+    alert('Draft AI telah dilampirkan sebagai file dokumen! Klik "Upload & Simpan" untuk menyimpan ke arsip sekolah.');
+  };
+
+  useEffect(() => {
     if (!profile?.uid) return;
     const fetchSchedulesAndDocs = async () => {
       try {
-        // Fetch schedules
         let scheds: any[] = [];
         if (isVirtualMode) {
-          scheds = vSchedules.filter(s => s.teacherId === profile.uid);
+          scheds = vSchedules.filter((s) => s.teacherId === profile.uid);
         } else {
           const res = await getTeacherSchedulesResult(profile.uid);
           if (res.isSuccess) scheds = res.getValue();
         }
         setTeacherSchedules(scheds);
-        
-        // Fetch docs
-        const res = await getTeacherDocumentsResult(profile.uid);
-        if (res.isSuccess) {
-           setDocuments(res.getValue().sort((a: any, b: any) => parseInt(a.pertemuan || '0') - parseInt(b.pertemuan || '0')));
+
+        // Fallback classes from curriculum master if timetable not yet published
+        const currRes = await getCurriculumMasterResult();
+        if (currRes.isSuccess && Array.isArray(currRes.getValue()?.classes)) {
+          setFallbackClasses(currRes.getValue().classes);
         }
-      } catch(e) {
-        console.error("Error fetching docs", e);
+
+        const docRes = await getTeacherDocumentsResult(profile.uid);
+        if (docRes.isSuccess) {
+          const allDocs = docRes.getValue();
+          const scoped = allDocs.filter((d: any) => !d.tenantId || !activeTenant?.id || d.tenantId === activeTenant.id);
+          setDocuments(scoped.sort((a: any, b: any) => parseInt(a.pertemuan || '0') - parseInt(b.pertemuan || '0')));
+        }
+
+        // Load teacher's saved Prota/Promes chapters for 1-click RPP/LKPD linkage
+        try {
+          const ppSnap = await getDocs(query(collection(db, 'prota_promes'), where('teacherId', '==', profile.uid)));
+          const ppDocs = ppSnap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as any) }))
+            .filter((p) => !activeTenant?.id || !p.tenantId || p.tenantId === activeTenant.id);
+          setAllMyPromes(ppDocs);
+        } catch {
+          // ignore optional linkage error
+        }
+      } catch (e) {
+        console.error('Error fetching docs', e);
       }
     };
     fetchSchedulesAndDocs();
-  }, [profile?.uid]);
+  }, [profile?.uid, activeTenant?.id, isVirtualMode]);
 
-  const uniqueClasses = Array.from(new Set(teacherSchedules.map(s => s.className)));
-  
+  const uniqueClasses = useMemo(() => {
+    const fromSched = Array.from(new Set(teacherSchedules.map((s) => s.className).filter(Boolean))) as string[];
+    return fromSched.length > 0 ? fromSched : fallbackClasses;
+  }, [teacherSchedules, fallbackClasses]);
+
+  const subjectsForSelectedClass = useMemo(() => {
+    return Array.from(
+      new Set(teacherSchedules.filter((s) => s.className === selectedClass).map((s) => s.subject).filter(Boolean))
+    ) as string[];
+  }, [teacherSchedules, selectedClass]);
+
+  const promesChaptersForSelection = useMemo(() => {
+    const activeSubj = (subjectsForSelectedClass.length > 0 ? selectedSubject : customSubject.trim()).toLowerCase();
+    const activeCls = selectedClass.trim().toLowerCase();
+    if (!activeSubj && !activeCls) return [];
+    const matched = allMyPromes.filter((p) => {
+      const clsMatch = !activeCls || String(p.className || '').trim().toLowerCase() === activeCls;
+      const subjMatch = !activeSubj || String(p.subject || '').trim().toLowerCase() === activeSubj;
+      return clsMatch && subjMatch;
+    });
+    const list: { id: string; title: string; targetJP: number; cpElement?: string }[] = [];
+    matched.forEach((p) => {
+      if (Array.isArray(p.materials)) {
+        p.materials.forEach((m: any) => {
+          if (m?.title) {
+            list.push({
+              id: m.id || `${p.id}_${m.title}`,
+              title: String(m.title),
+              targetJP: Number(m.targetJP || 0),
+              cpElement: m.cpElement,
+            });
+          }
+        });
+      }
+    });
+    return list;
+  }, [allMyPromes, selectedClass, selectedSubject, customSubject, subjectsForSelectedClass]);
+
   const handleClassChange = (cls: string) => {
     setSelectedClass(cls);
-    const subjectsForClass = Array.from(new Set(teacherSchedules.filter(s => s.className === cls).map(s => s.subject)));
-    if (subjectsForClass.length > 0) {
-      setSelectedSubject(subjectsForClass[0] as string);
+    const subs = Array.from(
+      new Set(teacherSchedules.filter((s) => s.className === cls).map((s) => s.subject).filter(Boolean))
+    ) as string[];
+    if (subs.length > 0) {
+      setSelectedSubject(subs[0]);
+      setCustomSubject('');
     } else {
       setSelectedSubject('');
     }
   };
 
-  const googleLogin = useGoogleLogin({
-    scope: 'https://www.googleapis.com/auth/drive.file',
-    onSuccess: async (tokenResponse) => {
-      alert("Autentikasi berhasil! Mulai mengupload file...");
-      if (!selectedFile) {
-        setIsUploading(false);
-        return;
-      }
-      
-      try {
-        const metadata = {
-          name: `${jenis}_${selectedClass}_${selectedSubject}_${judul}_${pertemuan}`,
-          mimeType: selectedFile.type || 'application/octet-stream',
-          parents: ['1LJR1OmBS-aezK6DZqRUU2ftByjecsWV6']
-        };
-
-        const metaRes = await fetch('https://www.googleapis.com/drive/v3/files', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${tokenResponse.access_token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(metadata)
-        });
-        
-        const metaData = await metaRes.json();
-        
-        if (metaData.error) {
-          console.error("Drive API Error (Metadata):", metaData.error);
-          alert(`Error membuat file (metadata): ${metaData.error.message}`);
-          setIsUploading(false);
-          return;
-        }
-
-        const fileId = metaData.id;
-
-        const uploadRes = await fetch(`https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media`, {
-          method: 'PATCH',
-          headers: {
-            Authorization: `Bearer ${tokenResponse.access_token}`,
-            'Content-Type': selectedFile.type || 'application/octet-stream',
-          },
-          body: selectedFile
-        });
-        
-        const uploadData = await uploadRes.json();
-        if (uploadData.error) {
-          console.error("Drive API Error (Upload):", uploadData.error);
-          alert(`Error mengupload konten file: ${uploadData.error.message}`);
-          setIsUploading(false);
-          return;
-        }
-
-        const getRes = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}?fields=id,webViewLink`, {
-          method: 'GET',
-          headers: {
-            Authorization: `Bearer ${tokenResponse.access_token}`,
-          }
-        });
-        const getData = await getRes.json();
-
-        // Make file public
-        await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}/permissions`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${tokenResponse.access_token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            role: 'reader',
-            type: 'anyone'
-          })
-        });
-        
-        const newDoc = { 
-          id: editingId || Date.now().toString(), 
-          teacherId: profile?.uid || '',
-          pertemuan, 
-          jenis, 
-          judul, 
-          link: getData.webViewLink,
-          fileName: selectedFile.name,
-          fileUrl: getData.webViewLink,
-          className: selectedClass,
-          subject: selectedSubject
-        };
-
-        const res = await saveTeacherDocumentResult(newDoc);
-        if (res.isFailure) throw new Error(res.getError());
-
-        if (editingId) {
-          setDocuments(documents.map(d => d.id === editingId ? newDoc : d).sort((a, b) => parseInt(a.pertemuan) - parseInt(b.pertemuan)));
-        } else {
-          setDocuments([...documents, newDoc].sort((a, b) => parseInt(a.pertemuan) - parseInt(b.pertemuan)));
-        }
-        
-        alert("Upload sukses!");
-        resetForm();
-      } catch (error: any) {
-        console.error("Error uploading document:", error);
-        if (error?.message?.includes("permissions") || error?.code === "permission-denied") {
-          alert(`Gagal menyimpan ke database Firestore. Detail: ${error?.message}`);
-        } else {
-          alert(`Gagal upload ke Google Drive. Detail: ${error?.message || JSON.stringify(error)}`);
-        }
-      } finally {
-        setIsUploading(false);
-      }
-    },
-    onError: (error) => {
-      setIsUploading(false);
-      alert(`Gagal autentikasi dengan Google Drive. Detail: ${JSON.stringify(error)}`);
-    }
-  });
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedClass || !selectedSubject) {
-      alert("Pilih Kelas dan Mata Pelajaran terlebih dahulu!");
+    if (frozen) {
+      alert('Periode akademik sedang dikunci (Frozen). Dokumen tidak dapat diubah.');
       return;
     }
-    
-    if (judul.trim()) {
-      if (selectedFile) {
-        setIsUploading(true);
-        googleLogin();
-      } else if (editingId && link) {
-        // Just updating the details without changing file
-        setIsUploading(true);
-        try {
-          const newDoc = {
-            id: editingId,
-            teacherId: profile?.uid || '',
-            pertemuan,
-            jenis,
-            judul,
-            link: link,
-            fileName: documents.find(d => d.id === editingId)?.fileName,
-            fileUrl: documents.find(d => d.id === editingId)?.fileUrl,
-            className: selectedClass,
-            subject: selectedSubject
-          };
-          
-          const res = await saveTeacherDocumentResult(newDoc);
-        if (res.isFailure) throw new Error(res.getError());
 
-          setDocuments(documents.map(d => d.id === editingId ? newDoc : d).sort((a, b) => parseInt(a.pertemuan) - parseInt(b.pertemuan)));
-          alert("Perubahan berhasil disimpan!");
-          resetForm();
-        } catch(err: any) {
-          console.error(err);
-          alert("Gagal menyimpan perubahan ke database.");
-        } finally {
-          setIsUploading(false);
+    const finalSubject = subjectsForSelectedClass.length > 0 ? selectedSubject : customSubject.trim();
+    if (!selectedClass || !finalSubject) {
+      alert('Pilih Kelas dan isi Mata Pelajaran terlebih dahulu!');
+      return;
+    }
+    if (!judul.trim()) return;
+
+    setIsUploading(true);
+    try {
+      let finalUrl = link.trim();
+      let finalFileName = documents.find((d) => d.id === editingId)?.fileName || '';
+
+      if (uploadMode === 'file' && selectedFile) {
+        const tenantFolder = activeTenant?.id || 'default';
+        const safeName = selectedFile.name.replace(/[^a-zA-Z0-9._\-]/g, '_');
+        const storagePath = `teacher-docs/${tenantFolder}/${profile.uid}/${Date.now()}_${safeName}`;
+        const formData = new FormData();
+        formData.append('file', selectedFile);
+        formData.append('path', storagePath);
+
+        const uploadRes = await fetch('/api/storage/upload', {
+          method: 'POST',
+          credentials: 'include',
+          body: formData,
+        });
+        const uploadJson = await uploadRes.json().catch(() => null);
+        if (!uploadRes.ok || !uploadJson?.success || !uploadJson?.url) {
+          throw new Error(uploadJson?.error || 'Gagal mengunggah file ke server sekolah.');
         }
-      } else {
-        alert("Pilih file terlebih dahulu");
+        finalUrl = uploadJson.url;
+        finalFileName = selectedFile.name;
+      } else if (uploadMode === 'link') {
+        if (!finalUrl || !/^https?:\/\//i.test(finalUrl)) {
+          throw new Error('Masukkan URL tautan yang valid (diawali https:// atau http://).');
+        }
+        finalFileName = 'Tautan Eksternal';
+      } else if (!editingId || !finalUrl) {
+        throw new Error('Pilih file atau masukkan tautan dokumen terlebih dahulu.');
       }
+
+      const newDoc = {
+        id: editingId || `tdoc_${Date.now()}`,
+        tenantId: activeTenant?.id,
+        teacherId: profile?.uid || '',
+        pertemuan,
+        jenis,
+        judul: judul.trim(),
+        link: finalUrl,
+        fileName: finalFileName,
+        fileUrl: finalUrl,
+        className: selectedClass,
+        subject: finalSubject,
+        updatedAt: Date.now(),
+      };
+
+      const res = await saveTeacherDocumentResult(newDoc);
+      if (res.isFailure) throw new Error(res.getError());
+
+      if (editingId) {
+        setDocuments(documents.map((d) => (d.id === editingId ? newDoc : d)).sort((a, b) => parseInt(a.pertemuan) - parseInt(b.pertemuan)));
+      } else {
+        setDocuments([...documents, newDoc].sort((a, b) => parseInt(a.pertemuan) - parseInt(b.pertemuan)));
+      }
+
+      alert(editingId ? 'Perubahan dokumen berhasil disimpan!' : 'Dokumen pembelajaran berhasil diunggah & disimpan!');
+      resetForm();
+    } catch (error: any) {
+      console.error('Error saving teacher document:', error);
+      alert(error?.message || 'Gagal menyimpan dokumen pembelajaran.');
+    } finally {
+      setIsUploading(false);
     }
   };
 
@@ -839,59 +1172,70 @@ function MateriPanel({ profile }: any) {
     setJudul('');
     setLink('');
     setSelectedFile(null);
+    setCustomSubject('');
+    setSelectedPromesChapter(null);
+    setAiDraftGrounding(null);
     setIsUploading(false);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
-  const handleEdit = (doc: any) => {
-    setEditingId(doc.id);
-    setPertemuan(doc.pertemuan);
-    setJenis(doc.jenis);
-    setJudul(doc.judul);
-    setLink(doc.link);
-    setSelectedClass(doc.className || '');
-    setSelectedSubject(doc.subject || '');
+  const handleEdit = (docItem: any) => {
+    if (frozen) return;
+    setEditingId(docItem.id);
+    setPertemuan(docItem.pertemuan || '1');
+    setJenis(docItem.jenis || 'RPP');
+    setJudul(docItem.judul || '');
+    setLink(docItem.link || '');
+    setUploadMode(docItem.link && /^https?:\/\//i.test(docItem.link) ? 'link' : 'file');
+    setSelectedClass(docItem.className || '');
+    setSelectedSubject(docItem.subject || '');
+    setCustomSubject(docItem.subject || '');
     setSelectedFile(null);
     setShowForm(true);
   };
 
   const handleDelete = async (id: string) => {
-    if (confirm("Apakah Anda yakin ingin menghapus dokumen ini?")) {
+    if (frozen) return;
+    if (confirm('Apakah Anda yakin ingin menghapus dokumen ini?')) {
       try {
         const res = await deleteTeacherDocumentResult(id);
         if (res.isFailure) throw new Error(res.getError());
-        setDocuments(documents.filter(d => d.id !== id));
-      } catch(e) {
+        setDocuments(documents.filter((d) => d.id !== id));
+      } catch (e) {
         console.error(e);
-        alert("Gagal menghapus dokumen dari database");
+        alert('Gagal menghapus dokumen dari database.');
       }
     }
   };
 
-  const filteredDocs = filterClass ? documents.filter(d => d.className === filterClass) : documents;
+  const filteredDocs = filterClass ? documents.filter((d) => d.className === filterClass) : documents;
 
   return (
     <div className="space-y-4">
       <div className="flex justify-between items-center mb-6">
-        <h3 className="text-lg font-bold text-gray-900">Materi, RPP & LKPD</h3>
-        <button 
+        <div>
+          <h3 className="text-lg font-bold text-gray-900">Materi, RPP &amp; LKPD</h3>
+          <p className="text-xs text-gray-500 mt-0.5">File disimpan langsung di penyimpanan sekolah Anda (atau via tautan eksternal).</p>
+        </div>
+        <button
           onClick={() => {
             if (showForm) resetForm();
             else {
               if (uniqueClasses.length > 0 && !selectedClass) {
-                handleClassChange(uniqueClasses[0] as string);
+                handleClassChange(uniqueClasses[0]);
               }
               setShowForm(true);
             }
           }}
-          className="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-blue-700 transition-colors"
+          disabled={frozen}
+          className="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-blue-700 disabled:opacity-50 transition-colors"
         >
           {showForm ? 'Batal' : 'Upload Dokumen'}
         </button>
       </div>
-      
+
       {showForm && (
-        <div className="bg-white p-6 rounded-xl border border-gray-200 shadow-sm mb-6 animate-fade-in">
+        <div className="bg-white p-6 rounded-xl border border-gray-200 shadow-sm mb-6">
           <h4 className="font-bold text-gray-900 mb-4">
             {editingId ? 'Edit Dokumen Pembelajaran' : 'Upload Dokumen Pembelajaran'}
           </h4>
@@ -899,41 +1243,52 @@ function MateriPanel({ profile }: any) {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="flex flex-col space-y-1">
                 <label className="text-sm font-semibold text-gray-700">Pilih Kelas:</label>
-                <select 
+                <select
                   value={selectedClass}
                   onChange={(e) => handleClassChange(e.target.value)}
-                  className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500"
+                  className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500 bg-white"
                   required
                 >
                   <option value="" disabled>-- Pilih Kelas --</option>
-                  {uniqueClasses.map(cls => (
-                    <option key={cls as string} value={cls as string}>{cls as React.ReactNode}</option>
+                  {uniqueClasses.map((cls) => (
+                    <option key={cls} value={cls}>{cls}</option>
                   ))}
                 </select>
               </div>
               <div className="flex flex-col space-y-1">
                 <label className="text-sm font-semibold text-gray-700">Mata Pelajaran:</label>
-                <select 
-                  value={selectedSubject}
-                  onChange={(e) => setSelectedSubject(e.target.value)}
-                  className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500"
-                  required
-                >
-                  <option value="" disabled>-- Pilih Mapel --</option>
-                  {Array.from(new Set(teacherSchedules.filter(s => s.className === selectedClass).map(s => s.subject))).map(sub => (
-                    <option key={sub as string} value={sub as string}>{sub as React.ReactNode}</option>
-                  ))}
-                </select>
+                {subjectsForSelectedClass.length > 0 ? (
+                  <select
+                    value={selectedSubject}
+                    onChange={(e) => setSelectedSubject(e.target.value)}
+                    className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500 bg-white"
+                    required
+                  >
+                    <option value="" disabled>-- Pilih Mapel --</option>
+                    {subjectsForSelectedClass.map((sub) => (
+                      <option key={sub} value={sub}>{sub}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    value={customSubject}
+                    onChange={(e) => setCustomSubject(e.target.value)}
+                    placeholder="Contoh: Matematika, Fisika, Bahasa Indonesia"
+                    className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500"
+                    required
+                  />
+                )}
               </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="flex flex-col space-y-1">
                 <label className="text-sm font-semibold text-gray-700">Pertemuan Ke:</label>
-                <input 
-                  type="number" 
-                  min="1" 
-                  value={pertemuan} 
+                <input
+                  type="number"
+                  min="1"
+                  value={pertemuan}
                   onChange={(e) => setPertemuan(e.target.value)}
                   className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500"
                   required
@@ -941,10 +1296,10 @@ function MateriPanel({ profile }: any) {
               </div>
               <div className="flex flex-col space-y-1">
                 <label className="text-sm font-semibold text-gray-700">Jenis Dokumen:</label>
-                <select 
-                  value={jenis} 
+                <select
+                  value={jenis}
                   onChange={(e) => setJenis(e.target.value)}
-                  className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500"
+                  className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500 bg-white"
                 >
                   <option value="RPP">RPP (Modul Ajar)</option>
                   <option value="LKPD">LKPD (Lembar Kerja)</option>
@@ -952,12 +1307,52 @@ function MateriPanel({ profile }: any) {
                 </select>
               </div>
             </div>
-            
+
+            {promesChaptersForSelection.length > 0 && (
+              <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center gap-2.5">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-blue-900 shrink-0">
+                  <BookOpen className="w-4 h-4 text-blue-600" />
+                  <span>Ambil Bab dari Prota/Promes Saya:</span>
+                </div>
+                <select
+                  value={selectedPromesChapter?.title || ''}
+                  onChange={(e) => {
+                    const ch = promesChaptersForSelection.find((c) => c.title === e.target.value);
+                    if (ch) {
+                      setSelectedPromesChapter({ title: ch.title, targetJP: ch.targetJP });
+                      setJudul(ch.title);
+                    } else {
+                      setSelectedPromesChapter(null);
+                    }
+                  }}
+                  className="flex-1 border border-blue-200 rounded-lg px-3 py-1.5 text-xs bg-white outline-none focus:border-blue-500"
+                >
+                  <option value="">-- Pilih Bab Prota/Promes (Opsional) --</option>
+                  {promesChaptersForSelection.map((ch) => (
+                    <option key={ch.id} value={ch.title}>
+                      {ch.title} ({ch.targetJP} JP{ch.cpElement ? ` • ${ch.cpElement}` : ''})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             <div className="flex flex-col space-y-1">
-              <label className="text-sm font-semibold text-gray-700">Judul Topik / Dokumen:</label>
-              <input 
-                type="text" 
-                value={judul} 
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-sm font-semibold text-gray-700">Judul Topik / Dokumen:</label>
+                <button
+                  type="button"
+                  onClick={handleGenerateAiDraft}
+                  disabled={aiDraftLoading}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-3 py-1 rounded-lg disabled:opacity-50"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  {aiDraftLoading ? 'Menyusun Draft AI...' : `Buat Draft ${jenis} dengan AI`}
+                </button>
+              </div>
+              <input
+                type="text"
+                value={judul}
                 onChange={(e) => setJudul(e.target.value)}
                 placeholder="Contoh: Modul Ajar Fisika Bab 2: Dinamika Gerak"
                 className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500"
@@ -965,45 +1360,142 @@ function MateriPanel({ profile }: any) {
               />
             </div>
 
-            <div className="flex flex-col space-y-1 pt-2">
-              <label className="text-sm font-semibold text-gray-700">Pilih File (PDF/Doc/Materi):</label>
-              <input 
-                type="file" 
-                ref={fileInputRef}
-                accept=".pdf,.doc,.docx,.ppt,.pptx,.jpg,.jpeg,.png"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) {
-                    setSelectedFile(file);
-                  } else {
-                    setSelectedFile(null);
-                  }
-                }}
-                className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500 text-sm file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
-                required={!editingId}
-              />
-              {editingId && !selectedFile && <span className="text-xs text-gray-500 mt-1">Biarkan kosong jika tidak ingin mengubah file saat ini.</span>}
-              <p className="text-xs text-gray-500 mt-1">💡 File akan otomatis di-upload ke Google Drive Sekolah.</p>
+            {aiDraftError && (
+              <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                {aiDraftError}
+              </div>
+            )}
+
+            {aiDraftText && (
+              <div className="bg-indigo-50/50 border border-indigo-200 rounded-xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
+                    <Sparkles className="w-4 h-4 text-indigo-600" />
+                    Draft {jenis} Hasil AI (Bisa Diedit Sebelum Disimpan)
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(aiDraftText);
+                        alert('Draft berhasil disalin ke clipboard.');
+                      }}
+                      className="inline-flex items-center gap-1 text-xs font-semibold bg-white border border-indigo-200 text-indigo-700 px-2.5 py-1 rounded-lg hover:bg-indigo-50"
+                    >
+                      <Copy className="w-3.5 h-3.5" /> Salin
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleAttachAiDraftAsFile}
+                      className="inline-flex items-center gap-1 text-xs font-bold bg-indigo-600 text-white px-3 py-1 rounded-lg hover:bg-indigo-700"
+                    >
+                      <Upload className="w-3.5 h-3.5" /> Jadikan File Lampiran
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setAiDraftText(''); setAiDraftGrounding(null); }}
+                      className="text-xs text-gray-500 hover:text-gray-700 px-2 py-1"
+                    >
+                      Tutup
+                    </button>
+                  </div>
+                </div>
+                {aiDraftGrounding && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    <span className="font-semibold">Berbasis Standar Resmi:</span>
+                    <span>
+                      {aiDraftGrounding.framework === 'K13'
+                        ? 'Kurikulum 2013'
+                        : aiDraftGrounding.framework === 'MADRASAH_KMA'
+                          ? 'Kurikulum Merdeka Madrasah'
+                          : 'Kurikulum Merdeka (Permendikbudristek 16/2022)'}
+                    </span>
+                    {aiDraftGrounding.phase && <span>• Fase {aiDraftGrounding.phase}</span>}
+                    {aiDraftGrounding.nationalCpMatched && <span>• CP BSKAP 2024</span>}
+                    {aiDraftGrounding.schoolKbApplied && <span>• KOSP/ATP Sekolah</span>}
+                    {selectedPromesChapter && <span>• Tautan Promes ({selectedPromesChapter.targetJP} JP)</span>}
+                  </div>
+                )}
+                <textarea
+                  value={aiDraftText}
+                  onChange={(e) => setAiDraftText(e.target.value)}
+                  rows={9}
+                  className="w-full border border-indigo-200 rounded-lg p-3 text-xs font-sans bg-white outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+            )}
+
+            <div className="pt-2 space-y-3">
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setUploadMode('file')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+                    uploadMode === 'file' ? 'bg-blue-50 border-blue-300 text-blue-700' : 'bg-white border-gray-200 text-gray-600'
+                  }`}
+                >
+                  <Upload className="w-3.5 h-3.5" /> Unggah File ke Server Sekolah
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUploadMode('link')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+                    uploadMode === 'link' ? 'bg-blue-50 border-blue-300 text-blue-700' : 'bg-white border-gray-200 text-gray-600'
+                  }`}
+                >
+                  <LinkIcon className="w-3.5 h-3.5" /> Tautan Eksternal (Drive / Canva)
+                </button>
+              </div>
+
+              {uploadMode === 'file' ? (
+                <div className="flex flex-col space-y-1">
+                  <input
+                    type="file"
+                    ref={fileInputRef}
+                    accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.jpg,.jpeg,.png"
+                    onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
+                    className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500 text-sm file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
+                    required={!editingId}
+                  />
+                  {editingId && !selectedFile && (
+                    <span className="text-xs text-gray-500">Biarkan kosong jika tidak ingin mengganti file saat ini.</span>
+                  )}
+                  <p className="text-xs text-gray-500">Maksimal 20 MB (PDF, Word, PPT, Excel, atau Gambar). Tersimpan aman di folder sekolah ini.</p>
+                </div>
+              ) : (
+                <div className="flex flex-col space-y-1">
+                  <input
+                    type="url"
+                    value={link}
+                    onChange={(e) => setLink(e.target.value)}
+                    placeholder="https://drive.google.com/file/d/..."
+                    className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500 text-sm"
+                    required
+                  />
+                  <p className="text-xs text-gray-500">Pastikan akses tautan disetel ke "Siapa saja yang memiliki tautan dapat melihat".</p>
+                </div>
+              )}
             </div>
-            
+
             <div className="flex justify-end pt-2 space-x-3">
-              <button 
-                type="button" 
+              <button
+                type="button"
                 onClick={resetForm}
                 className="bg-gray-100 text-gray-700 px-6 py-2 rounded-lg font-medium hover:bg-gray-200 transition-colors"
                 disabled={isUploading}
               >
                 Batal
               </button>
-              <button 
-                type="submit" 
+              <button
+                type="submit"
                 className="bg-blue-600 text-white px-6 py-2 rounded-lg font-medium hover:bg-blue-700 transition-colors flex items-center"
                 disabled={isUploading}
               >
                 {isUploading ? (
                   <span className="flex items-center">
                     <RefreshCw className="w-4 h-4 mr-2 animate-spin" />
-                    Mengupload...
+                    Menyimpan...
                   </span>
                 ) : (
                   editingId && !selectedFile ? 'Simpan Perubahan' : 'Upload & Simpan'
@@ -1017,16 +1509,16 @@ function MateriPanel({ profile }: any) {
       {documents.length > 0 ? (
         <div className="space-y-4">
           <div className="flex justify-end">
-             <select 
-                value={filterClass}
-                onChange={(e) => setFilterClass(e.target.value)}
-                className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500 text-sm bg-white"
-              >
-                <option value="">Semua Kelas</option>
-                {uniqueClasses.map(cls => (
-                  <option key={cls as string} value={cls as string}>Filter: Kelas {cls as React.ReactNode}</option>
-                ))}
-              </select>
+            <select
+              value={filterClass}
+              onChange={(e) => setFilterClass(e.target.value)}
+              className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500 text-sm bg-white"
+            >
+              <option value="">Semua Kelas</option>
+              {Array.from(new Set([...uniqueClasses, ...documents.map((d) => d.className).filter(Boolean) as string[]])).map((cls) => (
+                <option key={cls} value={cls}>Filter: Kelas {cls}</option>
+              ))}
+            </select>
           </div>
           <div className="bg-white border border-gray-200 rounded-xl overflow-hidden shadow-sm">
             <table className="w-full text-left text-sm">
@@ -1034,27 +1526,27 @@ function MateriPanel({ profile }: any) {
                 <tr>
                   <th className="px-6 py-3 font-semibold text-gray-600">Kelas / Mapel</th>
                   <th className="px-6 py-3 font-semibold text-gray-600">Pertemuan</th>
-                  <th className="px-6 py-3 font-semibold text-gray-600">Jenis & Judul</th>
+                  <th className="px-6 py-3 font-semibold text-gray-600">Jenis &amp; Judul</th>
                   <th className="px-6 py-3 font-semibold text-gray-600">File</th>
                   <th className="px-6 py-3 font-semibold text-gray-600 text-right">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {filteredDocs.map((doc) => (
-                  <tr key={doc.id} className="hover:bg-gray-50">
+                {filteredDocs.map((docItem) => (
+                  <tr key={docItem.id} className="hover:bg-gray-50">
                     <td className="px-6 py-4">
-                      <div className="font-bold text-gray-900">{doc.className || '-'}</div>
-                      <div className="text-xs text-gray-500">{doc.subject || '-'}</div>
+                      <div className="font-bold text-gray-900">{docItem.className || '-'}</div>
+                      <div className="text-xs text-gray-500">{docItem.subject || '-'}</div>
                     </td>
-                    <td className="px-6 py-4 font-medium text-gray-900">Ke-{doc.pertemuan}</td>
+                    <td className="px-6 py-4 font-medium text-gray-900">Ke-{docItem.pertemuan}</td>
                     <td className="px-6 py-4">
-                      <div className="font-semibold text-gray-900">{doc.jenis}</div>
-                      <div className="text-gray-500">{doc.judul}</div>
+                      <div className="font-semibold text-gray-900">{docItem.jenis}</div>
+                      <div className="text-gray-500">{docItem.judul}</div>
                     </td>
                     <td className="px-6 py-4">
-                      <a 
-                        href={doc.link} 
-                        target="_blank" 
+                      <a
+                        href={docItem.link}
+                        target="_blank"
                         rel="noopener noreferrer"
                         className="text-blue-600 hover:text-blue-800 flex items-center underline"
                       >
@@ -1064,10 +1556,18 @@ function MateriPanel({ profile }: any) {
                     </td>
                     <td className="px-6 py-4 text-right">
                       <div className="flex items-center justify-end space-x-2">
-                        <button onClick={() => handleEdit(doc)} className="text-gray-400 hover:text-blue-600">
+                        <button
+                          onClick={() => handleEdit(docItem)}
+                          disabled={frozen}
+                          className="text-gray-400 hover:text-blue-600 disabled:opacity-40"
+                        >
                           <Edit2 className="w-4 h-4" />
                         </button>
-                        <button onClick={() => handleDelete(doc.id)} className="text-gray-400 hover:text-red-600">
+                        <button
+                          onClick={() => handleDelete(docItem.id)}
+                          disabled={frozen}
+                          className="text-gray-400 hover:text-red-600 disabled:opacity-40"
+                        >
                           <Trash2 className="w-4 h-4" />
                         </button>
                       </div>
@@ -1081,221 +1581,378 @@ function MateriPanel({ profile }: any) {
       ) : (
         <div className="bg-gray-50 border border-gray-200 border-dashed rounded-xl p-8 text-center">
           <FileText className="w-12 h-12 text-gray-300 mx-auto mb-3" />
-          <h4 className="text-gray-900 font-medium mb-1">Belum ada dokumen ${filterClass ? `untuk Kelas ${filterClass}` : ''}</h4>
-          <p className="text-gray-500 text-sm">Upload RPP, LKPD, atau materi tambahan untuk diarsipkan</p>
+          <h4 className="text-gray-900 font-medium mb-1">
+            Belum ada dokumen {filterClass ? `untuk Kelas ${filterClass}` : ''}
+          </h4>
+          <p className="text-gray-500 text-sm">Upload RPP, LKPD, atau materi tambahan untuk diarsipkan.</p>
         </div>
       )}
     </div>
   );
 }
+
 function NilaiPanel({ profile, frozen }: any) {
+  const { activeTenant } = useTenant();
   const { isVirtualMode, vSchedules } = useVirtualMode();
   const [jenis, setJenis] = useState('Formatif');
   const [ke, setKe] = useState('1');
-  
+
   const [grades, setGrades] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
+  const [teacherScheds, setTeacherScheds] = useState<any[]>([]);
   const [classes, setClasses] = useState<string[]>([]);
   const [selectedClass, setSelectedClass] = useState('');
+  const [selectedSubject, setSelectedSubject] = useState('');
+  const [customSubject, setCustomSubject] = useState('');
   const [examAlerts, setExamAlerts] = useState<any[]>([]);
-  const [lockedExams, setLockedExams] = useState<any>({});
+  const [existingAssessmentId, setExistingAssessmentId] = useState<string | null>(null);
   const [isFinalizing, setIsFinalizing] = useState(false);
+  const [kkm, setKkm] = useState<number>(75);
+  const [importFeedback, setImportFeedback] = useState<string>('');
+  const csvInputRef = useRef<HTMLInputElement>(null);
 
-  React.useEffect(() => {
+  useEffect(() => {
     if (!profile?.uid) return;
     const fetchTeacherClasses = async () => {
       try {
         let scheds: any[] = [];
         if (isVirtualMode) {
-          scheds = vSchedules.filter(s => s.teacherId === profile.uid);
+          scheds = vSchedules.filter((s) => s.teacherId === profile.uid);
         } else {
           const res = await getTeacherSchedulesResult(profile.uid);
           if (res.isSuccess) scheds = res.getValue();
         }
-        const uniqueClasses = Array.from(new Set(scheds.map(s => s.className))) as string[];
+        setTeacherScheds(scheds);
+
+        let uniqueClasses = Array.from(new Set(scheds.map((s) => s.className).filter(Boolean))) as string[];
+        if (uniqueClasses.length === 0) {
+          const currRes = await getCurriculumMasterResult();
+          if (currRes.isSuccess && Array.isArray(currRes.getValue()?.classes)) {
+            uniqueClasses = currRes.getValue().classes;
+          }
+        }
         setClasses(uniqueClasses);
         if (uniqueClasses.length > 0) {
           setSelectedClass(uniqueClasses[0]);
+          const subs = Array.from(
+            new Set(scheds.filter((s) => s.className === uniqueClasses[0]).map((s) => s.subject).filter(Boolean))
+          ) as string[];
+          if (subs.length > 0) setSelectedSubject(subs[0]);
         }
       } catch (e) {
         console.error(e);
       }
     };
     fetchTeacherClasses();
-  }, [profile?.uid]);
+  }, [profile?.uid, isVirtualMode]);
 
-  React.useEffect(() => {
+  const subjectOptions = useMemo(() => {
+    return Array.from(
+      new Set(teacherScheds.filter((s) => s.className === selectedClass).map((s) => s.subject).filter(Boolean))
+    ) as string[];
+  }, [teacherScheds, selectedClass]);
+
+  useEffect(() => {
+    if (subjectOptions.length > 0 && !subjectOptions.includes(selectedSubject)) {
+      setSelectedSubject(subjectOptions[0]);
+    }
+  }, [subjectOptions, selectedSubject]);
+
+  const effectiveSubject = subjectOptions.length > 0 ? selectedSubject : customSubject.trim();
+
+  // Load students AND any already-saved grades for (selectedClass, effectiveSubject, jenis, ke)
+  useEffect(() => {
     if (!selectedClass) return;
-    const fetchStudents = async () => {
+    const fetchStudentsAndSavedGrades = async () => {
       setLoading(true);
       try {
-        const res = await (await import('../../domains/teacher/services')).getStudentsByClassResult(selectedClass);
-        const data = res.isSuccess ? res.getValue().map((u: any) => ({ ...u, score: null, isEditing: false })) : [];
-        setGrades(data);
+        const res = await getStudentsByClassResult(selectedClass);
+        const studentsList = res.isSuccess ? res.getValue() : [];
+
+        let savedScoreMap = new Map<string, number>();
+        let matchedAssId: string | null = null;
+
+        if (effectiveSubject) {
+          const assessmentsRes = await getAssessments();
+          const allAss = assessmentsRes.isSuccess ? assessmentsRes.getValue() : [];
+          const expectedTitle = `Nilai ${jenis} ${ke}`;
+          const matchedAss = allAss.find(
+            (a: any) =>
+              a.className === selectedClass &&
+              a.subject === effectiveSubject &&
+              a.title === expectedTitle &&
+              (!a.tenantId || !activeTenant?.id || a.tenantId === activeTenant.id)
+          );
+
+          if (matchedAss?.id) {
+            matchedAssId = matchedAss.id;
+            const gSnap = await getDocs(query(collection(db, 'academic_grades'), where('assessmentId', '==', matchedAss.id)));
+            gSnap.docs.forEach((d) => {
+              const g = d.data();
+              if (g.studentId && typeof g.score === 'number') {
+                savedScoreMap.set(g.studentId, g.score);
+              }
+            });
+          }
+        }
+
+        setExistingAssessmentId(matchedAssId);
+        setGrades(
+          studentsList.map((u: any) => {
+            const uid = u.uid || u.id;
+            return {
+              ...u,
+              uid,
+              score: savedScoreMap.has(uid) ? savedScoreMap.get(uid)! : null,
+              isEditing: false,
+            };
+          })
+        );
       } catch (error) {
-        console.error("Error fetching students:", error);
+        console.error('Error fetching students/grades:', error);
       } finally {
         setLoading(false);
       }
     };
-    fetchStudents();
-  }, [selectedClass]);
+    fetchStudentsAndSavedGrades();
+  }, [selectedClass, effectiveSubject, jenis, ke, activeTenant?.id]);
 
-  React.useEffect(() => {
+  // Real exam deadline alerts (no hardcoded daysLeft)
+  useEffect(() => {
     if (!profile?.uid) return;
     const checkExams = async () => {
       try {
         const examsRes = await getExamSchedules();
         const assessmentsRes = await getAssessments();
         const assessments = assessmentsRes.isSuccess ? assessmentsRes.getValue() : [];
-        
-        let scheds: any[] = [];
-        if (isVirtualMode) {
-          scheds = vSchedules.filter((s:any) => s.teacherId === profile.uid);
-        } else {
-          const res = await getTeacherSchedulesResult(profile.uid);
-          if (res.isSuccess) scheds = res.getValue();
-        }
 
-        const teacherSubjects = Array.from(new Set(scheds.map(s => s.subject)));
-        
-        // Find published exams for subjects taught by this teacher
-        const relevantExams = examsRes.filter((ex: any) => 
-          ex.status === 'published' && teacherSubjects.includes(ex.subject)
-        );
+        const teacherSubjects = Array.from(new Set(teacherScheds.map((s) => s.subject)));
+        const relevantExams = examsRes.filter((ex: any) => ex.status === 'published' && teacherSubjects.includes(ex.subject));
 
         const alerts: any[] = [];
-        const locked: any = {};
-        
+        const nowMs = Date.now();
         for (const ex of relevantExams) {
-          const examDate = new Date(ex.date);
-          const today = new Date();
-          
-          if (examDate <= today) {
-            // Find which classes the teacher teaches for this subject
-            const subjectClasses = scheds.filter(s => s.subject === ex.subject).map(s => s.className);
-            const uniqueSubjClasses = Array.from(new Set(subjectClasses));
-            
-            for (const cls of uniqueSubjClasses) {
-              // Check if assessment already exists and is locked
-              const existingAss = assessments.find((a: any) => 
-                a.subject === ex.subject && a.className === cls && a.date === ex.date && a.type === 'Ujian'
-              );
-              
-              if (existingAss) {
-                locked[`${ex.subject}-${cls}`] = true;
-              } else {
-                alerts.push({
-                  id: ex.id,
-                  subject: ex.subject,
-                  className: cls,
-                  date: ex.date,
-                  daysLeft: 3 // hardcoded for display
-                });
-              }
+          const examMs = Date.parse(ex.date);
+          if (Number.isNaN(examMs) || examMs > nowMs) continue;
+
+          const uniqueSubjClasses = Array.from(new Set(teacherScheds.filter((s) => s.subject === ex.subject).map((s) => s.className)));
+          for (const cls of uniqueSubjClasses) {
+            const existingAss = assessments.find(
+              (a: any) => a.subject === ex.subject && a.className === cls && a.date === ex.date && a.type === 'Ujian'
+            );
+            if (!existingAss) {
+              const deadlineMs = examMs + 7 * 24 * 60 * 60 * 1000;
+              const daysLeft = Math.max(0, Math.ceil((deadlineMs - nowMs) / (24 * 60 * 60 * 1000)));
+              alerts.push({ id: ex.id, subject: ex.subject, className: cls, date: ex.date, daysLeft });
             }
           }
         }
         setExamAlerts(alerts);
-        setLockedExams(locked);
       } catch (e) {
-        console.error("Error checking exams:", e);
+        console.error('Error checking exams:', e);
       }
     };
     checkExams();
-  }, [profile?.uid, isVirtualMode]);
-
+  }, [profile?.uid, teacherScheds]);
 
   const handleFinalizeGrades = async () => {
-    if (!selectedClass || !jenis) return;
-    
-    // Require confirmation
-    if (!confirm("Peringatan: Finalisasi akan MENGUNCI nilai secara permanen. Anda tidak dapat mengubahnya lagi tanpa izin Kurikulum. Lanjutkan?")) return;
-    
+    if (frozen) {
+      alert('Periode akademik sedang dikunci (Frozen). Nilai tidak dapat diubah.');
+      return;
+    }
+    if (!selectedClass || !effectiveSubject || !jenis) {
+      alert('Pilih Kelas dan Mata Pelajaran terlebih dahulu.');
+      return;
+    }
+    if (!confirm(`Simpan & finalisasi Nilai ${jenis} Sesi ${ke} untuk Mapel ${effectiveSubject} (Kelas ${selectedClass})?`)) {
+      return;
+    }
+
     setIsFinalizing(true);
     try {
-      const assessmentData = {
+      const todayIso = new Date().toISOString().split('T')[0];
+      const assessmentData: any = {
+        ...(existingAssessmentId ? { id: existingAssessmentId } : {}),
+        tenantId: activeTenant?.id,
         className: selectedClass,
-        subject: grades.length > 0 ? jenis : 'Mata Pelajaran', // Realistically needs correct subject mapping
+        subject: effectiveSubject,
         teacherId: profile.uid,
+        teacherName: profile.name || profile.email,
         title: `Nilai ${jenis} ${ke}`,
         type: jenis.includes('Sumatif') ? 'Ujian' : 'Harian',
-        date: new Date().toISOString().split('T')[0]
+        date: todayIso,
       };
-      
-      const savedAssRes = await saveAssessment(assessmentData as any);
-      if (savedAssRes.isSuccess) {
-        const savedAss = savedAssRes.getValue();
-        for (const g of grades) {
-          if (g.score !== null) {
-            await saveGrade({
-              studentId: g.uid,
-              studentName: g.name,
-              assessmentId: savedAss.id!,
-              score: g.score
-            } as any);
-          }
+
+      const savedAssRes = await saveAssessment(assessmentData);
+      if (savedAssRes.isFailure) throw new Error(savedAssRes.getError());
+
+      const savedAss = savedAssRes.getValue();
+      const assId = savedAss.id || existingAssessmentId;
+      for (const g of grades) {
+        if (g.score !== null) {
+          await saveGrade({
+            id: `${assId}_${g.uid}`,
+            tenantId: activeTenant?.id,
+            className: selectedClass,
+            subject: effectiveSubject,
+            studentId: g.uid,
+            studentName: g.name,
+            assessmentId: assId!,
+            score: Number(g.score),
+            date: todayIso,
+          } as any);
         }
-        
-        // Update local locked state
-        setLockedExams((prev: any) => ({...prev, [`${assessmentData.subject}-${selectedClass}`]: true}));
-        
-        // Remove from alerts
-        setExamAlerts(prev => prev.filter(a => !(a.subject === assessmentData.subject && a.className === selectedClass)));
-        
-        alert("Finalisasi berhasil! Nilai telah dikunci dan diserahkan ke sistem Kurikulum.");
       }
-    } catch(e) {
+
+      setExistingAssessmentId(assId || null);
+      setExamAlerts((prev) => prev.filter((a) => !(a.subject === effectiveSubject && a.className === selectedClass)));
+      alert(`Nilai ${effectiveSubject} Kelas ${selectedClass} berhasil disimpan & difinalisasi!`);
+    } catch (e: any) {
       console.error(e);
-      alert("Terjadi kesalahan saat memfinalisasi nilai.");
+      alert(e?.message || 'Terjadi kesalahan saat memfinalisasi nilai.');
     } finally {
       setIsFinalizing(false);
     }
   };
 
-  const handleEdit = (id: string) => {
-    setGrades(grades.map(g => g.uid === id ? { ...g, isEditing: true } : g));
+  const handleScoreChangeDirect = (uid: string, rawValue: string) => {
+    if (frozen) return;
+    if (rawValue === '') {
+      setGrades((prev) => prev.map((g) => (g.uid === uid ? { ...g, score: null } : g)));
+      return;
+    }
+    const num = Number(rawValue);
+    if (Number.isNaN(num)) return;
+    const clamped = Math.max(0, Math.min(100, num));
+    setGrades((prev) => prev.map((g) => (g.uid === uid ? { ...g, score: clamped } : g)));
   };
 
-  const handleSave = (id: string, newScore: number | null) => {
-    setGrades(grades.map(g => g.uid === id ? { ...g, score: newScore, isEditing: false } : g));
+  const handleImportCsv = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportFeedback('');
+    Papa.parse(file, {
+      header: true,
+      skipEmptyLines: true,
+      complete: (results: any) => {
+        const rows = Array.isArray(results.data) ? results.data : [];
+        let matched = 0;
+        setGrades((prev) =>
+          prev.map((student) => {
+            const found = rows.find((r: any) => {
+              const rUid = String(r.UID || r.uid || '').trim();
+              const rNisn = String(r.NISN || r.nisn || '').trim();
+              const rName = String(r['Nama Siswa'] || r.Nama || r.nama || '').trim().toLowerCase();
+              if (rUid && rUid === student.uid) return true;
+              if (rNisn && rNisn !== '-' && student.nisn && rNisn === String(student.nisn).trim()) return true;
+              if (rName && rName === String(student.name || '').trim().toLowerCase()) return true;
+              return false;
+            });
+            if (!found) return student;
+            const rawVal = found.Nilai ?? found.nilai ?? found.Score ?? found.score;
+            if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') return student;
+            const num = Number(rawVal);
+            if (Number.isNaN(num) || num < 0 || num > 100) return student;
+            matched++;
+            return { ...student, score: num };
+          })
+        );
+        setImportFeedback(`Impor CSV selesai: ${matched} nilai siswa berhasil diisi otomatis. Klik "Finalisasi & Simpan Nilai" untuk menyimpan ke database.`);
+        if (csvInputRef.current) csvInputRef.current.value = '';
+      },
+      error: () => {
+        alert('Gagal membaca file CSV. Pastikan menggunakan format CSV standar.');
+      },
+    });
   };
 
-  const handleDelete = (id: string) => {
-    setGrades(grades.map(g => g.uid === id ? { ...g, score: null, isEditing: false } : g));
+  const gradeStats = useMemo(() => {
+    const scored = grades.filter((g) => typeof g.score === 'number');
+    if (scored.length === 0) return null;
+    const values = scored.map((g) => Number(g.score));
+    const avg = Math.round(values.reduce((s, v) => s + v, 0) / values.length);
+    const max = Math.max(...values);
+    const min = Math.min(...values);
+    const passed = values.filter((v) => v >= kkm).length;
+    const remedial = values.length - passed;
+    return { avg, max, min, passed, remedial, count: values.length };
+  }, [grades, kkm]);
+
+  const handleDownloadTemplate = () => {
+    if (grades.length === 0) return;
+    exportToCSV(
+      grades.map((g, idx) => ({
+        No: idx + 1,
+        NISN: g.nisn || '-',
+        'Nama Siswa': g.name,
+        Kelas: selectedClass,
+        'Mata Pelajaran': effectiveSubject || '-',
+        'Jenis Penilaian': jenis,
+        Sesi: ke,
+        Nilai: g.score ?? '',
+      })),
+      `Template_Nilai_${selectedClass}_${effectiveSubject || 'Mapel'}_${jenis}_Sesi${ke}.csv`
+    );
   };
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-6 gap-4">
-
       {examAlerts.length > 0 && (
-        <div className="mb-6 space-y-3">
-          {examAlerts.map((alert, idx) => (
+        <div className="space-y-3">
+          {examAlerts.map((alertItem, idx) => (
             <div key={idx} className="flex items-start gap-3 p-4 bg-red-50 text-red-700 border border-red-200 rounded-xl shadow-sm">
               <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
               <div className="flex-1 text-sm">
                 <p className="font-bold">Peringatan Input Nilai Ujian</p>
-                <p>Nilai ujian <strong>{alert.subject}</strong> untuk <strong>Kelas {alert.className}</strong> belum diisi/difinalisasi. Ujian telah dilaksanakan pada {alert.date}.</p>
+                <p>
+                  Nilai ujian <strong>{alertItem.subject}</strong> untuk <strong>Kelas {alertItem.className}</strong> belum difinalisasi (pelaksanaan: {alertItem.date}).
+                </p>
               </div>
-              <div className="text-xs font-bold bg-red-100 px-3 py-1.5 rounded-lg border border-red-200">
-                Tenggat: {alert.daysLeft} Hari Lagi
+              <div className="text-xs font-bold bg-red-100 px-3 py-1.5 rounded-lg border border-red-200 whitespace-nowrap">
+                {alertItem.daysLeft > 0 ? `Tenggat: ${alertItem.daysLeft} Hari Lagi` : 'Melewati Tenggat'}
               </div>
             </div>
           ))}
         </div>
       )}
 
-        <h3 className="text-lg font-bold text-gray-900">Input Nilai Siswa</h3>
-        <div className="flex flex-col sm:flex-row space-y-2 sm:space-y-0 sm:space-x-3">
-          <select 
+      <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
+        <div className="flex items-center gap-2">
+          <h3 className="text-lg font-bold text-gray-900">Input Nilai Siswa</h3>
+          {existingAssessmentId && (
+            <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+              Sudah Tersimpan
+            </span>
+          )}
+        </div>
+        <div className="flex flex-wrap gap-2.5">
+          <select
             value={selectedClass}
             onChange={(e) => setSelectedClass(e.target.value)}
             className="border border-gray-300 rounded-lg text-sm px-3 py-2 bg-white outline-none focus:border-blue-500 font-medium text-gray-700"
           >
-            {classes.map(cls => <option key={cls} value={cls}>Kelas {cls}</option>)}
+            {classes.length === 0 ? <option value="">Belum ada kelas</option> : classes.map((cls) => <option key={cls} value={cls}>Kelas {cls}</option>)}
           </select>
-          <select 
+
+          {subjectOptions.length > 0 ? (
+            <select
+              value={selectedSubject}
+              onChange={(e) => setSelectedSubject(e.target.value)}
+              className="border border-gray-300 rounded-lg text-sm px-3 py-2 bg-white outline-none focus:border-blue-500 font-medium text-gray-700"
+            >
+              {subjectOptions.map((sub) => <option key={sub} value={sub}>{sub}</option>)}
+            </select>
+          ) : (
+            <input
+              type="text"
+              value={customSubject}
+              onChange={(e) => setCustomSubject(e.target.value)}
+              placeholder="Nama Mata Pelajaran..."
+              className="border border-gray-300 rounded-lg text-sm px-3 py-2 bg-white outline-none focus:border-blue-500 w-44"
+            />
+          )}
+
+          <select
             value={jenis}
             onChange={(e) => setJenis(e.target.value)}
             className="border border-gray-300 rounded-lg text-sm px-3 py-2 bg-white outline-none focus:border-blue-500 font-medium text-gray-700"
@@ -1306,44 +1963,105 @@ function NilaiPanel({ profile, frozen }: any) {
             <option value="Sumatif Akhir Semester">Sumatif Akhir Semester (SAS)</option>
             <option value="Proyek P5">Proyek P5</option>
           </select>
+
           <div className="flex items-center space-x-2 bg-white border border-gray-300 rounded-lg px-3 py-1.5 focus-within:border-blue-500">
             <span className="text-sm font-medium text-gray-600">Sesi ke:</span>
-            <input 
-              type="number" 
-              min="1" 
-              value={ke} 
-              onChange={(e) => setKe(e.target.value)} 
-              className="text-sm w-12 outline-none font-semibold text-gray-900" 
+            <input
+              type="number"
+              min="1"
+              value={ke}
+              onChange={(e) => setKe(e.target.value)}
+              className="text-sm w-12 outline-none font-semibold text-gray-900"
             />
           </div>
-          <button 
-            onClick={() => exportToCSV(grades.map(g => ({
-              'UID': g.uid,
-              'Nama Siswa': g.name,
-              'NISN': g.nisn || '-',
-              'Jenis Penilaian': jenis,
-              'Sesi': ke,
-              'Nilai': g.score || 'Belum Dinilai'
-            })), `Nilai_${jenis}_Sesi${ke}_Kelas_${selectedClass}`)}
+
+          <button
+            onClick={() =>
+              exportToCSV(
+                grades.map((g) => ({
+                  UID: g.uid,
+                  'Nama Siswa': g.name,
+                  NISN: g.nisn || '-',
+                  'Mata Pelajaran': effectiveSubject || '-',
+                  'Jenis Penilaian': jenis,
+                  Sesi: ke,
+                  Nilai: g.score ?? 'Belum Dinilai',
+                })),
+                `Nilai_${effectiveSubject || 'Mapel'}_${jenis}_Sesi${ke}_Kelas_${selectedClass}`
+              )
+            }
             disabled={grades.length === 0}
-            className="bg-emerald-600 text-white px-4 py-2 rounded-lg text-sm font-bold shadow hover:bg-emerald-700 transition-colors flex items-center"
-            title="Download CSV Nilai"
+            className="bg-emerald-600 text-white px-4 py-2 rounded-lg text-sm font-bold shadow hover:bg-emerald-700 disabled:opacity-50 transition-colors flex items-center"
           >
             <FileDown className="w-4 h-4 mr-2" />
-            <span className="hidden sm:inline">Ekspor CSV</span>
-            <span className="sm:hidden">CSV</span>
+            <span>Ekspor CSV</span>
           </button>
         </div>
       </div>
 
       <div className="bg-white border border-gray-200 rounded-xl overflow-hidden shadow-sm">
-        <div className="p-4 bg-gray-50 border-b border-gray-200 flex justify-between items-center">
+        <div className="p-4 bg-gray-50 border-b border-gray-200 flex flex-wrap justify-between items-center gap-3">
           <h4 className="text-sm font-semibold text-gray-700 flex items-center">
             <Award className="w-4 h-4 mr-2 text-blue-600" />
-            Merekap: {jenis} {ke && `- Sesi ${ke}`}
+            Grid Cepat: {effectiveSubject || 'Pilih Mapel'} • {jenis} {ke && `- Sesi ${ke}`}
           </h4>
-          <button className="text-sm text-blue-600 hover:text-blue-800 font-medium">Download Format Excel</button>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-1.5 bg-white border border-gray-300 rounded-lg px-2.5 py-1 text-xs">
+              <span className="font-semibold text-gray-600">KKM:</span>
+              <input
+                type="number"
+                min="0"
+                max="100"
+                value={kkm}
+                onChange={(e) => setKkm(Math.max(0, Math.min(100, Number(e.target.value) || 0)))}
+                className="w-12 font-bold text-gray-900 outline-none text-center"
+              />
+            </div>
+            <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-3 py-1.5 rounded-lg cursor-pointer">
+              <Upload className="w-3.5 h-3.5" />
+              <span>Impor CSV</span>
+              <input
+                ref={csvInputRef}
+                type="file"
+                accept=".csv"
+                onChange={handleImportCsv}
+                disabled={frozen || grades.length === 0}
+                className="hidden"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={handleDownloadTemplate}
+              disabled={grades.length === 0}
+              className="text-xs text-blue-600 hover:text-blue-800 disabled:opacity-40 font-semibold"
+            >
+              Download Template CSV
+            </button>
+          </div>
         </div>
+
+        {importFeedback && (
+          <div className="mx-4 mt-3 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 font-medium">
+            {importFeedback}
+          </div>
+        )}
+
+        {gradeStats && (
+          <div className="px-4 py-2.5 bg-blue-50/40 border-b border-gray-100 flex flex-wrap items-center gap-4 text-xs">
+            <span>Rata-Rata: <strong className="text-blue-700">{gradeStats.avg}</strong></span>
+            <span>Tertinggi: <strong className="text-emerald-700">{gradeStats.max}</strong></span>
+            <span>Terendah: <strong className="text-rose-700">{gradeStats.min}</strong></span>
+            <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">
+              Tuntas (≥{kkm}): {gradeStats.passed}
+            </span>
+            {gradeStats.remedial > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 font-bold">
+                Remedial (&lt;{kkm}): {gradeStats.remedial}
+              </span>
+            )}
+          </div>
+        )}
+
         <div className="overflow-x-auto">
           {loading ? (
             <div className="flex items-center justify-center p-12">
@@ -1351,92 +2069,82 @@ function NilaiPanel({ profile, frozen }: any) {
             </div>
           ) : grades.length === 0 ? (
             <div className="p-8 text-center text-gray-500">
-              Belum ada data siswa terdaftar di sistem.
+              Belum ada data siswa terdaftar di kelas {selectedClass || 'ini'}.
             </div>
           ) : (
             <table className="min-w-full divide-y divide-gray-200">
               <thead className="bg-white">
                 <tr>
-                  <th className="px-6 py-4 text-left text-xs font-bold text-gray-500 uppercase tracking-wider">Nama Siswa</th>
-                  <th className="px-6 py-4 text-center text-xs font-bold text-gray-500 uppercase tracking-wider w-32">Nilai</th>
-                  <th className="px-6 py-4 text-right text-xs font-bold text-gray-500 uppercase tracking-wider w-48">Aksi</th>
+                  <th className="px-5 py-3 text-left text-xs font-bold text-gray-500 uppercase tracking-wider w-12">No</th>
+                  <th className="px-5 py-3 text-left text-xs font-bold text-gray-500 uppercase tracking-wider">Nama Siswa</th>
+                  <th className="px-5 py-3 text-center text-xs font-bold text-gray-500 uppercase tracking-wider w-36">Nilai (0-100)</th>
+                  <th className="px-5 py-3 text-center text-xs font-bold text-gray-500 uppercase tracking-wider w-36">Status KKM</th>
                 </tr>
               </thead>
               <tbody className="bg-white divide-y divide-gray-100">
-                {grades.map(grade => (
-                  <tr key={grade.uid} className="hover:bg-gray-50 transition-colors">
-                    <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">{grade.name}</td>
-                    <td className="px-6 py-4 whitespace-nowrap text-center">
-                      {grade.isEditing ? (
-                        <input 
-                          type="number" 
-                          defaultValue={grade.score ?? ''} 
-                          id={`score-input-${grade.uid}`}
-                          className="border border-blue-500 ring-2 ring-blue-100 rounded px-3 py-1.5 w-20 outline-none text-center font-semibold text-gray-900" 
-                          autoFocus
+                {grades.map((grade, idx) => {
+                  const hasScore = typeof grade.score === 'number';
+                  const isPassed = hasScore && grade.score >= kkm;
+                  return (
+                    <tr key={grade.uid} className="hover:bg-gray-50 transition-colors">
+                      <td className="px-5 py-3 text-xs text-gray-400 font-medium">{idx + 1}</td>
+                      <td className="px-5 py-3 whitespace-nowrap text-sm font-medium text-gray-900">
+                        <div>{grade.name}</div>
+                        {grade.nisn && <div className="text-[11px] text-gray-400 font-mono">NISN: {grade.nisn}</div>}
+                      </td>
+                      <td className="px-5 py-3 whitespace-nowrap text-center">
+                        <input
+                          type="number"
+                          min="0"
+                          max="100"
+                          disabled={frozen}
+                          id={`fast-score-${idx}`}
+                          value={grade.score ?? ''}
+                          onChange={(e) => handleScoreChangeDirect(grade.uid, e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === 'ArrowDown') {
+                              e.preventDefault();
+                              document.getElementById(`fast-score-${idx + 1}`)?.focus();
+                            } else if (e.key === 'ArrowUp') {
+                              e.preventDefault();
+                              document.getElementById(`fast-score-${idx - 1}`)?.focus();
+                            }
+                          }}
+                          placeholder="-"
+                          className="border border-gray-300 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 rounded-lg px-3 py-1.5 w-24 outline-none text-center font-bold text-gray-900 bg-white disabled:bg-gray-100"
                         />
-                      ) : (
-                        <span className={`font-bold inline-block px-3 py-1 rounded ${grade.score !== null ? 'bg-green-100 text-green-800' : 'bg-gray-100 text-gray-400'}`}>
-                          {grade.score !== null ? grade.score : '-'}
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
-                      {grade.isEditing ? (
-                        <div className="flex justify-end space-x-3">
-                          <button 
-                            onClick={() => {
-                              const input = document.getElementById(`score-input-${grade.uid}`) as HTMLInputElement;
-                              const val = input.value === '' ? null : Number(input.value);
-                              handleSave(grade.uid, val);
-                            }} 
-                            className="text-green-600 hover:text-green-800 font-bold bg-green-50 px-3 py-1 rounded"
-                          >
-                            Simpan
-                          </button>
-                          <button 
-                            onClick={() => setGrades(grades.map(g => g.uid === grade.uid ? { ...g, isEditing: false } : g))} 
-                            className="text-gray-500 hover:text-gray-700 font-medium px-3 py-1"
-                          >
-                            Batal
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="flex justify-end space-x-3">
-                          <button 
-                            onClick={() => handleEdit(grade.uid)} 
-                            className="text-blue-600 hover:text-blue-800 font-medium bg-blue-50 px-3 py-1 rounded transition-colors"
-                          >
-                            Edit
-                          </button>
-                          <button 
-                            onClick={() => handleDelete(grade.uid)} 
-                            className="text-red-600 hover:text-red-800 font-medium bg-red-50 px-3 py-1 rounded transition-colors"
-                          >
-                            Hapus
-                          </button>
-                        </div>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="px-5 py-3 whitespace-nowrap text-center">
+                        {!hasScore ? (
+                          <span className="text-xs text-gray-400">Belum diisi</span>
+                        ) : isPassed ? (
+                          <span className="inline-flex px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
+                            Tuntas
+                          </span>
+                        ) : (
+                          <span className="inline-flex px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-100 text-rose-800">
+                            Remedial
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
-
             </table>
           )}
         </div>
-        
-        {/* FINALIZATION BUTTON */}
-        <div className="flex justify-between items-center mt-6 pt-4 border-t border-gray-100">
-          <div className="text-sm text-gray-500">
-            Pastikan semua nilai sudah terisi sebelum finalisasi.
+
+        <div className="flex flex-col sm:flex-row justify-between items-center gap-3 p-4 border-t border-gray-100 bg-gray-50/50">
+          <div className="text-xs text-gray-500">
+            Terisi: <strong>{grades.filter((g) => g.score !== null).length}/{grades.length}</strong> siswa. {!effectiveSubject && <span className="text-amber-700 font-semibold">• Isi nama Mata Pelajaran untuk menyimpan.</span>}
           </div>
           <button
             onClick={handleFinalizeGrades}
-            disabled={isFinalizing || grades.some((g:any) => g.score === null) || grades.length === 0}
+            disabled={isFinalizing || frozen || !effectiveSubject || grades.every((g) => g.score === null) || grades.length === 0}
             className={`flex items-center space-x-2 px-6 py-2.5 rounded-xl font-bold transition-colors ${
-              grades.some((g:any) => g.score === null) || grades.length === 0
-                ? 'bg-gray-100 text-gray-400 cursor-not-allowed'
+              frozen || !effectiveSubject || grades.every((g) => g.score === null) || grades.length === 0
+                ? 'bg-gray-200 text-gray-400 cursor-not-allowed'
                 : 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm'
             }`}
           >
@@ -1445,106 +2153,442 @@ function NilaiPanel({ profile, frozen }: any) {
             ) : (
               <CheckSquare className="w-5 h-5" />
             )}
-            <span>Finalisasi & Kirim Nilai</span>
+            <span>{existingAssessmentId ? 'Perbarui Nilai Tersimpan' : 'Finalisasi & Simpan Nilai'}</span>
           </button>
         </div>
-
       </div>
     </div>
-
   );
 }
 
-function CatatanPanel() {
+function CatatanPanel({ profile, frozen }: { profile: any; frozen?: boolean }) {
+  const { activeTenant } = useTenant();
   const [showForm, setShowForm] = useState(false);
-  const [catatanList, setCatatanList] = useState<{id: number|string, name: string, text: string, date: string}[]>([]);
-  const [newName, setNewName] = useState('');
-  const [newCatatan, setNewCatatan] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
 
-  const handleAdd = (e: React.FormEvent) => {
-    e.preventDefault();
-    if(newName.trim() && newCatatan.trim()) {
-      setCatatanList([{
-        id: Date.now(),
-        name: newName,
-        text: newCatatan,
-        date: new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })
-      }, ...catatanList]);
-      setNewName('');
-      setNewCatatan('');
-      setShowForm(false);
+  const [allStudents, setAllStudents] = useState<{ id: string; name: string; className: string; nisn?: string }[]>([]);
+  const [catatanList, setCatatanList] = useState<any[]>([]);
+
+  // Autocomplete search states
+  const [studentQuery, setStudentQuery] = useState('');
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [selectedStudent, setSelectedStudent] = useState<{ id: string; name: string; className: string; nisn?: string } | null>(null);
+  const [category, setCategory] = useState('Perkembangan Belajar');
+  const [newCatatan, setNewCatatan] = useState('');
+  const [filterSearch, setFilterSearch] = useState('');
+  const [aiPolishing, setAiPolishing] = useState(false);
+  const [aiPolishError, setAiPolishError] = useState('');
+  const [aiEvidenceSummary, setAiEvidenceSummary] = useState<{
+    attendancePercent?: number | null;
+    totalSessions?: number;
+    subjectCount?: number;
+    overallAvg?: number | null;
+    notesCount?: number;
+  } | null>(null);
+
+  const handleAiPolishNote = async () => {
+    if (!selectedStudent) {
+      setAiPolishError('Pilih siswa terlebih dahulu.');
+      return;
+    }
+    setAiPolishing(true);
+    setAiPolishError('');
+    setAiEvidenceSummary(null);
+    try {
+      const res = await fetch('/api/ai/teacher/draft-student-note', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          tenantId: activeTenant?.id,
+          mode: 'note',
+          studentId: selectedStudent.id,
+          studentName: selectedStudent.name,
+          className: selectedStudent.className,
+          category,
+          bulletPoints: newCatatan.trim() || `Catatan kategori ${category}`,
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        setAiPolishError(json?.error || 'Gagal merangkai catatan dengan AI.');
+        return;
+      }
+      if (json.text) setNewCatatan(json.text);
+      if (json.evidenceSummary) setAiEvidenceSummary(json.evidenceSummary);
+    } catch {
+      setAiPolishError('Gagal terhubung ke server AI.');
+    } finally {
+      setAiPolishing(false);
     }
   };
 
+  useEffect(() => {
+    const loadStudentsAndNotes = async () => {
+      setLoading(true);
+      try {
+        const [usersSnap, notesSnap] = await Promise.all([
+          getDocs(query(collection(db, 'users'), where('role', '==', 'student'))),
+          getDocs(collection(db, 'student_cases')),
+        ]);
+
+        const tenantId = activeTenant?.id;
+        const studentsData = usersSnap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) }))
+          .filter((u) => !tenantId || !u.tenantId || u.tenantId === tenantId)
+          .map((u) => ({
+            id: u.uid || u.id,
+            name: u.name || u.displayName || u.email || 'Siswa',
+            className: u.className || 'Belum Ada Kelas',
+            nisn: u.nisn || u.nis || '',
+          }))
+          .sort((a, b) => a.className.localeCompare(b.className) || a.name.localeCompare(b.name));
+
+        setAllStudents(studentsData);
+
+        const notesData = notesSnap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) }))
+          .filter((c) => !tenantId || !c.tenantId || c.tenantId === tenantId)
+          .filter((c) => !profile?.uid || !c.teacherId || c.teacherId === profile.uid)
+          .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+
+        setCatatanList(notesData);
+      } catch (err) {
+        console.error('Error loading catatan khusus:', err);
+      } finally {
+        setLoading(false);
+      }
+    };
+    loadStudentsAndNotes();
+  }, [activeTenant?.id, profile?.uid]);
+
+  const matchingStudents = useMemo(() => {
+    const q = studentQuery.trim().toLowerCase();
+    if (!q) return allStudents.slice(0, 12);
+    return allStudents
+      .filter(
+        (s) =>
+          s.name.toLowerCase().includes(q) ||
+          s.className.toLowerCase().includes(q) ||
+          (s.nisn && s.nisn.toLowerCase().includes(q))
+      )
+      .slice(0, 15);
+  }, [allStudents, studentQuery]);
+
+  const handleAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (frozen) {
+      alert('Periode akademik sedang dikunci (Frozen).');
+      return;
+    }
+    if (!selectedStudent) {
+      alert('Pilih nama siswa dari daftar pencarian terlebih dahulu.');
+      return;
+    }
+    if (!newCatatan.trim()) return;
+
+    setSaving(true);
+    try {
+      const payload = {
+        tenantId: activeTenant?.id || null,
+        studentId: selectedStudent.id,
+        studentName: selectedStudent.name,
+        className: selectedStudent.className,
+        teacherId: profile?.uid || '',
+        teacherName: profile?.name || profile?.displayName || profile?.email || 'Guru',
+        category,
+        notes: newCatatan.trim(),
+        source: 'teacher_special_note',
+        createdAt: Date.now(),
+      };
+
+      const docRef = await addDoc(collection(db, 'student_cases'), payload);
+      setCatatanList((prev) => [{ id: docRef.id, ...payload }, ...prev]);
+      setSelectedStudent(null);
+      setStudentQuery('');
+      setNewCatatan('');
+      setAiEvidenceSummary(null);
+      setCategory('Perkembangan Belajar');
+      setShowForm(false);
+    } catch (err) {
+      console.error('Failed saving catatan khusus:', err);
+      alert('Gagal menyimpan catatan ke database.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteNote = async (id: string) => {
+    if (frozen) return;
+    if (!confirm('Hapus catatan khusus ini?')) return;
+    try {
+      await deleteDoc(doc(db, 'student_cases', id));
+      setCatatanList((prev) => prev.filter((c) => c.id !== id));
+    } catch (err) {
+      console.error('Failed deleting note:', err);
+      alert('Gagal menghapus catatan.');
+    }
+  };
+
+  const visibleNotes = useMemo(() => {
+    const q = filterSearch.trim().toLowerCase();
+    if (!q) return catatanList;
+    return catatanList.filter(
+      (c) =>
+        String(c.studentName || '').toLowerCase().includes(q) ||
+        String(c.className || '').toLowerCase().includes(q) ||
+        String(c.notes || '').toLowerCase().includes(q) ||
+        String(c.category || '').toLowerCase().includes(q)
+    );
+  }, [catatanList, filterSearch]);
+
   return (
-    <div className="space-y-4">
-      <div className="flex justify-between items-center mb-6">
-        <h3 className="text-lg font-bold text-gray-900">Catatan Khusus Siswa</h3>
-        <button 
+    <div className="space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h3 className="text-lg font-bold text-gray-900">Catatan Khusus Siswa</h3>
+          <p className="text-xs text-gray-500 mt-0.5">
+            Tersimpan permanen di database &amp; dapat dilihat langsung oleh Orang Tua di Portal Wali Murid. Ringkasan % performa 1 bulan + tautan web dikirim otomatis via WA tiap tanggal 1.
+          </p>
+        </div>
+        <button
           onClick={() => setShowForm(!showForm)}
-          className="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-blue-700 transition-colors"
+          disabled={frozen}
+          className="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-semibold hover:bg-blue-700 disabled:opacity-50 transition-colors whitespace-nowrap self-start sm:self-auto"
         >
-          {showForm ? 'Batal' : 'Tambah Catatan'}
+          {showForm ? 'Batal' : '+ Tambah Catatan'}
         </button>
       </div>
 
       {showForm && (
-        <form onSubmit={handleAdd} className="bg-white p-6 border border-gray-200 rounded-xl shadow-sm mb-6">
-          <h4 className="font-bold text-gray-900 mb-4">Buat Catatan Baru</h4>
-          <div className="space-y-4">
-            <div className="flex flex-col space-y-1">
-              <label className="text-sm font-semibold text-gray-700">Nama Siswa</label>
-              <input 
-                type="text" 
-                value={newName} 
-                onChange={e => setNewName(e.target.value)}
-                placeholder="Cari nama siswa..."
-                className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500"
-                required 
-              />
+        <form onSubmit={handleAdd} className="bg-white p-6 border border-gray-200 rounded-xl shadow-sm space-y-4">
+          <h4 className="font-bold text-gray-900">Buat Catatan Baru</h4>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* REAL STUDENT AUTOCOMPLETE */}
+            <div className="flex flex-col space-y-1 relative">
+              <label className="text-sm font-semibold text-gray-700">
+                Cari &amp; Pilih Siswa ({allStudents.length} siswa terdaftar)
+              </label>
+
+              {selectedStudent ? (
+                <div className="flex items-center justify-between px-3.5 py-2.5 rounded-lg bg-blue-50 border border-blue-200 text-sm">
+                  <div>
+                    <span className="font-bold text-blue-950">{selectedStudent.name}</span>
+                    <span className="ml-2 text-xs font-semibold px-2 py-0.5 rounded bg-blue-100 text-blue-700">
+                      Kelas {selectedStudent.className}
+                    </span>
+                    {selectedStudent.nisn && (
+                      <span className="ml-2 text-xs text-blue-600 font-mono">NISN: {selectedStudent.nisn}</span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedStudent(null);
+                      setStudentQuery('');
+                      setDropdownOpen(true);
+                    }}
+                    className="text-blue-600 hover:text-blue-900 p-1"
+                    title="Ganti siswa"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              ) : (
+                <div className="relative">
+                  <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                  <input
+                    type="text"
+                    value={studentQuery}
+                    onFocus={() => setDropdownOpen(true)}
+                    onChange={(e) => {
+                      setStudentQuery(e.target.value);
+                      setDropdownOpen(true);
+                    }}
+                    placeholder="Ketik nama siswa, kelas, atau NISN..."
+                    className="w-full border border-gray-300 rounded-lg pl-9 pr-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                    autoComplete="off"
+                  />
+
+                  {dropdownOpen && (
+                    <div className="absolute z-20 left-0 right-0 mt-1 bg-white border border-gray-200 rounded-xl shadow-lg max-h-60 overflow-y-auto divide-y divide-gray-100">
+                      {matchingStudents.length === 0 ? (
+                        <div className="px-4 py-3 text-xs text-gray-500">
+                          {allStudents.length === 0
+                            ? 'Belum ada data siswa di sekolah ini.'
+                            : `Tidak ditemukan siswa dengan kata kunci "${studentQuery}".`}
+                        </div>
+                      ) : (
+                        matchingStudents.map((st) => (
+                          <button
+                            key={st.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedStudent(st);
+                              setStudentQuery(st.name);
+                              setDropdownOpen(false);
+                            }}
+                            className="w-full text-left px-4 py-2.5 hover:bg-blue-50 transition-colors flex items-center justify-between gap-2"
+                          >
+                            <div>
+                              <div className="text-sm font-semibold text-gray-900">{st.name}</div>
+                              {st.nisn && <div className="text-[11px] text-gray-500 font-mono">NISN: {st.nisn}</div>}
+                            </div>
+                            <span className="text-xs font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700 shrink-0">
+                              {st.className}
+                            </span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
+
             <div className="flex flex-col space-y-1">
-              <label className="text-sm font-semibold text-gray-700">Catatan/Evaluasi</label>
-              <textarea 
-                value={newCatatan} 
-                onChange={e => setNewCatatan(e.target.value)}
-                placeholder="Tuliskan catatan khusus atau perkembangan siswa..."
-                className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500 h-24 resize-none"
-                required 
-              />
-            </div>
-            <div className="flex justify-end pt-2">
-              <button 
-                type="submit" 
-                className="bg-green-600 text-white px-6 py-2 rounded-lg font-medium hover:bg-green-700 transition-colors"
+              <label className="text-sm font-semibold text-gray-700">Kategori Catatan</label>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                className="border border-gray-300 rounded-lg px-3 py-2.5 text-sm bg-white outline-none focus:ring-2 focus:ring-blue-500"
               >
-                Simpan & Kirim
+                <option value="Perkembangan Belajar">Perkembangan Belajar</option>
+                <option value="Prestasi / Apresiasi">Prestasi / Apresiasi</option>
+                <option value="Bimbingan / Konseling">Bimbingan / Konseling</option>
+                <option value="Kedisiplinan">Kedisiplinan / Pelanggaran</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="flex flex-col space-y-1">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-sm font-semibold text-gray-700">Catatan / Evaluasi Guru</label>
+              <button
+                type="button"
+                onClick={handleAiPolishNote}
+                disabled={aiPolishing || !selectedStudent}
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-3 py-1 rounded-lg disabled:opacity-50"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                {aiPolishing ? 'Merangkai...' : 'Rangkai Bahasa Santun (AI)'}
               </button>
             </div>
+            {aiPolishError && (
+              <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-2">
+                {aiPolishError}
+              </div>
+            )}
+            {aiEvidenceSummary && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span className="font-semibold">Berbasis data nyata siswa:</span>
+                <span>
+                  {aiEvidenceSummary.totalSessions
+                    ? `Kehadiran ${aiEvidenceSummary.attendancePercent}% (${aiEvidenceSummary.totalSessions} sesi)`
+                    : 'Belum ada log absensi'}
+                </span>
+                <span>•</span>
+                <span>
+                  {aiEvidenceSummary.subjectCount
+                    ? `${aiEvidenceSummary.subjectCount} mapel (rata-rata ${aiEvidenceSummary.overallAvg ?? '-'})`
+                    : 'Belum ada nilai mapel'}
+                </span>
+                <span>•</span>
+                <span>{aiEvidenceSummary.notesCount || 0} catatan sebelumnya</span>
+              </div>
+            )}
+            <textarea
+              value={newCatatan}
+              onChange={(e) => setNewCatatan(e.target.value)}
+              placeholder="Ketik poin singkat (misal: aktif diskusi, perlu latihan soal pecahan) lalu klik 'Rangkai Bahasa Santun (AI)', atau tulis catatan langsung..."
+              className="border border-gray-300 rounded-lg px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-500 h-24 resize-none"
+              required
+            />
+          </div>
+
+          <div className="flex items-center justify-between pt-2 gap-3">
+            <p className="text-xs text-gray-500">
+              Detail catatan langsung tampil di Portal Orang Tua &amp; rekap Wali Kelas.
+            </p>
+            <button
+              type="submit"
+              disabled={saving || !selectedStudent || !newCatatan.trim()}
+              className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-6 py-2 rounded-lg text-sm font-bold transition-colors"
+            >
+              {saving ? 'Menyimpan...' : 'Simpan Catatan'}
+            </button>
           </div>
         </form>
       )}
 
-      {catatanList.length > 0 ? (
+      {catatanList.length > 0 && (
+        <div className="relative max-w-sm">
+          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={filterSearch}
+            onChange={(e) => setFilterSearch(e.target.value)}
+            placeholder="Filter riwayat catatan (nama / kelas / isi)..."
+            className="w-full border border-gray-300 rounded-lg pl-9 pr-3 py-2 text-sm bg-white outline-none focus:border-blue-500"
+          />
+        </div>
+      )}
+
+      {loading ? (
+        <div className="flex items-center justify-center p-10">
+          <div className="animate-spin h-7 w-7 border-4 border-blue-500 rounded-full border-t-transparent"></div>
+        </div>
+      ) : visibleNotes.length > 0 ? (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {catatanList.map(cat => (
-            <div key={cat.id} className="bg-white p-4 border border-gray-200 rounded-xl shadow-sm flex items-start space-x-4">
-              <div className="p-3 bg-orange-100 text-orange-600 rounded-lg">
-                <MessageSquare className="w-6 h-6" />
+          {visibleNotes.map((cat) => (
+            <div key={cat.id} className="bg-white p-4 border border-gray-200 rounded-xl shadow-sm flex items-start justify-between gap-3">
+              <div className="flex items-start space-x-3.5 min-w-0">
+                <div className="p-2.5 bg-orange-100 text-orange-600 rounded-lg shrink-0">
+                  <MessageSquare className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h4 className="font-bold text-gray-900">{cat.studentName}</h4>
+                    {cat.className && (
+                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-blue-50 text-blue-700">
+                        {cat.className}
+                      </span>
+                    )}
+                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                      {cat.category || 'Catatan Guru'}
+                    </span>
+                  </div>
+                  <p className="text-gray-700 text-sm mt-1.5 whitespace-pre-line">{cat.notes}</p>
+                  <span className="text-xs text-gray-400 mt-2 block">
+                    {cat.createdAt ? new Date(cat.createdAt).toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' }) : '-'}
+                    {cat.teacherName ? ` • oleh ${cat.teacherName}` : ''}
+                  </span>
+                </div>
               </div>
-              <div>
-                <h4 className="font-bold text-gray-900">{cat.name}</h4>
-                <p className="text-gray-600 text-sm mt-1">{cat.text}</p>
-                <span className="text-xs text-gray-400 mt-2 block">{cat.date}</span>
-              </div>
+              {!frozen && (
+                <button
+                  onClick={() => handleDeleteNote(cat.id)}
+                  className="text-gray-400 hover:text-red-600 p-1 shrink-0"
+                  title="Hapus catatan"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )}
             </div>
           ))}
         </div>
       ) : (
         <div className="bg-gray-50 p-8 rounded-xl border border-gray-200 text-center">
           <MessageSquare className="w-12 h-12 text-gray-400 mx-auto mb-3" />
-          <p className="text-gray-500 font-medium">Belum ada catatan khusus.</p>
-          <p className="text-sm text-gray-400 mt-1">Catatan ini bisa dikirim sebagai notifikasi ke WhatsApp orang tua.</p>
+          <p className="text-gray-600 font-medium">
+            {filterSearch ? 'Tidak ada catatan yang cocok dengan pencarian.' : 'Belum ada catatan khusus siswa.'}
+          </p>
+          <p className="text-sm text-gray-400 mt-1">
+            Catatan tersimpan permanen untuk dilihat Orang Tua di web, sementara ringkasan performa 1 bulan dikirim otomatis lewat WA setiap tanggal 1.
+          </p>
         </div>
       )}
     </div>

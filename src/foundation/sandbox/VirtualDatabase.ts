@@ -1,6 +1,4 @@
 import { get, set, del } from 'idb-keyval';
-import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
-import { db } from '../../lib/firebase';
 import { DEFAULT_FALLBACK_SANDBOX_DATA } from './defaultSandboxData';
 
 export interface VirtualMutationLog {
@@ -18,7 +16,7 @@ export interface VirtualMutationLog {
 export interface MockNetworkLog {
   id: string;
   timestamp: string;
-  service?: 'WHATSAPP' | 'EMAIL' | 'SMS' | 'WEBHOOK' | 'API';
+  service?: 'WHATSAPP' | 'EMAIL' | 'SMS' | 'WEBHOOK' | 'STORAGE' | 'API';
   method?: string;
   url?: string;
   target?: string;
@@ -27,63 +25,225 @@ export interface MockNetworkLog {
   status: 'MOCKED_INTERCEPTED';
 }
 
+export interface VirtualSnapshotMeta {
+  tenantId: string;
+  schoolName: string;
+  snapshotAt: number;
+  collectionCount: number;
+  docCount: number;
+  source: 'live_mysql' | 'fallback' | 'imported';
+}
+
 const IDB_MODE_KEY = 'virtualMode';
 const IDB_TABLES_KEY = 'virtual_db_tables';
 const IDB_MUTATIONS_KEY = 'virtual_mutation_logs';
 const IDB_NETWORK_KEY = 'virtual_network_logs';
 const IDB_QUOTA_KEY = 'virtual_quota_warning';
-
-export const CORE_SANDBOX_COLLECTIONS = [
-  'curriculum_data',
-  'users',
-  'schedules',
-  'settings',
-  'academic_periods',
-  'exam_rooms',
-  'exam_schedules',
-  'finance_billings',
-  'finance_payments',
-  'finance_ledgers',
-  'invoices',
-  'payments',
-  'admission_waves',
-  'admission_applicants',
-  'admission_document_requirements',
-  'admission_audits',
-  'parents',
-  'parent_relations',
-  'parent_invitations',
-  'parent_approvals',
-  'parent_threads',
-  'parent_messages',
-  'teacher_tools',
-  'letter_templates',
-  'letters',
-  'doc_templates',
-  'doc_items',
-  'audit_logs',
-  'students',
-  'student_attendances',
-  'journals',
-  'ketersediaan',
-  'role_permissions',
-  'user_roles',
-  'supervision_sessions',
-  'notifications'
-];
+const IDB_META_KEY = 'virtual_snapshot_meta';
 
 type ChangeListener = (collection: string, action: string, data?: any) => void;
+
+// --- Firestore-Parity Sentinel & Query Helpers ---
+
+function makeVirtualServerTimestamp() {
+  const now = Date.now();
+  return {
+    __firestoreTimestamp: true,
+    seconds: Math.floor(now / 1000),
+    nanoseconds: (now % 1000) * 1_000_000,
+  };
+}
+
+function resolveSentinelsForCreate(obj: any): any {
+  if (obj === null || obj === undefined) return obj;
+  if (Array.isArray(obj)) return obj.map(resolveSentinelsForCreate);
+  if (typeof obj === 'object') {
+    if (obj.__firestoreSentinel === 'serverTimestamp') {
+      return makeVirtualServerTimestamp();
+    }
+    if (obj.__firestoreSentinel === 'deleteField') {
+      return undefined;
+    }
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(obj)) {
+      const resolved = resolveSentinelsForCreate(v);
+      if (resolved !== undefined) {
+        out[k] = resolved;
+      }
+    }
+    return out;
+  }
+  return obj;
+}
+
+function setNestedField(target: Record<string, any>, keyPath: string, value: any) {
+  const parts = keyPath.split('.');
+  let current = target;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const part = parts[i];
+    if (!current[part] || typeof current[part] !== 'object' || Array.isArray(current[part])) {
+      current[part] = {};
+    }
+    current = current[part];
+  }
+  const last = parts[parts.length - 1];
+  if (value && typeof value === 'object' && value.__firestoreSentinel === 'deleteField') {
+    delete current[last];
+  } else {
+    const resolved = resolveSentinelsForCreate(value);
+    if (resolved !== undefined) {
+      current[last] = resolved;
+    }
+  }
+}
+
+function applyVirtualMergeOrUpdate(
+  existing: Record<string, any>,
+  patch: Record<string, any>,
+  isDotNotationUpdate: boolean
+): Record<string, any> {
+  const clone = JSON.parse(JSON.stringify(existing || {}));
+  for (const [key, val] of Object.entries(patch || {})) {
+    if (val && typeof val === 'object' && val.__firestoreSentinel === 'deleteField') {
+      if (isDotNotationUpdate && key.includes('.')) {
+        setNestedField(clone, key, val);
+      } else {
+        delete clone[key];
+      }
+    } else if (isDotNotationUpdate && key.includes('.')) {
+      setNestedField(clone, key, val);
+    } else {
+      const resolved = resolveSentinelsForCreate(val);
+      if (resolved !== undefined) {
+        clone[key] = resolved;
+      }
+    }
+  }
+  return clone;
+}
+
+function getFieldValue(docObj: Record<string, any>, docId: string, fieldPath: string): any {
+  if (fieldPath === '__name__') return docId;
+  const parts = fieldPath.split('.');
+  let cur: any = docObj;
+  for (const part of parts) {
+    if (cur === null || cur === undefined) return undefined;
+    cur = cur[part];
+  }
+  return cur;
+}
+
+function normalizeComparable(val: any): any {
+  if (val && typeof val === 'object') {
+    if (val.__firestoreTimestamp && typeof val.seconds === 'number') {
+      return val.seconds * 1000 + Math.floor((val.nanoseconds || 0) / 1_000_000);
+    }
+    if (typeof val.seconds === 'number' && typeof val.nanoseconds === 'number') {
+      return val.seconds * 1000 + Math.floor(val.nanoseconds / 1_000_000);
+    }
+  }
+  return val;
+}
+
+function matchesWhere(docObj: Record<string, any>, docId: string, field: string, op: string, target: any): boolean {
+  const rawVal = getFieldValue(docObj, docId, field);
+  const val = normalizeComparable(rawVal);
+  const cmpTarget = normalizeComparable(target);
+
+  switch (op) {
+    case '==':
+      return val === cmpTarget;
+    case '!=':
+      return val !== cmpTarget;
+    case '<':
+      return val !== undefined && val !== null && val < cmpTarget;
+    case '<=':
+      return val !== undefined && val !== null && val <= cmpTarget;
+    case '>':
+      return val !== undefined && val !== null && val > cmpTarget;
+    case '>=':
+      return val !== undefined && val !== null && val >= cmpTarget;
+    case 'in':
+      return Array.isArray(target) && target.map(normalizeComparable).includes(val);
+    case 'not-in':
+      return Array.isArray(target) && !target.map(normalizeComparable).includes(val);
+    case 'array-contains':
+      return Array.isArray(rawVal) && rawVal.map(normalizeComparable).includes(cmpTarget);
+    case 'array-contains-any':
+      return (
+        Array.isArray(rawVal) &&
+        Array.isArray(target) &&
+        rawVal.map(normalizeComparable).some((item) => target.map(normalizeComparable).includes(item))
+      );
+    default:
+      return true;
+  }
+}
+
+export function applyVirtualQueryConstraints(
+  entries: { id: string; data: Record<string, any> }[],
+  constraints: any[] = []
+): { id: string; data: Record<string, any> }[] {
+  let docs = [...entries];
+  const whereList = constraints.filter((c) => c?.type === 'where');
+  const orderList = constraints.filter((c) => c?.type === 'orderBy');
+  const limitClause = constraints.find((c) => c?.type === 'limit');
+
+  for (const w of whereList) {
+    docs = docs.filter((d) => matchesWhere(d.data, d.id, w.field, w.op, w.value));
+  }
+
+  if (orderList.length > 0) {
+    docs.sort((a, b) => {
+      for (const ord of orderList) {
+        const av = normalizeComparable(getFieldValue(a.data, a.id, ord.field));
+        const bv = normalizeComparable(getFieldValue(b.data, b.id, ord.field));
+        if (av === bv) continue;
+        if (av === undefined || av === null) return ord.direction === 'desc' ? 1 : -1;
+        if (bv === undefined || bv === null) return ord.direction === 'desc' ? -1 : 1;
+        const cmp = av < bv ? -1 : 1;
+        return ord.direction === 'desc' ? -cmp : cmp;
+      }
+      return 0;
+    });
+  }
+
+  if (limitClause && typeof limitClause.value === 'number' && limitClause.value >= 0) {
+    docs = docs.slice(0, limitClause.value);
+  }
+
+  return docs;
+}
+
+// Read-only POST endpoints allowed to pass through in Virtual Mode
+const ALLOWED_READONLY_POST_PATHS = [
+  '/api/auth/',
+  '/api/curriculum-kb/effective-jp',
+  '/api/ai/',
+  '/api/analyze-calendar',
+  '/api/generate-template',
+  '/api/db/get-doc',
+  '/api/db/query',
+];
 
 class VirtualDatabaseEngine {
   private active: boolean = false;
   private tables: Record<string, Record<string, any>> = {};
   private mutationLogs: VirtualMutationLog[] = [];
   private networkLogs: MockNetworkLog[] = [];
+  private snapshotMeta: VirtualSnapshotMeta | null = null;
   private listeners: Set<ChangeListener> = new Set();
   private originalFetch: typeof window.fetch | null = null;
   private initialized: boolean = false;
   private quotaExceeded: boolean = false;
   private quotaErrorMessage: string = '';
+
+  private async rawFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    if (this.originalFetch) {
+      return this.originalFetch.call(window, input, init);
+    }
+    return window.fetch(input, init);
+  }
 
   async init(): Promise<boolean> {
     if (this.initialized) return this.active;
@@ -95,7 +255,7 @@ class VirtualDatabaseEngine {
         if (savedTables && typeof savedTables === 'object') {
           this.tables = savedTables;
         } else {
-          this.tables = { ...DEFAULT_FALLBACK_SANDBOX_DATA };
+          this.tables = JSON.parse(JSON.stringify(DEFAULT_FALLBACK_SANDBOX_DATA));
         }
         const savedMutations = await get(IDB_MUTATIONS_KEY);
         if (Array.isArray(savedMutations)) {
@@ -104,6 +264,10 @@ class VirtualDatabaseEngine {
         const savedNetwork = await get(IDB_NETWORK_KEY);
         if (Array.isArray(savedNetwork)) {
           this.networkLogs = savedNetwork;
+        }
+        const savedMeta = await get(IDB_META_KEY);
+        if (savedMeta && typeof savedMeta === 'object') {
+          this.snapshotMeta = savedMeta;
         }
         const savedQuota = await get(IDB_QUOTA_KEY);
         if (savedQuota) {
@@ -114,7 +278,7 @@ class VirtualDatabaseEngine {
       }
     } catch (e) {
       console.error('[VirtualDB] Init error:', e);
-      this.tables = { ...DEFAULT_FALLBACK_SANDBOX_DATA };
+      this.tables = JSON.parse(JSON.stringify(DEFAULT_FALLBACK_SANDBOX_DATA));
     }
     this.initialized = true;
     return this.active;
@@ -130,6 +294,10 @@ class VirtualDatabaseEngine {
 
   getQuotaErrorMessage(): string {
     return this.quotaErrorMessage;
+  }
+
+  getSnapshotMeta(): VirtualSnapshotMeta | null {
+    return this.snapshotMeta;
   }
 
   getTables(): Record<string, Record<string, any>> {
@@ -176,15 +344,8 @@ class VirtualDatabaseEngine {
   private async persistTables() {
     try {
       await set(IDB_TABLES_KEY, this.tables);
-      // Also sync legacy keys for backward compatibility
-      if (this.tables['curriculum_data'] && this.tables['curriculum_data']['master']) {
-        await set('vMaster', this.tables['curriculum_data']['master']);
-      }
-      if (this.tables['users']) {
-        await set('vUsers', Object.values(this.tables['users']));
-      }
-      if (this.tables['schedules']) {
-        await set('vSchedules', Object.values(this.tables['schedules']));
+      if (this.snapshotMeta) {
+        await set(IDB_META_KEY, this.snapshotMeta);
       }
     } catch (e) {
       console.error('[VirtualDB] Persist error:', e);
@@ -200,48 +361,150 @@ class VirtualDatabaseEngine {
     }
   }
 
+  /**
+   * Safe-by-Default Network Interceptor:
+   * - Allows read-only GETs & whitelisted compute POSTs
+   * - Simulates PUT/GET /api/curriculum-kb & POST /api/storage/upload inside local sandbox memory
+   * - AUTOMATICALLY intercepts & mocks ALL other mutating POST/PUT/PATCH/DELETE calls to /api/*
+   *   (including any future endpoints!) so ZERO mutations can ever leak to live MySQL or disk.
+   */
   private setupNetworkInterceptor() {
     if (typeof window === 'undefined') return;
     if (!this.originalFetch) {
-      this.originalFetch = window.fetch;
+      this.originalFetch = window.fetch.bind(window);
     }
 
     const self = this;
     window.fetch = async function (input: RequestInfo | URL, init?: RequestInit) {
-      const urlString = typeof input === 'string' ? input : (input instanceof URL ? input.toString() : input.url);
+      const urlString = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = String(init?.method || (typeof input !== 'string' && !(input instanceof URL) ? input.method : 'GET') || 'GET').toUpperCase();
 
-      if (self.active && (urlString.includes('/api/send-wa') || urlString.includes('/api/notify'))) {
-        let payload: any = {};
+      if (!self.active) {
+        return self.rawFetch(input, init);
+      }
+
+      // Normalize pathname for /api/* matching
+      let pathname = urlString;
+      try {
+        pathname = new URL(urlString, window.location.origin).pathname;
+      } catch {
+        // relative string fallback
+      }
+
+      // 1. Virtualize GET /api/curriculum-kb (merge local sandbox overrides over live national catalog)
+      if (method === 'GET' && pathname === '/api/curriculum-kb') {
+        const liveRes = await self.rawFetch(input, init);
         try {
-          if (init?.body) {
-            payload = JSON.parse(init.body as string);
+          const liveJson = await liveRes.clone().json();
+          const tid = liveJson?.tenantId || self.snapshotMeta?.tenantId || '';
+          const localKb = tid ? self.tables['curriculum_kb']?.[tid] : null;
+          if (liveJson?.success && localKb) {
+            return new Response(JSON.stringify({ ...liveJson, schoolKb: localKb, virtualMode: true }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
           }
         } catch {
-          payload = init?.body;
+          // fallback to live response
         }
+        return liveRes;
+      }
 
+      // 2. Virtualize PUT /api/curriculum-kb into local IndexedDB table
+      if (method === 'PUT' && pathname === '/api/curriculum-kb') {
+        let payload: any = {};
+        try {
+          if (init?.body) payload = JSON.parse(String(init.body));
+        } catch {
+          // ignore
+        }
+        const tid = String(payload.tenantId || self.snapshotMeta?.tenantId || 'default');
+        const updatedKb = { ...payload, tenantId: tid, updatedAt: Date.now(), updatedBy: 'Mode Virtual (Lokal)' };
+        await self.setDoc('curriculum_kb', tid, updatedKb);
         self.logNetworkCall({
-          service: 'WHATSAPP',
-          method: init?.method || 'POST',
-          url: urlString,
-          target: payload.target || payload.phone || payload.recipient || 'Grup/Nomor Kontak',
-          message: payload.message || payload.text || 'Pesan Notifikasi',
-          payload
+          service: 'API',
+          method: 'PUT',
+          url: pathname,
+          target: `curriculum_kb/${tid}`,
+          message: 'Mode Virtual: Perubahan Basis Pengetahuan Kurikulum (KOSP & ATP) disimpan ke IndexedDB lokal.',
+          payload: updatedKb,
         });
+        return new Response(JSON.stringify({ success: true, virtualMode: true, schoolKb: updatedKb }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
 
-        // Return a mock successful Response
+      // 3. Virtualize POST /api/storage/upload -> local browser object URL (never writes to server disk)
+      if (method === 'POST' && pathname.startsWith('/api/storage/upload')) {
+        let localUrl = 'data:text/plain;charset=utf-8,Mode%20Virtual%20Simulated%20File';
+        let fileName = 'virtual_file';
+        if (init?.body instanceof FormData) {
+          const f = init.body.get('file');
+          if (f instanceof File) {
+            fileName = f.name;
+            localUrl = URL.createObjectURL(f);
+          }
+        }
+        self.logNetworkCall({
+          service: 'STORAGE',
+          method: 'POST',
+          url: pathname,
+          target: fileName,
+          message: `Mode Virtual: Upload berkas "${fileName}" disimulasikan di memori browser tanpa menyentuh server.`,
+        });
         return new Response(
           JSON.stringify({
             success: true,
             mocked: true,
-            status: 'virtual_mode_intercepted',
-            message: 'Mode Virtual Aktif: Pesan berhasil disimulasikan tanpa mengirim ke nomor fisik asli.'
+            virtualMode: true,
+            url: localUrl,
+            fileName,
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
       }
 
-      return self.originalFetch!.apply(this, [input, init]);
+      // 4. Allow read-only GET requests & explicitly whitelisted read-only POST paths
+      if (method === 'GET' || method === 'HEAD') {
+        return self.rawFetch(input, init);
+      }
+      if (ALLOWED_READONLY_POST_PATHS.some((prefix) => pathname.startsWith(prefix))) {
+        return self.rawFetch(input, init);
+      }
+
+      // 5. SAFE-BY-DEFAULT CATCH-ALL: intercept ALL other mutating /api/* calls (including future endpoints!)
+      if (pathname.startsWith('/api/')) {
+        let payload: any = {};
+        try {
+          if (typeof init?.body === 'string') payload = JSON.parse(init.body);
+        } catch {
+          payload = { raw: '[non-json payload]' };
+        }
+        const isWa = pathname.includes('/send-wa') || pathname.includes('/notify') || pathname.includes('/monthly-wa');
+        self.logNetworkCall({
+          service: isWa ? 'WHATSAPP' : 'API',
+          method,
+          url: pathname,
+          target: payload?.target || payload?.phone || payload?.recipient || pathname,
+          message: isWa
+            ? payload?.message || payload?.text || 'Mode Virtual: Pengiriman WhatsApp/Notifikasi disimulasikan.'
+            : `Mode Virtual (Safe-by-Default): Mutasi ${method} ${pathname} dicegat agar tidak mengubah database Live.`,
+          payload,
+        });
+        return new Response(
+          JSON.stringify({
+            success: true,
+            mocked: true,
+            virtualMode: true,
+            status: 'virtual_mode_intercepted',
+            message: `Mode Virtual Aktif: Permintaan ${method} ${pathname} berhasil disimulasikan di browser tanpa mengubah database Live.`,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      return self.rawFetch(input, init);
     };
   }
 
@@ -271,7 +534,7 @@ class VirtualDatabaseEngine {
       docId: log.docId,
       summary: log.summary,
       payload: log.payload || log.data,
-      data: log.data || log.payload
+      data: log.data || log.payload,
     };
     this.mutationLogs.unshift(entry);
     if (this.mutationLogs.length > 300) this.mutationLogs.pop();
@@ -279,7 +542,7 @@ class VirtualDatabaseEngine {
   }
 
   logNetworkCall(log: {
-    service?: 'WHATSAPP' | 'EMAIL' | 'SMS' | 'WEBHOOK' | 'API';
+    service?: 'WHATSAPP' | 'EMAIL' | 'SMS' | 'WEBHOOK' | 'STORAGE' | 'API';
     method?: string;
     url?: string;
     target?: string;
@@ -293,43 +556,49 @@ class VirtualDatabaseEngine {
       service: log.service || 'API',
       method: log.method || 'POST',
       url: log.url || '/api/send-wa',
-      target: log.target || 'Recipient',
+      target: log.target || 'Endpoint',
       message: log.message,
-      payload: log.payload
+      payload: log.payload,
     };
     this.networkLogs.unshift(entry);
     if (this.networkLogs.length > 300) this.networkLogs.pop();
     this.persistLogs();
   }
 
-  async enable(onProgress?: (msg: string) => void): Promise<void> {
+  /**
+   * Enables Virtual Mode and IMMEDIATELY auto-clones all live school data & setup from MySQL
+   * into browser IndexedDB via dynamic auto-discovery snapshot.
+   */
+  async enable(onProgress?: (msg: string) => void, tenantId?: string): Promise<void> {
     this.active = true;
     await set(IDB_MODE_KEY, 'true');
     this.setupNetworkInterceptor();
 
-    onProgress?.('Menginisialisasi Sandbox dengan Data Simulasi...');
-    this.tables = { ...DEFAULT_FALLBACK_SANDBOX_DATA };
-    await this.persistTables();
-    this.notifyListeners('*', 'ENABLE_DEFAULT');
+    onProgress?.('Mengkloning seluruh data & setup Live sekolah ke memori lokal browser...');
+    await this.snapshotLiveDatabase(onProgress, tenantId);
 
     this.logMutation({
       type: 'CREATE',
       operation: 'CREATE',
       collection: 'system',
       docId: 'sandbox_session',
-      summary: 'Mode Virtual Sandbox aktif (Menggunakan Data Simulasi Default).'
+      summary:
+        this.snapshotMeta?.source === 'live_mysql'
+          ? `Mode Virtual aktif dengan kloning Live MySQL (${this.snapshotMeta.collectionCount} koleksi, ${this.snapshotMeta.docCount} dokumen).`
+          : 'Mode Virtual aktif dengan data simulasi fallback.',
     });
+    this.notifyListeners('*', 'ENABLE');
   }
 
-  async syncFromLiveData(onProgress?: (msg: string) => void): Promise<void> {
-    onProgress?.('Mengambil data terbaru dari database live...');
-    await this.snapshotLiveDatabase(onProgress);
+  async syncFromLiveData(onProgress?: (msg: string) => void, tenantId?: string): Promise<void> {
+    onProgress?.('Menyinkronkan ulang seluruh data terbaru dari MySQL Live...');
+    await this.snapshotLiveDatabase(onProgress, tenantId || this.snapshotMeta?.tenantId);
     this.logMutation({
       type: 'UPDATE',
       operation: 'UPDATE',
       collection: 'system',
       docId: 'sandbox_sync',
-      summary: 'Sandbox berhasil disinkronisasi dengan database Live produksi.'
+      summary: `Sandbox disinkronkan ulang dari Live MySQL (${this.snapshotMeta?.collectionCount || 0} koleksi, ${this.snapshotMeta?.docCount || 0} dokumen).`,
     });
   }
 
@@ -341,176 +610,173 @@ class VirtualDatabaseEngine {
     await del(IDB_MUTATIONS_KEY);
     await del(IDB_NETWORK_KEY);
     await del(IDB_QUOTA_KEY);
+    await del(IDB_META_KEY);
     await del('vMaster');
     await del('vUsers');
     await del('vSchedules');
     this.tables = {};
     this.mutationLogs = [];
     this.networkLogs = [];
+    this.snapshotMeta = null;
     this.quotaExceeded = false;
     this.quotaErrorMessage = '';
     this.notifyListeners('*', 'DISABLE');
   }
 
   async reset(onProgress?: (msg: string) => void): Promise<void> {
-    onProgress?.('Mereset Sandbox ke Kondisi Awal (Data Simulasi)...');
-    this.tables = { ...DEFAULT_FALLBACK_SANDBOX_DATA };
+    onProgress?.('Mereset Sandbox ke Snapshot Live Terbaru...');
     this.mutationLogs = [];
     this.networkLogs = [];
-    await this.persistTables();
+    await this.snapshotLiveDatabase(onProgress, this.snapshotMeta?.tenantId);
     await this.persistLogs();
-    
+
     this.logMutation({
       type: 'UPDATE',
       operation: 'UPDATE',
       collection: 'system',
       docId: 'sandbox_reset',
-      summary: 'Sandbox berhasil di-reset ulang ke Data Simulasi Bawaan.'
+      summary: 'Sandbox di-reset ulang ke kondisi bersih dari database Live.',
     });
     this.notifyListeners('*', 'RESET');
   }
 
-  async snapshotLiveDatabase(onProgress?: (msg: string) => void): Promise<void> {
-    const newTables: Record<string, Record<string, any>> = {};
-    let quotaHit = false;
-    let quotaMsg = '';
+  async snapshotLiveDatabase(onProgress?: (msg: string) => void, tenantId?: string): Promise<void> {
+    try {
+      const qs = tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : '';
+      onProgress?.('Mengunduh snapshot dinamis semua koleksi sekolah dari MySQL...');
+      const res = await this.rawFetch(`/api/backup/virtual-snapshot${qs}`, {
+        method: 'GET',
+        credentials: 'include',
+      });
+      const json = await res.json().catch(() => null);
 
-    for (const colName of CORE_SANDBOX_COLLECTIONS) {
-      try {
-        onProgress?.(`Memuat koleksi: ${colName}...`);
-        if (colName === 'curriculum_data') {
-          const masterSnap = await getDoc(doc(db, 'curriculum_data', 'master'));
-          if (masterSnap.exists()) {
-            newTables['curriculum_data'] = {
-              master: { id: 'master', ...masterSnap.data() }
-            };
-          }
-        } else if (colName === 'settings') {
-          const globalSnap = await getDoc(doc(db, 'settings', 'global'));
-          if (globalSnap.exists()) {
-            newTables['settings'] = {
-              global: { id: 'global', ...globalSnap.data() }
-            };
-          }
-        } else {
-          const snap = await getDocs(collection(db, colName));
-          newTables[colName] = {};
-          snap.forEach((d) => {
-            newTables[colName][d.id] = { id: d.id, ...d.data() };
-          });
-        }
-      } catch (err: any) {
-        const msg = err?.message || String(err);
-        if (msg.includes('Quota exceeded') || msg.includes('quota metric') || msg.includes('resource-exhausted')) {
-          quotaHit = true;
-          quotaMsg = msg;
-        }
-        console.warn(`[VirtualDB] Snapshot fallback on ${colName}:`, err);
-        if (!newTables[colName]) newTables[colName] = {};
+      if (res.ok && json?.success && json.tables && typeof json.tables === 'object') {
+        this.tables = json.tables;
+        this.snapshotMeta = {
+          tenantId: json.tenantId || tenantId || '',
+          schoolName: json.schoolName || 'Sekolah',
+          snapshotAt: Number(json.snapshotAt || Date.now()),
+          collectionCount: Number(json.collectionCount || Object.keys(json.tables).length),
+          docCount: Number(json.docCount || 0),
+          source: 'live_mysql',
+        };
+        this.quotaExceeded = false;
+        this.quotaErrorMessage = '';
+        await del(IDB_QUOTA_KEY);
+        await this.persistTables();
+        this.notifyListeners('*', 'SNAPSHOT');
+        return;
       }
+      throw new Error(json?.error || `HTTP ${res.status}`);
+    } catch (err: any) {
+      console.warn('[VirtualDB] Dynamic snapshot failed, falling back to default sandbox data:', err);
+      this.tables = JSON.parse(JSON.stringify(DEFAULT_FALLBACK_SANDBOX_DATA));
+      const colCount = Object.keys(this.tables).length;
+      const docCount = Object.values(this.tables).reduce((s, t) => s + Object.keys(t).length, 0);
+      this.snapshotMeta = {
+        tenantId: tenantId || 'default',
+        schoolName: 'Mode Simulasi Fallback',
+        snapshotAt: Date.now(),
+        collectionCount: colCount,
+        docCount,
+        source: 'fallback',
+      };
+      await this.persistTables();
+      this.notifyListeners('*', 'SNAPSHOT');
     }
-
-    // Check if quota was hit or if all collections are empty -> Populate from rich DEFAULT_FALLBACK_SANDBOX_DATA
-    this.quotaExceeded = quotaHit;
-    this.quotaErrorMessage = quotaMsg;
-    if (quotaHit) {
-      await set(IDB_QUOTA_KEY, quotaMsg);
-    } else {
-      await del(IDB_QUOTA_KEY);
-    }
-
-    // Ensure all critical collections have complete realistic seed fallback data
-    for (const [col, docs] of Object.entries(DEFAULT_FALLBACK_SANDBOX_DATA)) {
-      if (!newTables[col] || Object.keys(newTables[col]).length === 0) {
-        newTables[col] = { ...docs };
-      }
-    }
-
-    this.tables = newTables;
-    await this.persistTables();
-    this.notifyListeners('*', 'SNAPSHOT');
   }
 
-  // --- CRUD Operations in Virtual Sandbox ---
+  // --- Lazy Read-Only Copy Helper (never mutates Live!) ---
+  private async lazyLoadCollectionFromLive(colName: string): Promise<void> {
+    if (this.tables[colName]) return;
+    try {
+      const res = await this.rawFetch('/api/db/query', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ collectionPath: colName, constraints: [] }),
+      });
+      const json = await res.json().catch(() => null);
+      this.tables[colName] = {};
+      if (res.ok && json?.success && Array.isArray(json.docs)) {
+        const tid = this.snapshotMeta?.tenantId;
+        for (const item of json.docs) {
+          const docTenant = item?.data?.tenantId;
+          if (tid && docTenant && docTenant !== tid) continue;
+          this.tables[colName][item.id] = { ...item.data, id: item.data?.id || item.id };
+        }
+      }
+      await this.persistTables();
+    } catch {
+      this.tables[colName] = {};
+    }
+  }
+
+  // --- CRUD & Query Operations in Virtual Sandbox ---
 
   async getDoc(colName: string, docId: string): Promise<any | null> {
     if (!this.tables[colName]) {
-      // Check fallback data first
-      if (DEFAULT_FALLBACK_SANDBOX_DATA[colName] && DEFAULT_FALLBACK_SANDBOX_DATA[colName][docId]) {
-        this.tables[colName] = this.tables[colName] || {};
-        this.tables[colName][docId] = DEFAULT_FALLBACK_SANDBOX_DATA[colName][docId];
-        this.persistTables();
-        return this.tables[colName][docId];
-      }
-
-      // Lazy snapshot single doc from Live if collection not loaded yet
-      try {
-        const snap = await getDoc(doc(db, colName, docId));
-        if (snap.exists()) {
-          this.tables[colName] = this.tables[colName] || {};
-          this.tables[colName][docId] = { id: snap.id, ...snap.data() };
-          this.persistTables();
-          return this.tables[colName][docId];
-        }
-      } catch (e) {
-        console.warn(`[VirtualDB] Lazy getDoc fallback on ${colName}/${docId}:`, e);
-      }
-      return null;
+      await this.lazyLoadCollectionFromLive(colName);
     }
-    return this.tables[colName][docId] || null;
+    const found = this.tables[colName]?.[docId];
+    return found ? JSON.parse(JSON.stringify(found)) : null;
   }
 
   async getDocs(colName: string, filterFn?: (item: any) => boolean): Promise<any[]> {
     if (!this.tables[colName]) {
-      // Lazy fetch collection from Live or Fallback
-      if (DEFAULT_FALLBACK_SANDBOX_DATA[colName]) {
-        this.tables[colName] = { ...DEFAULT_FALLBACK_SANDBOX_DATA[colName] };
-        this.persistTables();
-      } else {
-        try {
-          const snap = await getDocs(collection(db, colName));
-          this.tables[colName] = {};
-          snap.forEach((d) => {
-            this.tables[colName][d.id] = { id: d.id, ...d.data() };
-          });
-          this.persistTables();
-        } catch (e) {
-          console.warn(`[VirtualDB] Lazy getDocs fallback on ${colName}:`, e);
-          this.tables[colName] = {};
-        }
-      }
+      await this.lazyLoadCollectionFromLive(colName);
     }
-    const items = Object.values(this.tables[colName] || {});
+    const items = Object.values(this.tables[colName] || {}).map((item) => JSON.parse(JSON.stringify(item)));
     if (filterFn) {
       return items.filter(filterFn);
     }
     return items;
   }
 
+  async queryCollection(colName: string, constraints: any[] = []): Promise<{ id: string; data: Record<string, any> }[]> {
+    if (!this.tables[colName]) {
+      await this.lazyLoadCollectionFromLive(colName);
+    }
+    const entries = Object.entries(this.tables[colName] || {}).map(([id, data]) => ({
+      id,
+      data: JSON.parse(JSON.stringify(data || {})),
+    }));
+    return applyVirtualQueryConstraints(entries, constraints);
+  }
+
   async setDoc(colName: string, docId: string, data: any, options?: { merge?: boolean }): Promise<void> {
+    if (!this.tables[colName]) {
+      await this.lazyLoadCollectionFromLive(colName);
+    }
     this.tables[colName] = this.tables[colName] || {};
-    const existing = this.tables[colName][docId] || {};
-    const mergedData = options?.merge ? { ...existing, ...data, id: docId } : { ...data, id: docId };
-    this.tables[colName][docId] = mergedData;
+    const existing = this.tables[colName][docId];
+    const finalData = options?.merge
+      ? applyVirtualMergeOrUpdate(existing || {}, data || {}, false)
+      : resolveSentinelsForCreate(data || {});
+    this.tables[colName][docId] = { ...finalData, id: finalData?.id || docId };
 
     this.logMutation({
-      type: existing.id ? 'UPDATE' : 'CREATE',
-      operation: existing.id ? 'UPDATE' : 'CREATE',
+      type: existing ? 'UPDATE' : 'CREATE',
+      operation: existing ? 'UPDATE' : 'CREATE',
       collection: colName,
       docId,
       summary: `Set dokumen [${colName}/${docId}]`,
       payload: data,
-      data
+      data,
     });
 
     await this.persistTables();
-    this.notifyListeners(colName, 'SET', mergedData);
+    this.notifyListeners(colName, 'SET', this.tables[colName][docId]);
   }
 
   async addDoc(colName: string, data: any): Promise<string> {
+    if (!this.tables[colName]) {
+      await this.lazyLoadCollectionFromLive(colName);
+    }
     this.tables[colName] = this.tables[colName] || {};
-    const newId = 'v_' + Math.random().toString(36).substring(2, 9);
-    const item = { ...data, id: newId, createdAt: data.createdAt || new Date().toISOString() };
+    const newId = 'v_' + Date.now().toString(36) + '_' + Math.random().toString(36).substring(2, 7);
+    const resolved = resolveSentinelsForCreate(data || {});
+    const item = { ...resolved, id: newId, createdAt: resolved.createdAt || Date.now() };
     this.tables[colName][newId] = item;
 
     this.logMutation({
@@ -520,7 +786,7 @@ class VirtualDatabaseEngine {
       docId: newId,
       summary: `Tambah dokumen baru ke [${colName}]`,
       payload: data,
-      data
+      data,
     });
 
     await this.persistTables();
@@ -529,10 +795,13 @@ class VirtualDatabaseEngine {
   }
 
   async updateDoc(colName: string, docId: string, data: any): Promise<void> {
+    if (!this.tables[colName]) {
+      await this.lazyLoadCollectionFromLive(colName);
+    }
     this.tables[colName] = this.tables[colName] || {};
     const existing = this.tables[colName][docId] || { id: docId };
-    const updated = { ...existing, ...data, id: docId, updatedAt: new Date().toISOString() };
-    this.tables[colName][docId] = updated;
+    const updated = applyVirtualMergeOrUpdate(existing, data || {}, true);
+    this.tables[colName][docId] = { ...updated, id: updated?.id || docId };
 
     this.logMutation({
       type: 'UPDATE',
@@ -541,14 +810,17 @@ class VirtualDatabaseEngine {
       docId,
       summary: `Update dokumen [${colName}/${docId}]`,
       payload: data,
-      data
+      data,
     });
 
     await this.persistTables();
-    this.notifyListeners(colName, 'UPDATE', updated);
+    this.notifyListeners(colName, 'UPDATE', this.tables[colName][docId]);
   }
 
   async deleteDoc(colName: string, docId: string): Promise<void> {
+    if (!this.tables[colName]) {
+      await this.lazyLoadCollectionFromLive(colName);
+    }
     if (this.tables[colName] && this.tables[colName][docId]) {
       const deletedData = this.tables[colName][docId];
       delete this.tables[colName][docId];
@@ -560,7 +832,7 @@ class VirtualDatabaseEngine {
         docId,
         summary: `Hapus dokumen [${colName}/${docId}]`,
         payload: deletedData,
-        data: deletedData
+        data: deletedData,
       });
 
       await this.persistTables();
@@ -568,14 +840,69 @@ class VirtualDatabaseEngine {
     }
   }
 
+  async runBatch(
+    operations: { type: 'set' | 'update' | 'delete'; collectionPath: string; docId: string; data?: any; merge?: boolean }[]
+  ): Promise<void> {
+    const touched = new Set<string>();
+    for (const op of operations) {
+      const { type, collectionPath, docId, data, merge } = op;
+      if (!this.tables[collectionPath]) {
+        await this.lazyLoadCollectionFromLive(collectionPath);
+      }
+      this.tables[collectionPath] = this.tables[collectionPath] || {};
+      touched.add(collectionPath);
+
+      if (type === 'set') {
+        const existing = this.tables[collectionPath][docId];
+        const finalData = merge
+          ? applyVirtualMergeOrUpdate(existing || {}, data || {}, false)
+          : resolveSentinelsForCreate(data || {});
+        this.tables[collectionPath][docId] = { ...finalData, id: finalData?.id || docId };
+        this.logMutation({
+          type: existing ? 'UPDATE' : 'CREATE',
+          collection: collectionPath,
+          docId,
+          summary: `Batch set [${collectionPath}/${docId}]`,
+          data,
+        });
+      } else if (type === 'update') {
+        const existing = this.tables[collectionPath][docId] || { id: docId };
+        const updated = applyVirtualMergeOrUpdate(existing, data || {}, true);
+        this.tables[collectionPath][docId] = { ...updated, id: updated?.id || docId };
+        this.logMutation({
+          type: 'UPDATE',
+          collection: collectionPath,
+          docId,
+          summary: `Batch update [${collectionPath}/${docId}]`,
+          data,
+        });
+      } else if (type === 'delete') {
+        const deletedData = this.tables[collectionPath][docId];
+        delete this.tables[collectionPath][docId];
+        this.logMutation({
+          type: 'DELETE',
+          collection: collectionPath,
+          docId,
+          summary: `Batch delete [${collectionPath}/${docId}]`,
+          data: deletedData,
+        });
+      }
+    }
+
+    await this.persistTables();
+    touched.forEach((col) => this.notifyListeners(col, 'BATCH'));
+  }
+
   exportScenario(): string {
     const payload = {
-      app: 'SMAS Islam Diponegoro Wagir - Sandbox State',
-      version: '2.0.0',
+      app: `${this.snapshotMeta?.schoolName || 'EduOS Portal Sekolah'} - Sandbox State`,
+      tenantId: this.snapshotMeta?.tenantId || '',
+      version: '3.0.0',
       exportedAt: new Date().toISOString(),
+      snapshotMeta: this.snapshotMeta,
       tables: this.tables,
       mutationLogs: this.mutationLogs,
-      networkLogs: this.networkLogs
+      networkLogs: this.networkLogs,
     };
     return JSON.stringify(payload, null, 2);
   }
@@ -587,6 +914,19 @@ class VirtualDatabaseEngine {
         this.tables = data.tables;
         this.mutationLogs = Array.isArray(data.mutationLogs) ? data.mutationLogs : [];
         this.networkLogs = Array.isArray(data.networkLogs) ? data.networkLogs : [];
+        const colCount = Object.keys(this.tables).length;
+        const docCount = Object.values(this.tables).reduce(
+          (sum, t) => sum + (t && typeof t === 'object' ? Object.keys(t).length : 0),
+          0
+        );
+        this.snapshotMeta = {
+          tenantId: data.tenantId || this.snapshotMeta?.tenantId || '',
+          schoolName: data.snapshotMeta?.schoolName || this.snapshotMeta?.schoolName || 'Skenario Impor',
+          snapshotAt: Date.now(),
+          collectionCount: colCount,
+          docCount,
+          source: 'imported',
+        };
         await this.persistTables();
         await this.persistLogs();
         this.logMutation({
@@ -594,7 +934,7 @@ class VirtualDatabaseEngine {
           operation: 'UPDATE',
           collection: 'system',
           docId: 'scenario_imported',
-          summary: `Skenario simulasi berhasil diimpor (${Object.keys(this.tables).length} koleksi loaded).`
+          summary: `Skenario simulasi berhasil diimpor (${colCount} koleksi, ${docCount} dokumen).`,
         });
         this.notifyListeners('*', 'IMPORT');
       } else {

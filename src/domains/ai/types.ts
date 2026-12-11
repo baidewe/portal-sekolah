@@ -10,10 +10,13 @@ export interface AIRequest {
   role: AIRole;
   query: string;
   context?: any;
+  tenantId?: string;
 }
 
 export interface AIResponse {
   success: boolean;
   data?: string;
+  model?: string;
+  code?: string;
   error?: string;
 }

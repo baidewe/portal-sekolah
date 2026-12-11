@@ -3,10 +3,12 @@ import { applicantService } from '../../../domains/admission/services/ApplicantS
 import { Applicant, ApplicantStatus } from '../../../domains/admission/entities/Applicant';
 import { admissionWaveService } from '../../../domains/admission/services/AdmissionWaveService';
 import { AdmissionWave } from '../../../domains/admission/entities/AdmissionWave';
-import { Search, Eye, Filter, ChevronLeft, ChevronRight, ArrowUpDown } from 'lucide-react';
+import { Search, Eye, Filter, ChevronLeft, ChevronRight, ArrowUpDown, Download } from 'lucide-react';
 import ApplicantDetailModal from './ApplicantDetailModal';
+import { useTenant } from '../../../foundation/tenant/TenantContext';
 
 export default function ApplicantListTab() {
+  const { activeTenant } = useTenant();
   const [applicants, setApplicants] = useState<Applicant[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -24,10 +26,11 @@ export default function ApplicantListTab() {
   const itemsPerPage = 10;
 
   const fetchData = async () => {
+    if (!activeTenant?.id) return;
     setLoading(true);
     const [appRes, waveRes] = await Promise.all([
-      applicantService.getAllResult(),
-      admissionWaveService.getAllResult()
+      applicantService.getAllByTenantResult(activeTenant.id),
+      admissionWaveService.getAllByTenantResult(activeTenant.id)
     ]);
     if (appRes.isSuccess) setApplicants(appRes.getValue()!);
     if (waveRes.isSuccess) setWaves(waveRes.getValue()!);
@@ -35,8 +38,51 @@ export default function ApplicantListTab() {
   };
 
   useEffect(() => {
-    fetchData();
-  }, []);
+    if (activeTenant?.id) fetchData();
+  }, [activeTenant?.id]);
+
+  const handleExportCsv = () => {
+    if (filteredAndSorted.length === 0) return;
+    const headers = [
+      'No Registrasi',
+      'Nama Lengkap',
+      'No HP',
+      'Asal Sekolah',
+      'Orang Tua/Wali',
+      'Jenis Kelamin',
+      'Jalur',
+      'Status',
+      'KK',
+      'KTP',
+      'Tanggal Daftar',
+    ];
+    const esc = (v: any) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const rows = filteredAndSorted.map((a) =>
+      [
+        a.registrationNumber || '',
+        a.fullName,
+        a.phone,
+        a.schoolOrigin || '',
+        a.parentName || '',
+        a.gender || '',
+        a.applicantType || '',
+        a.status,
+        a.kkUrl ? 'Ada' : 'Belum',
+        a.ktpUrl ? 'Ada' : 'Belum',
+        new Date(a.createdAt).toLocaleDateString('id-ID'),
+      ]
+        .map(esc)
+        .join(',')
+    );
+    const csv = [headers.join(','), ...rows].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `ppdb-pendaftar-${activeTenant?.id || 'sekolah'}-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
 
   const handleSort = (field: 'createdAt' | 'fullName' | 'registrationNumber') => {
     if (sortField === field) {
@@ -131,6 +177,15 @@ export default function ApplicantListTab() {
                 <option key={status} value={status}>{status.replace('_', ' ')}</option>
               ))}
             </select>
+
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              disabled={filteredAndSorted.length === 0}
+              className="w-full sm:w-auto px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg text-sm font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+            >
+              <Download className="w-4 h-4" /> Ekspor CSV
+            </button>
           </div>
         </div>
       </div>
@@ -177,7 +232,15 @@ export default function ApplicantListTab() {
                   <td className="px-6 py-4 font-mono font-medium text-blue-700">{a.registrationNumber || <span className="text-gray-400 italic">Draft</span>}</td>
                   <td className="px-6 py-4">
                     <div className="font-medium text-gray-900">{a.fullName}</div>
-                    <div className="text-xs text-gray-500 mt-0.5">{a.schoolOrigin || '-'}</div>
+                    <div className="text-xs text-gray-500 mt-0.5">
+                      {a.schoolOrigin || '-'} {a.phone ? `• ${a.phone}` : ''}
+                    </div>
+                    {(a.kkUrl || a.ktpUrl) && (
+                      <div className="flex items-center gap-1.5 mt-1">
+                        {a.kkUrl && <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">KK</span>}
+                        {a.ktpUrl && <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">KTP</span>}
+                      </div>
+                    )}
                   </td>
                   <td className="px-6 py-4 text-gray-600">
                     <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-800">

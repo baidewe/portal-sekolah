@@ -53,10 +53,39 @@ export class TenantHealthService {
       const tenantModulesRes = await tenantModuleService.getTenantModules(tenantId, context);
       const tenantModules = tenantModulesRes.isSuccess ? tenantModulesRes.getValue() : [];
       
-      let hasDegradedModule = false;
+      let hasMaintenanceModule = false;
       let hasBlockedModule = false;
 
-      for (const mod of entitlement.activeModules) {
+      const evaluatedModules = entitlement.subscribedModules ?? entitlement.activeModules;
+      const maintenanceSet = new Set(entitlement.maintenanceModules || []);
+      const archivedSet = new Set(entitlement.archivedModules || []);
+
+      for (const mod of evaluatedModules) {
+        if (maintenanceSet.has(mod)) {
+          hasMaintenanceModule = true;
+          moduleHealthList.push({
+            moduleCode: mod,
+            status: 'MAINTENANCE',
+            entitlement: true,
+            missingDependencies: [],
+            note: entitlement.globalModuleMessages?.[mod] || 'Modul dijeda sementara secara global (MAINTENANCE)',
+            compatibility: 'COMPATIBLE',
+          });
+          continue;
+        }
+
+        if (archivedSet.has(mod)) {
+          moduleHealthList.push({
+            moduleCode: mod,
+            status: 'DISABLED',
+            entitlement: true,
+            missingDependencies: [],
+            note: 'Modul diarsipkan secara global oleh Platform',
+            compatibility: 'COMPATIBLE',
+          });
+          continue;
+        }
+
         // Check if explicitly disabled or something
         const tMod = tenantModules.find(m => m.moduleId === mod);
         let status: ModuleHealth['status'] = 'ENABLED';
@@ -64,14 +93,17 @@ export class TenantHealthService {
            status = 'DISABLED';
         }
         
-        // Dependency check
-        const depRes = await moduleDependencyService.validateDependencies(mod, entitlement.activeModules);
+        // Dependency check (evaluate against subscribed modules so global maintenance on parent isn't double-counted as config error)
+        const depRes = await moduleDependencyService.validateDependencies(mod, evaluatedModules);
         let missingDeps: string[] = [];
+        let note: string | undefined;
         if (depRes.isFailure) {
            status = 'BLOCKED';
            hasBlockedModule = true;
-           // parse missing deps from error or just put general
            missingDeps = [depRes.getError()];
+           note = depRes.getError();
+        } else if (entitlement.betaModules?.includes(mod)) {
+           note = 'Status global: BETA';
         }
 
         moduleHealthList.push({
@@ -79,6 +111,7 @@ export class TenantHealthService {
            status,
            entitlement: true,
            missingDependencies: missingDeps,
+           note,
            compatibility: 'COMPATIBLE'
         });
       }
@@ -142,7 +175,7 @@ export class TenantHealthService {
           overallStatus = 'WARNING';
       } else if (hasBlockedModule || configStatus === 'INVALID' as any) {
           overallStatus = 'DEGRADED';
-      } else if (configStatus === 'INCOMPLETE' || releaseHealth.status === 'MIGRATION_REQUIRED') {
+      } else if (configStatus === 'INCOMPLETE' || releaseHealth.status === 'MIGRATION_REQUIRED' || hasMaintenanceModule) {
           overallStatus = 'WARNING';
       } else if (tenant.status === 'PROVISIONING') {
           overallStatus = 'UNKNOWN';
@@ -167,8 +200,20 @@ export class TenantHealthService {
   }
 
   public async getTenantIssues(tenantId: string, context: SecurityContext) {
-      // Would fetch from a `tenant_issues` collection, returning empty for now
-      return ok([]);
+      if (!context.isPlatformAdmin && context.tenantId !== tenantId) {
+        if (!context.roles?.includes('platform_support') && !context.roles?.includes('platform_engineer')) {
+          return fail('Unauthorized: Cannot access issues for a different tenant.');
+        }
+      }
+      try {
+        const snap = await getDocs(query(collection(db, 'tenant_issues'), where('tenantId', '==', tenantId)));
+        const issues = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a: any, b: any) => (b.createdAt || 0) - (a.createdAt || 0));
+        return ok(issues);
+      } catch (error: any) {
+        return fail(error.message || 'Failed to load tenant issues');
+      }
   }
 }
 

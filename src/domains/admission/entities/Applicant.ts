@@ -15,6 +15,7 @@ export enum ApplicantStatus {
 
 export interface Applicant {
   id?: string;
+  tenantId?: string;
   registrationNumber?: string;
   academicYear: string;
   waveId: string;
@@ -28,7 +29,13 @@ export interface Applicant {
   religion?: string;
   address: string;
   phone: string;
+  parentName?: string;
   email: string;
+
+  // Direct Public PPDB Documents (verified & stored under /uploads/ppdb/<tenantId>/)
+  kkUrl?: string;
+  ktpUrl?: string;
+  source?: 'PUBLIC_DIRECT_FORM' | 'PORTAL_ACCOUNT';
   
   // Section B: School Origin
   schoolOrigin: string;

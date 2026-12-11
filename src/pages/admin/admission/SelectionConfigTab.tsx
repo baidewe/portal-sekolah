@@ -1,12 +1,14 @@
 import React, { useState, useEffect } from 'react';
 import { admissionWaveService } from '../../../domains/admission/services/AdmissionWaveService';
 import { admissionSelectionService } from '../../../domains/admission/services/AdmissionSelectionService';
-import { AdmissionWave } from '../../../domains/admission/entities/AdmissionWave';
+import { AdmissionWave, WaveStatus } from '../../../domains/admission/entities/AdmissionWave';
 import { useAuth } from '../../../contexts/AuthContext';
-import { Settings, Play, CheckCircle2 } from 'lucide-react';
+import { useTenant } from '../../../foundation/tenant/TenantContext';
+import { Settings, Play, CheckCircle2, Plus } from 'lucide-react';
 
 export default function SelectionConfigTab() {
   const { user } = useAuth();
+  const { activeTenant } = useTenant();
   const [waves, setWaves] = useState<AdmissionWave[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedWaveId, setSelectedWaveId] = useState('');
@@ -16,12 +18,13 @@ export default function SelectionConfigTab() {
   const [message, setMessage] = useState('');
 
   useEffect(() => {
-    fetchWaves();
-  }, []);
+    if (activeTenant?.id) fetchWaves();
+  }, [activeTenant?.id]);
 
   const fetchWaves = async () => {
+    if (!activeTenant?.id) return;
     setLoading(true);
-    const res = await admissionWaveService.getAllResult();
+    const res = await admissionWaveService.getAllByTenantResult(activeTenant.id);
     if (res.isSuccess) {
       setWaves(res.getValue()!);
       if (res.getValue()!.length > 0) {
@@ -32,6 +35,29 @@ export default function SelectionConfigTab() {
       }
     }
     setLoading(false);
+  };
+
+  const handleCreateDefaultWave = async () => {
+    if (!activeTenant?.id) return;
+    const now = Date.now();
+    const year = new Date().getFullYear();
+    const res = await admissionWaveService.createResult({
+      tenantId: activeTenant.id,
+      name: `Gelombang 1 PPDB ${year}/${year + 1}`,
+      academicYear: `${year}/${year + 1}`,
+      startDate: now,
+      endDate: now + 90 * 24 * 60 * 60 * 1000,
+      quota: 150,
+      paths: ['Reguler', 'Prestasi', 'Afirmasi'],
+      status: WaveStatus.OPEN,
+      selectionConfig: { method: 'MANUAL' },
+      createdAt: now,
+      updatedAt: now,
+    });
+    if (res.isSuccess) {
+      setMessage('Gelombang PPDB baru berhasil dibuat dan dibuka.');
+      fetchWaves();
+    }
   };
 
   const handleWaveChange = (id: string) => {
@@ -65,7 +91,7 @@ export default function SelectionConfigTab() {
     }
     setRunning(true);
     setMessage('');
-    const res = await admissionSelectionService.runRuleBasedSelection(selectedWaveId, user.id);
+    const res = await admissionSelectionService.runRuleBasedSelection(selectedWaveId, user.uid);
     setRunning(false);
     if (res.isFailure) {
        setMessage('Gagal: ' + res.getError());
@@ -78,9 +104,18 @@ export default function SelectionConfigTab() {
 
   return (
     <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 max-w-4xl">
-      <div className="flex items-center space-x-2 mb-6">
-        <Settings className="w-6 h-6 text-gray-700" />
-        <h3 className="text-lg font-bold text-gray-900">Konfigurasi Seleksi</h3>
+      <div className="flex items-center justify-between mb-6">
+        <div className="flex items-center space-x-2">
+          <Settings className="w-6 h-6 text-gray-700" />
+          <h3 className="text-lg font-bold text-gray-900">Konfigurasi Gelombang & Seleksi</h3>
+        </div>
+        <button
+          type="button"
+          onClick={handleCreateDefaultWave}
+          className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5"
+        >
+          <Plus className="w-4 h-4" /> Tambah Gelombang Baru
+        </button>
       </div>
 
       {message && (

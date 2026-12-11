@@ -11,12 +11,17 @@ export class AIService {
         headers: {
           'Content-Type': 'application/json',
         },
+        credentials: 'include',
         body: JSON.stringify(request),
       });
-      return await response.json();
+      const json = await response.json().catch(() => null);
+      if (!json) {
+        return { success: false, error: 'Respon server AI tidak valid. Silakan coba lagi.' };
+      }
+      return json;
     } catch (error) {
       console.error('AI Service Error:', error);
-      return { success: false, error: 'Network error or server unavailable' };
+      return { success: false, error: 'Gagal terhubung ke server AI.' };
     }
   }
 

@@ -213,7 +213,7 @@ export default function SetupProfile() {
             return;
           }
           if (role === 'super_admin' && pin !== settings.pinSuperAdmin) {
-            setError('PIN Super Admin tidak valid');
+            setError('PIN Admin Sekolah tidak valid');
             setIsSubmitting(false);
             return;
           }
@@ -229,7 +229,7 @@ export default function SetupProfile() {
             setError('PIN Kepala Sekolah tidak valid'); setIsSubmitting(false); return;
           }
           if (role === 'super_admin' && pin !== '999999') {
-            setError('PIN Super Admin tidak valid'); setIsSubmitting(false); return;
+            setError('PIN Admin Sekolah tidak valid'); setIsSubmitting(false); return;
           }
         }
       } catch (e) {
