@@ -208,11 +208,15 @@ function AbsensiPanel({ profile, frozen }: any) {
            todayScheds = [];
         }
 
-        // Merge and sort by startTime
+        // Merge and sort by startTime (fallback to periodIndex when schedule has no startTime string)
         const timeline = [
-          ...todayScheds.map(s => ({ ...s, isExam: false, displayTime: s.startTime })),
-          ...examScheds.map(e => ({ ...e, isExam: true, displayTime: e.startTime }))
-        ].sort((a, b) => a.displayTime.localeCompare(b.displayTime));
+          ...todayScheds.map(s => ({ ...s, isExam: false, displayTime: s.startTime || `Jam ${Number(s.periodIndex ?? 0) + 1}` })),
+          ...examScheds.map(e => ({ ...e, isExam: true, displayTime: e.startTime || '00:00' }))
+        ].sort((a, b) => {
+          const aKey = a.startTime || String(a.periodIndex ?? 0).padStart(2, '0');
+          const bKey = b.startTime || String(b.periodIndex ?? 0).padStart(2, '0');
+          return String(aKey).localeCompare(String(bKey));
+        });
         
         setTodaySchedules(todayScheds);
         setTodayExamSchedules(examScheds);
@@ -926,11 +930,10 @@ function MateriPanel({ profile, frozen }: any) {
   const [link, setLink] = useState('');
   const [uploadMode, setUploadMode] = useState<'file' | 'link'>('file');
 
-  const [teacherSchedules, setTeacherSchedules] = useState<any[]>([]);
-  const [fallbackClasses, setFallbackClasses] = useState<string[]>([]);
+  const [teacherAssignments, setTeacherAssignments] = useState<{ className: string; subject: string }[]>([]);
+  const [loadingAssignments, setLoadingAssignments] = useState(true);
   const [selectedClass, setSelectedClass] = useState('');
   const [selectedSubject, setSelectedSubject] = useState('');
-  const [customSubject, setCustomSubject] = useState('');
   const [filterClass, setFilterClass] = useState('');
   const [aiDraftText, setAiDraftText] = useState('');
   const [aiDraftLoading, setAiDraftLoading] = useState(false);
@@ -942,9 +945,9 @@ function MateriPanel({ profile, frozen }: any) {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleGenerateAiDraft = async () => {
-    const finalSubject = subjectsForSelectedClass.length > 0 ? selectedSubject : customSubject.trim();
-    if (!finalSubject || !judul.trim()) {
-      setAiDraftError('Isi Mata Pelajaran dan Judul Topik terlebih dahulu sebelum meminta draft AI.');
+    const finalSubject = selectedSubject;
+    if (!selectedClass || !finalSubject || !judul.trim()) {
+      setAiDraftError('Pilih Kelas, Mata Pelajaran penugasan Anda, dan isi Judul Topik terlebih dahulu.');
       return;
     }
     setAiDraftLoading(true);
@@ -992,8 +995,12 @@ function MateriPanel({ profile, frozen }: any) {
   };
 
   useEffect(() => {
-    if (!profile?.uid) return;
+    if (!profile?.uid) {
+      setLoadingAssignments(false);
+      return;
+    }
     const fetchSchedulesAndDocs = async () => {
+      setLoadingAssignments(true);
       try {
         let scheds: any[] = [];
         if (isVirtualMode) {
@@ -1002,13 +1009,30 @@ function MateriPanel({ profile, frozen }: any) {
           const res = await getTeacherSchedulesResult(profile.uid);
           if (res.isSuccess) scheds = res.getValue();
         }
-        setTeacherSchedules(scheds);
 
-        // Fallback classes from curriculum master if timetable not yet published
+        // Strict RBAC Scoping: collect ONLY official (className, subject) pairs assigned by Waka Kurikulum
+        // via published `schedules` OR `curriculum_data.teachingLoads` for this teacher UID.
+        const pairMap = new Map<string, { className: string; subject: string }>();
+        scheds.forEach((s: any) => {
+          if (s?.className && s?.subject) {
+            pairMap.set(`${s.className}::${s.subject}`, { className: String(s.className), subject: String(s.subject) });
+          }
+        });
+
         const currRes = await getCurriculumMasterResult();
-        if (currRes.isSuccess && Array.isArray(currRes.getValue()?.classes)) {
-          setFallbackClasses(currRes.getValue().classes);
+        if (currRes.isSuccess && Array.isArray(currRes.getValue()?.teachingLoads)) {
+          const myLoads = currRes.getValue().teachingLoads.filter((l: any) => l.teacherId === profile.uid);
+          myLoads.forEach((l: any) => {
+            if (l?.className && l?.subject) {
+              pairMap.set(`${l.className}::${l.subject}`, { className: String(l.className), subject: String(l.subject) });
+            }
+          });
         }
+
+        const pairs = Array.from(pairMap.values()).sort(
+          (a, b) => a.className.localeCompare(b.className) || a.subject.localeCompare(b.subject)
+        );
+        setTeacherAssignments(pairs);
 
         const docRes = await getTeacherDocumentsResult(profile.uid);
         if (docRes.isSuccess) {
@@ -1029,24 +1053,25 @@ function MateriPanel({ profile, frozen }: any) {
         }
       } catch (e) {
         console.error('Error fetching docs', e);
+      } finally {
+        setLoadingAssignments(false);
       }
     };
     fetchSchedulesAndDocs();
   }, [profile?.uid, activeTenant?.id, isVirtualMode]);
 
   const uniqueClasses = useMemo(() => {
-    const fromSched = Array.from(new Set(teacherSchedules.map((s) => s.className).filter(Boolean))) as string[];
-    return fromSched.length > 0 ? fromSched : fallbackClasses;
-  }, [teacherSchedules, fallbackClasses]);
+    return Array.from(new Set(teacherAssignments.map((p) => p.className))) as string[];
+  }, [teacherAssignments]);
 
   const subjectsForSelectedClass = useMemo(() => {
     return Array.from(
-      new Set(teacherSchedules.filter((s) => s.className === selectedClass).map((s) => s.subject).filter(Boolean))
+      new Set(teacherAssignments.filter((p) => p.className === selectedClass).map((p) => p.subject))
     ) as string[];
-  }, [teacherSchedules, selectedClass]);
+  }, [teacherAssignments, selectedClass]);
 
   const promesChaptersForSelection = useMemo(() => {
-    const activeSubj = (subjectsForSelectedClass.length > 0 ? selectedSubject : customSubject.trim()).toLowerCase();
+    const activeSubj = selectedSubject.trim().toLowerCase();
     const activeCls = selectedClass.trim().toLowerCase();
     if (!activeSubj && !activeCls) return [];
     const matched = allMyPromes.filter((p) => {
@@ -1070,19 +1095,14 @@ function MateriPanel({ profile, frozen }: any) {
       }
     });
     return list;
-  }, [allMyPromes, selectedClass, selectedSubject, customSubject, subjectsForSelectedClass]);
+  }, [allMyPromes, selectedClass, selectedSubject, subjectsForSelectedClass]);
 
   const handleClassChange = (cls: string) => {
     setSelectedClass(cls);
     const subs = Array.from(
-      new Set(teacherSchedules.filter((s) => s.className === cls).map((s) => s.subject).filter(Boolean))
+      new Set(teacherAssignments.filter((p) => p.className === cls).map((p) => p.subject))
     ) as string[];
-    if (subs.length > 0) {
-      setSelectedSubject(subs[0]);
-      setCustomSubject('');
-    } else {
-      setSelectedSubject('');
-    }
+    setSelectedSubject(subs[0] || '');
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -1092,9 +1112,10 @@ function MateriPanel({ profile, frozen }: any) {
       return;
     }
 
-    const finalSubject = subjectsForSelectedClass.length > 0 ? selectedSubject : customSubject.trim();
-    if (!selectedClass || !finalSubject) {
-      alert('Pilih Kelas dan isi Mata Pelajaran terlebih dahulu!');
+    const finalSubject = selectedSubject;
+    const isAssigned = teacherAssignments.some((p) => p.className === selectedClass && p.subject === finalSubject);
+    if (!selectedClass || !finalSubject || !isAssigned) {
+      alert('Pilih Kelas dan Mata Pelajaran sesuai penugasan resmi Waka Kurikulum Anda.');
       return;
     }
     if (!judul.trim()) return;
@@ -1172,7 +1193,6 @@ function MateriPanel({ profile, frozen }: any) {
     setJudul('');
     setLink('');
     setSelectedFile(null);
-    setCustomSubject('');
     setSelectedPromesChapter(null);
     setAiDraftGrounding(null);
     setIsUploading(false);
@@ -1189,7 +1209,6 @@ function MateriPanel({ profile, frozen }: any) {
     setUploadMode(docItem.link && /^https?:\/\//i.test(docItem.link) ? 'link' : 'file');
     setSelectedClass(docItem.className || '');
     setSelectedSubject(docItem.subject || '');
-    setCustomSubject(docItem.subject || '');
     setSelectedFile(null);
     setShowForm(true);
   };
@@ -1227,12 +1246,24 @@ function MateriPanel({ profile, frozen }: any) {
               setShowForm(true);
             }
           }}
-          disabled={frozen}
+          disabled={frozen || uniqueClasses.length === 0}
           className="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-blue-700 disabled:opacity-50 transition-colors"
         >
           {showForm ? 'Batal' : 'Upload Dokumen'}
         </button>
       </div>
+
+      {!loadingAssignments && uniqueClasses.length === 0 && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-5 flex items-start gap-3 text-sm text-amber-900">
+          <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-bold">Belum Ada Penugasan Kelas &amp; Mata Pelajaran dari Waka Kurikulum</p>
+            <p className="text-xs text-amber-800 mt-1">
+              Sesuai kebijakan RBAC, unggah RPP/LKPD/Materi terkunci ketat hanya untuk kelas dan mata pelajaran yang ditetapkan Waka Kurikulum pada Beban Mengajar atau Jadwal KBM untuk akun Anda.
+            </p>
+          </div>
+        </div>
+      )}
 
       {showForm && (
         <div className="bg-white p-6 rounded-xl border border-gray-200 shadow-sm mb-6">
@@ -1256,29 +1287,18 @@ function MateriPanel({ profile, frozen }: any) {
                 </select>
               </div>
               <div className="flex flex-col space-y-1">
-                <label className="text-sm font-semibold text-gray-700">Mata Pelajaran:</label>
-                {subjectsForSelectedClass.length > 0 ? (
-                  <select
-                    value={selectedSubject}
-                    onChange={(e) => setSelectedSubject(e.target.value)}
-                    className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500 bg-white"
-                    required
-                  >
-                    <option value="" disabled>-- Pilih Mapel --</option>
-                    {subjectsForSelectedClass.map((sub) => (
-                      <option key={sub} value={sub}>{sub}</option>
-                    ))}
-                  </select>
-                ) : (
-                  <input
-                    type="text"
-                    value={customSubject}
-                    onChange={(e) => setCustomSubject(e.target.value)}
-                    placeholder="Contoh: Matematika, Fisika, Bahasa Indonesia"
-                    className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500"
-                    required
-                  />
-                )}
+                <label className="text-sm font-semibold text-gray-700">Mata Pelajaran (Penugasan Resmi):</label>
+                <select
+                  value={selectedSubject}
+                  onChange={(e) => setSelectedSubject(e.target.value)}
+                  className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500 bg-white"
+                  required
+                >
+                  <option value="" disabled>-- Pilih Mapel --</option>
+                  {subjectsForSelectedClass.map((sub) => (
+                    <option key={sub} value={sub}>{sub}</option>
+                  ))}
+                </select>
               </div>
             </div>
 
@@ -1599,11 +1619,11 @@ function NilaiPanel({ profile, frozen }: any) {
 
   const [grades, setGrades] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
-  const [teacherScheds, setTeacherScheds] = useState<any[]>([]);
+  const [loadingAssignments, setLoadingAssignments] = useState(true);
+  const [teacherAssignments, setTeacherAssignments] = useState<{ className: string; subject: string }[]>([]);
   const [classes, setClasses] = useState<string[]>([]);
   const [selectedClass, setSelectedClass] = useState('');
   const [selectedSubject, setSelectedSubject] = useState('');
-  const [customSubject, setCustomSubject] = useState('');
   const [examAlerts, setExamAlerts] = useState<any[]>([]);
   const [existingAssessmentId, setExistingAssessmentId] = useState<string | null>(null);
   const [isFinalizing, setIsFinalizing] = useState(false);
@@ -1612,8 +1632,12 @@ function NilaiPanel({ profile, frozen }: any) {
   const csvInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!profile?.uid) return;
+    if (!profile?.uid) {
+      setLoadingAssignments(false);
+      return;
+    }
     const fetchTeacherClasses = async () => {
+      setLoadingAssignments(true);
       try {
         let scheds: any[] = [];
         if (isVirtualMode) {
@@ -1622,25 +1646,45 @@ function NilaiPanel({ profile, frozen }: any) {
           const res = await getTeacherSchedulesResult(profile.uid);
           if (res.isSuccess) scheds = res.getValue();
         }
-        setTeacherScheds(scheds);
 
-        let uniqueClasses = Array.from(new Set(scheds.map((s) => s.className).filter(Boolean))) as string[];
-        if (uniqueClasses.length === 0) {
-          const currRes = await getCurriculumMasterResult();
-          if (currRes.isSuccess && Array.isArray(currRes.getValue()?.classes)) {
-            uniqueClasses = currRes.getValue().classes;
+        // Strict RBAC Scoping: ONLY (className, subject) assigned by Waka Kurikulum
+        // via `schedules` OR `curriculum_data.teachingLoads` for this teacher UID.
+        const pairMap = new Map<string, { className: string; subject: string }>();
+        scheds.forEach((s: any) => {
+          if (s?.className && s?.subject) {
+            pairMap.set(`${s.className}::${s.subject}`, { className: String(s.className), subject: String(s.subject) });
           }
+        });
+
+        const currRes = await getCurriculumMasterResult();
+        if (currRes.isSuccess && Array.isArray(currRes.getValue()?.teachingLoads)) {
+          const myLoads = currRes.getValue().teachingLoads.filter((l: any) => l.teacherId === profile.uid);
+          myLoads.forEach((l: any) => {
+            if (l?.className && l?.subject) {
+              pairMap.set(`${l.className}::${l.subject}`, { className: String(l.className), subject: String(l.subject) });
+            }
+          });
         }
+
+        const pairs = Array.from(pairMap.values()).sort(
+          (a, b) => a.className.localeCompare(b.className) || a.subject.localeCompare(b.subject)
+        );
+        setTeacherAssignments(pairs);
+
+        const uniqueClasses = Array.from(new Set(pairs.map((p) => p.className)));
         setClasses(uniqueClasses);
         if (uniqueClasses.length > 0) {
           setSelectedClass(uniqueClasses[0]);
-          const subs = Array.from(
-            new Set(scheds.filter((s) => s.className === uniqueClasses[0]).map((s) => s.subject).filter(Boolean))
-          ) as string[];
-          if (subs.length > 0) setSelectedSubject(subs[0]);
+          const subs = pairs.filter((p) => p.className === uniqueClasses[0]).map((p) => p.subject);
+          setSelectedSubject(subs[0] || '');
+        } else {
+          setSelectedClass('');
+          setSelectedSubject('');
         }
       } catch (e) {
         console.error(e);
+      } finally {
+        setLoadingAssignments(false);
       }
     };
     fetchTeacherClasses();
@@ -1648,17 +1692,19 @@ function NilaiPanel({ profile, frozen }: any) {
 
   const subjectOptions = useMemo(() => {
     return Array.from(
-      new Set(teacherScheds.filter((s) => s.className === selectedClass).map((s) => s.subject).filter(Boolean))
+      new Set(teacherAssignments.filter((p) => p.className === selectedClass).map((p) => p.subject))
     ) as string[];
-  }, [teacherScheds, selectedClass]);
+  }, [teacherAssignments, selectedClass]);
 
   useEffect(() => {
     if (subjectOptions.length > 0 && !subjectOptions.includes(selectedSubject)) {
       setSelectedSubject(subjectOptions[0]);
+    } else if (subjectOptions.length === 0) {
+      setSelectedSubject('');
     }
   }, [subjectOptions, selectedSubject]);
 
-  const effectiveSubject = subjectOptions.length > 0 ? selectedSubject : customSubject.trim();
+  const effectiveSubject = selectedSubject;
 
   // Load students AND any already-saved grades for (selectedClass, effectiveSubject, jenis, ke)
   useEffect(() => {
@@ -1726,7 +1772,7 @@ function NilaiPanel({ profile, frozen }: any) {
         const assessmentsRes = await getAssessments();
         const assessments = assessmentsRes.isSuccess ? assessmentsRes.getValue() : [];
 
-        const teacherSubjects = Array.from(new Set(teacherScheds.map((s) => s.subject)));
+        const teacherSubjects = Array.from(new Set(teacherAssignments.map((s) => s.subject)));
         const relevantExams = examsRes.filter((ex: any) => ex.status === 'published' && teacherSubjects.includes(ex.subject));
 
         const alerts: any[] = [];
@@ -1735,7 +1781,7 @@ function NilaiPanel({ profile, frozen }: any) {
           const examMs = Date.parse(ex.date);
           if (Number.isNaN(examMs) || examMs > nowMs) continue;
 
-          const uniqueSubjClasses = Array.from(new Set(teacherScheds.filter((s) => s.subject === ex.subject).map((s) => s.className)));
+          const uniqueSubjClasses = Array.from(new Set(teacherAssignments.filter((s) => s.subject === ex.subject).map((s) => s.className)));
           for (const cls of uniqueSubjClasses) {
             const existingAss = assessments.find(
               (a: any) => a.subject === ex.subject && a.className === cls && a.date === ex.date && a.type === 'Ujian'
@@ -1753,15 +1799,16 @@ function NilaiPanel({ profile, frozen }: any) {
       }
     };
     checkExams();
-  }, [profile?.uid, teacherScheds]);
+  }, [profile?.uid, teacherAssignments]);
 
   const handleFinalizeGrades = async () => {
     if (frozen) {
       alert('Periode akademik sedang dikunci (Frozen). Nilai tidak dapat diubah.');
       return;
     }
-    if (!selectedClass || !effectiveSubject || !jenis) {
-      alert('Pilih Kelas dan Mata Pelajaran terlebih dahulu.');
+    const isAssigned = teacherAssignments.some((p) => p.className === selectedClass && p.subject === effectiveSubject);
+    if (!selectedClass || !effectiveSubject || !jenis || !isAssigned) {
+      alert('Akses ditolak: Anda hanya dapat menginput nilai untuk kelas dan mata pelajaran yang ditugaskan Waka Kurikulum.');
       return;
     }
     if (!confirm(`Simpan & finalisasi Nilai ${jenis} Sesi ${ke} untuk Mapel ${effectiveSubject} (Kelas ${selectedClass})?`)) {
@@ -1895,6 +1942,26 @@ function NilaiPanel({ profile, frozen }: any) {
     );
   };
 
+  if (loadingAssignments) {
+    return (
+      <div className="flex justify-center items-center p-12">
+        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600" />
+      </div>
+    );
+  }
+
+  if (classes.length === 0) {
+    return (
+      <div className="bg-amber-50 border border-amber-200 rounded-xl p-8 text-center space-y-2">
+        <Award className="w-12 h-12 text-amber-500 mx-auto" />
+        <h3 className="text-lg font-bold text-amber-950">Belum Ada Penugasan Kelas &amp; Mapel dari Waka Kurikulum</h3>
+        <p className="text-amber-800 text-sm max-w-xl mx-auto">
+          Sesuai aturan RBAC, panel Input Nilai hanya menampilkan kelas dan mata pelajaran yang secara resmi ditugaskan kepada akun Anda pada menu <strong>Beban Mengajar</strong> atau <strong>Jadwal KBM</strong> oleh Waka Kurikulum.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
       {examAlerts.length > 0 && (
@@ -1934,23 +2001,13 @@ function NilaiPanel({ profile, frozen }: any) {
             {classes.length === 0 ? <option value="">Belum ada kelas</option> : classes.map((cls) => <option key={cls} value={cls}>Kelas {cls}</option>)}
           </select>
 
-          {subjectOptions.length > 0 ? (
-            <select
-              value={selectedSubject}
-              onChange={(e) => setSelectedSubject(e.target.value)}
-              className="border border-gray-300 rounded-lg text-sm px-3 py-2 bg-white outline-none focus:border-blue-500 font-medium text-gray-700"
-            >
-              {subjectOptions.map((sub) => <option key={sub} value={sub}>{sub}</option>)}
-            </select>
-          ) : (
-            <input
-              type="text"
-              value={customSubject}
-              onChange={(e) => setCustomSubject(e.target.value)}
-              placeholder="Nama Mata Pelajaran..."
-              className="border border-gray-300 rounded-lg text-sm px-3 py-2 bg-white outline-none focus:border-blue-500 w-44"
-            />
-          )}
+          <select
+            value={selectedSubject}
+            onChange={(e) => setSelectedSubject(e.target.value)}
+            className="border border-gray-300 rounded-lg text-sm px-3 py-2 bg-white outline-none focus:border-blue-500 font-medium text-gray-700"
+          >
+            {subjectOptions.map((sub) => <option key={sub} value={sub}>{sub}</option>)}
+          </select>
 
           <select
             value={jenis}

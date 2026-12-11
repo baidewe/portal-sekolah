@@ -20,9 +20,13 @@ export class SupervisionEvidenceRepositoryImpl implements ISupervisionEvidenceRe
       sourceType: data.sourceType,
       sourceId: data.sourceId,
       status: data.status,
-      reviewerId: data.reviewerId,
-      reviewerNotes: data.reviewerNotes,
-      submittedAt: data.submittedAt,
+      reviewerId: data.reviewerId || undefined,
+      reviewerNotes: data.reviewerNotes || undefined,
+      submittedAt: data.submittedAt || undefined,
+      iteration: data.iteration,
+      reviewHistory: Array.isArray(data.reviewHistory) ? data.reviewHistory : [],
+      createdAt: data.createdAt,
+      updatedAt: data.updatedAt,
     });
   }
 
@@ -41,6 +45,8 @@ export class SupervisionEvidenceRepositoryImpl implements ISupervisionEvidenceRe
       reviewerId: evidence.props.reviewerId || null,
       reviewerNotes: evidence.props.reviewerNotes || null,
       submittedAt: evidence.props.submittedAt || null,
+      iteration: evidence.props.iteration || 1,
+      reviewHistory: evidence.props.reviewHistory || [],
       createdAt: evidence.props.createdAt,
       updatedAt: evidence.props.updatedAt,
     };

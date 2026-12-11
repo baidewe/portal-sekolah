@@ -237,7 +237,7 @@ async function checkSupervisionOwnerOrAdmin(
     try {
       const profile = JSON.parse(userRows[0].data);
       const roles = [profile.role, ...(profile.additionalRoles || [])];
-      if (roles.some((r) => ['platform_admin', 'super_admin', 'admin'].includes(r))) {
+      if (roles.some((r) => ['platform_admin', 'platform_engineer', 'super_admin', 'school_admin', 'admin', 'curriculum'].includes(r))) {
         return true;
       }
     } catch {
@@ -327,6 +327,59 @@ async function getUserEffectiveRoles(
   return { roles, isPlatformStaff, isSchoolAdmin, isCurriculumManager, isTeacher };
 }
 
+async function isTeacherAssignedToClassSubject(
+  poolOrConn: { query: Function },
+  teacherUid: string,
+  className: string,
+  subject: string
+): Promise<boolean> {
+  const normClass = String(className || '').trim().toLowerCase();
+  const normSubj = String(subject || '').trim().toLowerCase();
+  if (!normClass || !normSubj) return false;
+
+  const [schedRows] = (await poolOrConn.query(
+    `SELECT data FROM app_documents WHERE collection_path = 'schedules'`
+  )) as [RowDataPacket[], any];
+
+  for (const r of schedRows) {
+    try {
+      const s = JSON.parse(r.data);
+      if (
+        s.teacherId === teacherUid &&
+        String(s.className || '').trim().toLowerCase() === normClass &&
+        String(s.subject || '').trim().toLowerCase() === normSubj
+      ) {
+        return true;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const [currRows] = (await poolOrConn.query(
+    `SELECT doc_id, data FROM app_documents WHERE collection_path = 'curriculum_data'`
+  )) as [RowDataPacket[], any];
+
+  for (const r of currRows) {
+    if (String(r.doc_id || '').startsWith('academic_calendar')) continue;
+    try {
+      const d = JSON.parse(r.data);
+      if (!Array.isArray(d.teachingLoads)) continue;
+      const found = d.teachingLoads.some(
+        (l: any) =>
+          l.teacherId === teacherUid &&
+          String(l.className || '').trim().toLowerCase() === normClass &&
+          String(l.subject || '').trim().toLowerCase() === normSubj
+      );
+      if (found) return true;
+    } catch {
+      // ignore
+    }
+  }
+
+  return false;
+}
+
 async function enforceCollectionWriteRBAC(
   poolOrConn: { query: Function },
   user: SessionUser | null,
@@ -386,6 +439,256 @@ async function enforceCollectionWriteRBAC(
         allowed: false,
         status: 403,
         error: 'Akses ditolak (RBAC): Status VERIFIED hanya dapat diberikan oleh Waka Kurikulum.',
+      };
+    }
+    return { allowed: true };
+  }
+
+  // 2b. Teacher-Scoped Academic Collections (academic_assessments, academic_grades, teacher_documents)
+  // Strictly locks pure teachers to ONLY (className, subject) assigned by Waka Kurikulum in `schedules` or `teachingLoads`.
+  if (
+    collectionPath === 'academic_assessments' ||
+    collectionPath === 'academic_grades' ||
+    collectionPath === 'teacher_documents'
+  ) {
+    if (eff.isCurriculumManager) {
+      return { allowed: true };
+    }
+    if (!eff.isTeacher) {
+      return {
+        allowed: false,
+        status: 403,
+        error: `Akses ditolak (RBAC): Hanya Guru pengampu atau Waka Kurikulum yang dapat mengubah ${collectionPath}.`,
+      };
+    }
+
+    const effectiveDoc = { ...(existingObj || {}), ...(incomingData || {}) };
+    if (collectionPath !== 'academic_grades') {
+      if (existingObj?.teacherId && existingObj.teacherId !== user.uid) {
+        return {
+          allowed: false,
+          status: 403,
+          error: `Akses ditolak (RBAC): Anda tidak dapat mengubah ${collectionPath} milik guru lain.`,
+        };
+      }
+      if (incomingData?.teacherId && incomingData.teacherId !== user.uid) {
+        return {
+          allowed: false,
+          status: 403,
+          error: 'Identitas guru pada dokumen tidak sesuai dengan sesi login.',
+        };
+      }
+    }
+
+    let targetClass = String(effectiveDoc.className || '');
+    let targetSubject = String(effectiveDoc.subject || '');
+
+    if (collectionPath === 'academic_grades' && (!targetClass || !targetSubject) && effectiveDoc.assessmentId) {
+      const [assRows] = (await poolOrConn.query(
+        `SELECT data FROM app_documents WHERE collection_path = 'academic_assessments' AND doc_id = ? LIMIT 1`,
+        [String(effectiveDoc.assessmentId)]
+      )) as [RowDataPacket[], any];
+      if (assRows.length > 0) {
+        try {
+          const ass = JSON.parse(assRows[0].data);
+          targetClass = targetClass || String(ass.className || '');
+          targetSubject = targetSubject || String(ass.subject || '');
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    const assigned = await isTeacherAssignedToClassSubject(poolOrConn, user.uid, targetClass, targetSubject);
+    if (!assigned) {
+      return {
+        allowed: false,
+        status: 403,
+        error: `Akses ditolak (RBAC): Anda tidak terdaftar sebagai pengampu mata pelajaran "${targetSubject || '-'}" di kelas "${targetClass || '-'}" pada jadwal / beban mengajar Waka Kurikulum.`,
+      };
+    }
+    return { allowed: true };
+  }
+
+  // 2c. Supervision Governance & Separation of Duties (supervisions, supervision_evidences, supervision_follow_ups)
+  if (collectionPath === 'supervisions') {
+    if (eff.isSchoolAdmin) {
+      return { allowed: true };
+    }
+    if (!eff.isTeacher) {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'Akses ditolak (RBAC): Anda tidak memiliki izin mengubah data supervisi.',
+      };
+    }
+
+    const patch = incomingData || {};
+    const fieldChanged = (key: string) =>
+      patch[key] !== undefined &&
+      JSON.stringify(patch[key] ?? null) !== JSON.stringify(existingObj?.[key] ?? null);
+
+    // Waka Kurikulum (non-admin): can schedule, review/request revision, cancel — CANNOT score/finalize COMPLETED
+    if (eff.roles.has('curriculum')) {
+      if (action === 'delete') {
+        return {
+          allowed: false,
+          status: 403,
+          error: 'Akses ditolak (RBAC): Hanya Kepala Sekolah / Admin Sekolah yang dapat menghapus data supervisi.',
+        };
+      }
+      if (patch.status === 'COMPLETED' && existingObj?.status !== 'COMPLETED') {
+        return {
+          allowed: false,
+          status: 403,
+          error: 'Akses ditolak (RBAC): Finalisasi supervisi (COMPLETED) hanya dapat dilakukan oleh Kepala Sekolah.',
+        };
+      }
+      if (fieldChanged('observation') || fieldChanged('finalResult') || fieldChanged('finalFeedback')) {
+        return {
+          allowed: false,
+          status: 403,
+          error: 'Akses ditolak (RBAC): Penilaian rubrik & umpan balik akhir supervisi adalah wewenang Kepala Sekolah.',
+        };
+      }
+      return { allowed: true };
+    }
+
+    // Pure teacher: can ONLY submit/resubmit their own supervision session
+    if (action === 'create' || action === 'delete' || !existingObj) {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'Akses ditolak (RBAC): Hanya Kepala Sekolah atau Waka Kurikulum yang dapat menjadwalkan atau menghapus supervisi.',
+      };
+    }
+    if (existingObj.teacherId !== user.uid) {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'Akses ditolak (RBAC): Anda tidak dapat mengubah jadwal supervisi milik guru lain.',
+      };
+    }
+    if (
+      fieldChanged('teacherId') ||
+      fieldChanged('principalId') ||
+      fieldChanged('scheduledDate') ||
+      fieldChanged('observation') ||
+      fieldChanged('feedback') ||
+      fieldChanged('finalResult') ||
+      fieldChanged('finalFeedback')
+    ) {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'Akses ditolak (RBAC): Guru tidak diizinkan mengubah jadwal, skor, atau umpan balik supervisor.',
+      };
+    }
+    const prevStatus = String(existingObj.status || '');
+    const nextStatus = String(patch.status ?? prevStatus);
+    const allowedTeacherTransition =
+      nextStatus === prevStatus ||
+      ((prevStatus === 'SCHEDULED' || prevStatus === 'DRAFT') && nextStatus === 'SUBMITTED') ||
+      (prevStatus === 'REVISION_REQUIRED' && nextStatus === 'RESUBMITTED');
+    if (!allowedTeacherTransition) {
+      return {
+        allowed: false,
+        status: 403,
+        error: `Akses ditolak (RBAC): Guru hanya dapat mengubah status supervisi menjadi SUBMITTED / RESUBMITTED (bukan ${nextStatus}).`,
+      };
+    }
+    return { allowed: true };
+  }
+
+  if (collectionPath === 'supervision_evidences') {
+    if (eff.isCurriculumManager) {
+      return { allowed: true };
+    }
+    if (!eff.isTeacher) {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'Akses ditolak (RBAC): Hanya Guru atau Supervisor yang dapat mengakses bukti supervisi.',
+      };
+    }
+    const patch = incomingData || {};
+    if (action === 'delete') {
+      if (existingObj?.teacherId !== user.uid || existingObj?.status === 'APPROVED') {
+        return {
+          allowed: false,
+          status: 403,
+          error: 'Akses ditolak (RBAC): Anda tidak dapat menghapus bukti supervisi yang sudah disetujui atau milik guru lain.',
+        };
+      }
+      return { allowed: true };
+    }
+    if (existingObj?.teacherId && existingObj.teacherId !== user.uid) {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'Akses ditolak (RBAC): Anda hanya dapat melampirkan bukti untuk supervisi milik Anda sendiri.',
+      };
+    }
+    if (patch.teacherId && patch.teacherId !== user.uid) {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'Identitas guru pada bukti supervisi tidak sesuai sesi login.',
+      };
+    }
+    const nextEvStatus = String(patch.status ?? existingObj?.status ?? 'DRAFT');
+    if (['APPROVED', 'REJECTED', 'REVISION_REQUIRED', 'UNDER_REVIEW'].includes(nextEvStatus) && nextEvStatus !== existingObj?.status) {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'Akses ditolak (RBAC): Status persetujuan / revisi bukti hanya dapat ditetapkan oleh Supervisor.',
+      };
+    }
+    const reviewerTampered =
+      (patch.reviewerId !== undefined && JSON.stringify(patch.reviewerId ?? null) !== JSON.stringify(existingObj?.reviewerId ?? null)) ||
+      (patch.reviewerNotes !== undefined && JSON.stringify(patch.reviewerNotes ?? null) !== JSON.stringify(existingObj?.reviewerNotes ?? null)) ||
+      (patch.reviewHistory !== undefined && JSON.stringify(patch.reviewHistory ?? []) !== JSON.stringify(existingObj?.reviewHistory ?? []));
+    if (reviewerTampered) {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'Akses ditolak (RBAC): Guru tidak diizinkan mengubah catatan atau riwayat review supervisor.',
+      };
+    }
+    return { allowed: true };
+  }
+
+  if (collectionPath === 'supervision_follow_ups') {
+    if (eff.isSchoolAdmin) {
+      return { allowed: true };
+    }
+    if (!eff.isTeacher) {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'Akses ditolak (RBAC): Anda tidak memiliki izin mengubah tindak lanjut supervisi.',
+      };
+    }
+    if (action === 'create' || action === 'delete' || !existingObj) {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'Akses ditolak (RBAC): Hanya Kepala Sekolah / Admin Sekolah yang dapat membuat atau menghapus tindak lanjut supervisi.',
+      };
+    }
+    if (existingObj.teacherId !== user.uid) {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'Akses ditolak (RBAC): Anda hanya dapat memperbarui progres tindak lanjut milik Anda sendiri.',
+      };
+    }
+    const nextFuStatus = String(incomingData?.status ?? existingObj.status);
+    if (nextFuStatus !== existingObj.status && !(existingObj.status === 'OPEN' && nextFuStatus === 'IN_PROGRESS')) {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'Akses ditolak (RBAC): Guru hanya dapat memperbarui tindak lanjut dari OPEN ke IN_PROGRESS; penyelesaian diverifikasi Kepala Sekolah.',
       };
     }
     return { allowed: true };

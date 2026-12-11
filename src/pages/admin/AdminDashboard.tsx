@@ -293,7 +293,7 @@ export default function AdminDashboard() {
       ) : activeTab === 'admission' ? (
         <AdmissionAdminPanel />
       ) : activeTab === 'supervision' ? (
-        <SupervisorDashboardTab />
+        <SupervisorDashboardTab roleMode="principal" />
       ) : (
       <>
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">

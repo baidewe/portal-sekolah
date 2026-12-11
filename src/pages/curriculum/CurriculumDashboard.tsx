@@ -17,6 +17,7 @@ import ExamManagementPanel from './ExamManagementPanel';
 import ScheduleRolloverPanel from './ScheduleRolloverPanel';
 import CurriculumKbPanel from './CurriculumKbPanel';
 import ProtaVerificationPanel from './ProtaVerificationPanel';
+import SupervisorDashboardTab from '../admin/supervision/SupervisorDashboardTab';
 import { exportToCSV } from '../../lib/exportUtils';
 import SetupChecklistWidget from '../../components/onboarding/SetupChecklistWidget';
 import { useTenant } from '../../foundation/tenant/TenantContext';
@@ -270,6 +271,7 @@ export default function CurriculumDashboard() {
     { id: 'otomatisasi', label: 'Otomatisasi Jadwal', icon: <Settings className="w-5 h-5" /> },
     { id: 'exam', label: 'Manajemen Ujian', icon: <FileText className="w-5 h-5" /> },
     { id: 'prota_verif', label: 'Verifikasi Prota/Promes', icon: <ClipboardCheck className="w-5 h-5" /> },
+    { id: 'supervisi', label: 'Supervisi Guru', icon: <CheckCircle2 className="w-5 h-5" /> },
     { id: 'kb_kurikulum', label: 'Basis Pengetahuan AI (KOSP & CP)', icon: <Sparkles className="w-5 h-5" /> },
     { id: 'rollover', label: 'Rollover Jadwal', icon: <RefreshCw className="w-5 h-5" /> },
   ];
@@ -293,7 +295,7 @@ export default function CurriculumDashboard() {
       <SetupChecklistWidget
         currentRole="curriculum"
         onNavigateTab={setActiveTab}
-        supportedTabs={['waktu', 'master', 'kalender', 'siswa', 'guru', 'beban', 'otomatisasi', 'exam', 'prota_verif', 'kb_kurikulum', 'rollover']}
+        supportedTabs={['waktu', 'master', 'kalender', 'siswa', 'guru', 'beban', 'otomatisasi', 'exam', 'prota_verif', 'supervisi', 'kb_kurikulum', 'rollover']}
       />
 
       <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
@@ -409,6 +411,7 @@ export default function CurriculumDashboard() {
             />
           )}
           {activeTab === 'prota_verif' && <ProtaVerificationPanel isReadOnly={isReadOnly} />}
+          {activeTab === 'supervisi' && <SupervisorDashboardTab roleMode="curriculum" />}
           {activeTab === 'kb_kurikulum' && (
             <CurriculumKbPanel
               knownSubjects={Array.from(new Set(teachingLoads.map((l) => l.subject).filter(Boolean)))}

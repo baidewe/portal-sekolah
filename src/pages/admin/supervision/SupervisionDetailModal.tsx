@@ -1,22 +1,63 @@
-import React, { useState, useEffect } from 'react';
-import { X, CheckCircle, AlertCircle, FileText, Download, ShieldCheck, XCircle } from 'lucide-react';
-import { SupervisionSession } from '../../../domains/supervision/models/SupervisionSession';
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  X,
+  CheckCircle,
+  AlertCircle,
+  FileText,
+  ExternalLink,
+  ShieldCheck,
+  Lock,
+  BookOpen,
+  ClipboardCheck,
+} from 'lucide-react';
+import { SupervisionSession, RecommendationStatus } from '../../../domains/supervision/models/SupervisionSession';
 import { SupervisionService } from '../../../domains/supervision/services/SupervisionService';
 import { SupervisionEvidence } from '../../../domains/supervision/models/SupervisionEvidence';
-import { SUPERVISION_ADMINISTRATION_CHECKLIST, calculateSupervisionScore } from '../../../domains/supervision/models/SupervisionChecklist';
-import { RecommendationStatus } from '../../../domains/supervision/models/SupervisionSession';
+import { SupervisionFollowUp } from '../../../domains/supervision/models/SupervisionFollowUp';
+import {
+  SUPERVISION_ADMINISTRATION_CHECKLIST,
+  calculateSupervisionScore,
+} from '../../../domains/supervision/models/SupervisionChecklist';
 import { SupervisionEvidenceService } from '../../../domains/supervision/services/SupervisionEvidenceService';
 import { SupervisionRepositoryImpl } from '../../../domains/supervision/repositories/SupervisionRepositoryImpl';
 import { SupervisionEvidenceRepositoryImpl } from '../../../domains/supervision/repositories/SupervisionEvidenceRepositoryImpl';
+import { SupervisionFollowUpRepositoryImpl } from '../../../domains/supervision/repositories/SupervisionFollowUpRepositoryImpl';
 import { useAuth } from '../../../contexts/AuthContext';
 import { useTenant } from '../../../foundation/tenant/TenantContext';
+import { getTeacherDocumentsResult } from '../../../domains/teacher/services';
+import { collection, query, where, getDocs } from 'firebase/firestore';
+import { db } from '../../../lib/firebase';
 
-import { SupervisionStatus } from '../../../domains/supervision/models/SupervisionStatus';
+interface SupervisionDetailModalProps {
+  supervision: SupervisionSession;
+  teacherName: string;
+  roleMode?: 'principal' | 'curriculum';
+  isReadOnly?: boolean;
+  onClose: () => void;
+  onUpdate: () => void;
+}
 
-export default function SupervisionDetailModal({ supervision, teacherName, onClose, onUpdate }: any) {
+export default function SupervisionDetailModal({
+  supervision,
+  teacherName,
+  roleMode = 'principal',
+  isReadOnly = false,
+  onClose,
+  onUpdate,
+}: SupervisionDetailModalProps) {
   const { profile } = useAuth();
-  const { tenant } = useTenant();
+  const { activeTenant } = useTenant();
+  const tenantId = activeTenant?.id || supervision.props.tenantId;
+
+  const isCompleted = supervision?.props?.status?.value === 'COMPLETED';
+  const canReviewEvidence = !isReadOnly && !isCompleted;
+  const canScoreAndFinalize = roleMode === 'principal' && !isReadOnly && !isCompleted;
+
   const [evidences, setEvidences] = useState<SupervisionEvidence[]>([]);
+  const [followUps, setFollowUps] = useState<SupervisionFollowUp[]>([]);
+  const [teacherDocs, setTeacherDocs] = useState<any[]>([]);
+  const [protaDocs, setProtaDocs] = useState<any[]>([]);
+  const [sysStats, setSysStats] = useState({ journalCount: 0, attendanceCount: 0, assessmentCount: 0 });
 
   const [activeTab, setActiveTab] = useState<'EVIDENCE' | 'SCORING'>('EVIDENCE');
   const [scores, setScores] = useState<Record<string, number>>(supervision?.props?.observation?.scores || {});
@@ -25,30 +66,81 @@ export default function SupervisionDetailModal({ supervision, teacherName, onClo
     strengths: supervision?.props?.finalFeedback?.strengths?.join('\n') || '',
     weaknesses: supervision?.props?.finalFeedback?.weaknesses?.join('\n') || '',
     recommendations: supervision?.props?.finalFeedback?.recommendations?.join('\n') || '',
-    recommendationStatus: supervision?.props?.finalFeedback?.recommendationStatus || 'CONTINUE' as RecommendationStatus,
+    recommendationStatus: (supervision?.props?.finalFeedback?.recommendationStatus ||
+      'CONTINUE') as RecommendationStatus,
   });
 
   const [loading, setLoading] = useState(true);
   const [processing, setProcessing] = useState(false);
 
-  const supervisionRepo = new SupervisionRepositoryImpl();
-  const evidenceRepo = new SupervisionEvidenceRepositoryImpl();
-  const evidenceService = new SupervisionEvidenceService(evidenceRepo, supervisionRepo);
+  const supervisionRepo = useMemo(() => new SupervisionRepositoryImpl(), []);
+  const evidenceRepo = useMemo(() => new SupervisionEvidenceRepositoryImpl(), []);
+  const followUpRepo = useMemo(() => new SupervisionFollowUpRepositoryImpl(), []);
+  const evidenceService = useMemo(
+    () => new SupervisionEvidenceService(evidenceRepo, supervisionRepo),
+    [evidenceRepo, supervisionRepo]
+  );
+  const supervisionService = useMemo(
+    () => new SupervisionService(supervisionRepo, evidenceRepo, followUpRepo),
+    [supervisionRepo, evidenceRepo, followUpRepo]
+  );
 
   const loadEvidences = async () => {
+    if (!tenantId || !supervision?.props?.id) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
-      const res = await evidenceService.getEvidencesBySupervision(tenant!.id, supervision.props.id);
+      const teacherId = supervision.props.teacherId;
+      const [res, docsRes, protaSnap, attSnap, assSnap, fuRes] = await Promise.all([
+        evidenceService.getEvidencesBySupervision(tenantId, supervision.props.id),
+        getTeacherDocumentsResult(teacherId),
+        getDocs(query(collection(db, 'prota_promes'), where('teacherId', '==', teacherId))).catch(() => null),
+        getDocs(query(collection(db, 'attendance_sessions'), where('teacherId', '==', teacherId))).catch(() => null),
+        getDocs(query(collection(db, 'academic_assessments'), where('teacherId', '==', teacherId))).catch(() => null),
+        supervisionService.getFollowUps(tenantId, supervision.props.id).catch(() => null),
+      ]);
+
       if (res.isSuccess) {
-        setEvidences(res.getValue()!);
+        setEvidences(res.getValue() || []);
       }
-      
-      // If status is SUBMITTED or RESUBMITTED, change it to UNDER_REVIEW automatically
-      if (supervision.props.status.value === 'SUBMITTED' || supervision.props.status.value === 'RESUBMITTED') {
-        const { SupervisionService } = await import('../../../domains/supervision/services/SupervisionService');
-        const svc = new SupervisionService(new SupervisionRepositoryImpl());
-        await svc.updateSessionStatus(supervision.props.id, 'UNDER_REVIEW', profile!.uid);
-        onUpdate();
+      if (docsRes.isSuccess) {
+        setTeacherDocs(docsRes.getValue() || []);
+      }
+      if (protaSnap) {
+        setProtaDocs(protaSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })));
+      }
+      const attCount = attSnap ? attSnap.docs.length : 0;
+      const journalCount = attSnap
+        ? attSnap.docs.filter((d) => {
+            const raw = d.data() as any;
+            return Boolean(raw.topic || raw.journal || raw.notes || raw.material);
+          }).length
+        : 0;
+      setSysStats({
+        journalCount: journalCount || attCount,
+        attendanceCount: attCount,
+        assessmentCount: assSnap ? assSnap.docs.length : 0,
+      });
+      if (fuRes && fuRes.isSuccess) {
+        setFollowUps(fuRes.getValue() || []);
+      }
+
+      // If status is SUBMITTED or RESUBMITTED and user can review, transition to UNDER_REVIEW automatically
+      if (
+        canReviewEvidence &&
+        profile?.uid &&
+        (supervision.props.status.value === 'SUBMITTED' || supervision.props.status.value === 'RESUBMITTED')
+      ) {
+        const transRes = await supervisionService.updateSessionStatus(
+          supervision.props.id,
+          'UNDER_REVIEW',
+          profile.uid
+        );
+        if (transRes.isSuccess) {
+          onUpdate();
+        }
       }
     } catch (e) {
       console.error(e);
@@ -59,136 +151,144 @@ export default function SupervisionDetailModal({ supervision, teacherName, onClo
 
   useEffect(() => {
     loadEvidences();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [supervision.props.id, tenantId]);
 
-  const handleReviewEvidence = async (itemCode: string, status: 'APPROVED' | 'REVISION_REQUIRED' | 'REJECTED', notes: string = '') => {
+  const handleReviewEvidence = async (
+    itemCode: string,
+    status: 'APPROVED' | 'REVISION_REQUIRED' | 'REJECTED',
+    notes: string = ''
+  ) => {
+    if (!canReviewEvidence || !profile?.uid) return;
     setProcessing(true);
     try {
       const command = {
-        tenantId: tenant!.id,
-        supervisionId: supervision.props.id,
+        tenantId,
+        supervisionId: supervision.props.id!,
         itemCode,
-        reviewerId: profile!.uid,
+        reviewerId: profile.uid,
         status,
-        notes
+        notes,
       };
-      const res = await evidenceService.reviewEvidence(command as any);
+      const res = await evidenceService.reviewEvidence(command);
       if (res.isFailure) {
-         alert('Gagal mereview bukti: ' + (res as any).getError());
+        alert('Gagal mereview bukti: ' + (res as any).getError());
       } else {
-         await loadEvidences();
+        await loadEvidences();
       }
     } catch (e) {
       console.error(e);
-      alert('Terjadi kesalahan.');
+      alert('Terjadi kesalahan saat menyimpan review.');
     } finally {
       setProcessing(false);
     }
   };
 
-  
   const handleSaveScoring = async () => {
+    if (!canScoreAndFinalize || !profile?.uid) return;
     try {
       setProcessing(true);
-      const svc = new SupervisionService(new SupervisionRepositoryImpl());
-      
-      await svc.submitObservation(supervision.props.id, {
-        rubricId: 'ADMIN-01',
-        scores,
-        notes: ''
-      }, profile!.uid || 'system');
-      
       const calculated = calculateSupervisionScore(scores);
-      
+
       const feedbackData = {
         summary: finalFeedback.summary,
         strengths: finalFeedback.strengths.split('\n').filter((s: string) => s.trim()),
         weaknesses: finalFeedback.weaknesses.split('\n').filter((s: string) => s.trim()),
         recommendations: finalFeedback.recommendations.split('\n').filter((s: string) => s.trim()),
-        recommendationStatus: finalFeedback.recommendationStatus
+        recommendationStatus: finalFeedback.recommendationStatus,
       };
-      
-      await svc.submitFinalFeedback(supervision.props.id, feedbackData, profile!.uid || 'system');
-      await svc.submitFinalResult(supervision.props.id, calculated, profile!.uid || 'system');
-      
-      alert('Penilaian berhasil disimpan.');
+
+      const r1 = await supervisionService.submitObservation(
+        supervision.props.id!,
+        { rubricId: 'ADMIN-01', scores, notes: '' },
+        profile.uid
+      );
+      if (r1.isFailure) throw new Error((r1 as any).getError());
+
+      const r2 = await supervisionService.submitFinalFeedback(supervision.props.id!, feedbackData, profile.uid);
+      if (r2.isFailure) throw new Error((r2 as any).getError());
+
+      const r3 = await supervisionService.submitFinalResult(supervision.props.id!, calculated, profile.uid);
+      if (r3.isFailure) throw new Error((r3 as any).getError());
+
+      alert('Draft penilaian berhasil disimpan.');
       onUpdate();
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
-      alert('Gagal menyimpan penilaian');
+      alert(e?.message || 'Gagal menyimpan penilaian.');
     } finally {
       setProcessing(false);
     }
   };
 
-  
   const handleFinalize = async () => {
+    if (!canScoreAndFinalize || !profile?.uid) return;
     try {
       setProcessing(true);
-      const svc = new SupervisionService(new SupervisionRepositoryImpl());
-      
       const calculated = calculateSupervisionScore(scores);
-      
+
       const feedbackData = {
         summary: finalFeedback.summary,
         strengths: finalFeedback.strengths.split('\n').filter((s: string) => s.trim()),
         weaknesses: finalFeedback.weaknesses.split('\n').filter((s: string) => s.trim()),
         recommendations: finalFeedback.recommendations.split('\n').filter((s: string) => s.trim()),
-        recommendationStatus: finalFeedback.recommendationStatus
+        recommendationStatus: finalFeedback.recommendationStatus,
       };
-      
-      await svc.submitObservation(supervision.props.id, {
-        rubricId: 'ADMIN-01',
-        scores,
-        notes: ''
-      }, profile!.uid);
 
-      await svc.submitFinalFeedback(supervision.props.id, feedbackData, profile!.uid);
-      await svc.submitFinalResult(supervision.props.id, calculated, profile!.uid);
-      
-      await svc.finalizeSupervision(supervision.props.id, profile!.uid);
-      
+      const rObs = await supervisionService.submitObservation(
+        supervision.props.id!,
+        { rubricId: 'ADMIN-01', scores, notes: '' },
+        profile.uid
+      );
+      if (rObs.isFailure) throw new Error((rObs as any).getError());
+
+      const rFb = await supervisionService.submitFinalFeedback(supervision.props.id!, feedbackData, profile.uid);
+      if (rFb.isFailure) throw new Error((rFb as any).getError());
+
+      const rRes = await supervisionService.submitFinalResult(supervision.props.id!, calculated, profile.uid);
+      if (rRes.isFailure) throw new Error((rRes as any).getError());
+
+      const rFin = await supervisionService.finalizeSupervision(supervision.props.id!, profile.uid);
+      if (rFin.isFailure) {
+        alert('Finalisasi gagal: ' + (rFin as any).getError());
+        return;
+      }
+
       alert('Supervisi berhasil difinalisasi.');
       onUpdate();
       onClose();
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
-      alert('Gagal finalisasi');
+      alert(e?.message || 'Gagal finalisasi supervisi.');
     } finally {
       setProcessing(false);
     }
   };
 
-  const handleCompleteSupervision = async () => {
+  const handleMarkFollowUpDone = async (followUpId: string) => {
+    if (roleMode !== 'principal' || isReadOnly) return;
     setProcessing(true);
     try {
-      const { SupervisionService } = await import('../../../domains/supervision/services/SupervisionService');
-      const svc = new SupervisionService(new SupervisionRepositoryImpl());
-      const res = await svc.updateSessionStatus(supervision.props.id, 'COMPLETED', profile!.uid);
+      const res = await supervisionService.updateFollowUpStatus(tenantId, followUpId, 'COMPLETED');
       if (res.isFailure) {
-         alert('Tidak dapat menyelesaikan: ' + (res as any).getError());
-         setProcessing(false);
-         return;
+        alert((res as any).getError() || 'Gagal memperbarui tindak lanjut.');
+      } else {
+        await loadEvidences();
+        onUpdate();
       }
-
-      alert('Supervisi Administrasi Selesai!');
-      onUpdate();
-      onClose();
-    } catch (e) {
-      console.error(e);
-      alert('Terjadi kesalahan saat menyelesaikan supervisi.');
     } finally {
       setProcessing(false);
     }
   };
 
-  const requiredItems = SUPERVISION_ADMINISTRATION_CHECKLIST.filter(i => i.required);
-  const isAllRequiredApproved = requiredItems.every(i => {
-     const ev = evidences.find(e => e.props.itemCode === i.code);
-     return ev && ev.props.status === 'APPROVED';
+  const requiredItems = SUPERVISION_ADMINISTRATION_CHECKLIST.filter((i) => i.required);
+  const isAllRequiredApproved = requiredItems.every((i) => {
+    const ev = evidences.find((e) => e.props.itemCode === i.code);
+    return ev && ev.props.status === 'APPROVED';
   });
 
-  const hasAnyRevisionRequired = evidences.some(e => e.props.status === 'REVISION_REQUIRED');
+  const hasAnyRevisionRequired = evidences.some((e) => e.props.status === 'REVISION_REQUIRED');
+  const liveScorePreview = calculateSupervisionScore(scores);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
@@ -196,16 +296,18 @@ export default function SupervisionDetailModal({ supervision, teacherName, onClo
         <div className="flex items-center justify-between p-6 border-b border-gray-100">
           <div>
             <h2 className="text-xl font-bold text-gray-900">Review Kelengkapan Administrasi</h2>
-            <p className="text-sm text-gray-500">Guru: {teacherName}</p>
+            <p className="text-sm text-gray-500">
+              Guru: <strong>{teacherName}</strong> • Mode:{' '}
+              <strong>{roleMode === 'curriculum' ? 'Waka Kurikulum (Verifikator)' : 'Kepala Sekolah (Supervisor)'}</strong>
+            </p>
           </div>
           <button onClick={onClose} className="p-2 hover:bg-gray-100 rounded-full text-gray-500">
             <X className="w-6 h-6" />
           </button>
         </div>
 
-
         {/* TABS */}
-        <div className="border-b border-gray-200 px-6 mt-4">
+        <div className="border-b border-gray-200 px-6 mt-2">
           <nav className="-mb-px flex space-x-8">
             <button
               onClick={() => setActiveTab('EVIDENCE')}
@@ -223,25 +325,30 @@ export default function SupervisionDetailModal({ supervision, teacherName, onClo
                 activeTab === 'SCORING'
                   ? 'border-blue-500 text-blue-600'
                   : 'border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700'
-              } whitespace-nowrap pb-4 px-1 border-b-2 font-medium text-sm`}
+              } whitespace-nowrap pb-4 px-1 border-b-2 font-medium text-sm flex items-center gap-1.5`}
             >
-              Penilaian & Finalisasi
+              {roleMode === 'curriculum' && <Lock className="w-3.5 h-3.5 text-gray-400" />}
+              Penilaian &amp; Finalisasi
             </button>
           </nav>
         </div>
-        
+
         <div className="flex-1 overflow-y-auto p-6 bg-gray-50">
           {loading && <div className="text-center py-12 text-gray-500">Memuat detail bukti administrasi...</div>}
-          
+
           {!loading && activeTab === 'EVIDENCE' && (
             <div className="space-y-4">
-              {SUPERVISION_ADMINISTRATION_CHECKLIST.map(item => {
-                const evidence = evidences.find(e => e.props.itemCode === item.code);
+              {SUPERVISION_ADMINISTRATION_CHECKLIST.map((item) => {
+                const evidence = evidences.find((e) => e.props.itemCode === item.code);
                 return (
-                  <EvidenceReviewCard 
-                    key={item.code} 
-                    item={item} 
-                    evidence={evidence} 
+                  <EvidenceReviewCard
+                    key={item.code}
+                    item={item}
+                    evidence={evidence}
+                    teacherDocs={teacherDocs}
+                    protaDocs={protaDocs}
+                    sysStats={sysStats}
+                    canReview={canReviewEvidence}
                     onReview={handleReviewEvidence}
                     processing={processing}
                   />
@@ -251,25 +358,70 @@ export default function SupervisionDetailModal({ supervision, teacherName, onClo
           )}
 
           {!loading && activeTab === 'SCORING' && (
-            <div className="space-y-8">
+            <div className="space-y-6">
+              {roleMode === 'curriculum' && (
+                <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex items-start gap-3 text-sm text-amber-900">
+                  <Lock className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold">Wewenang Penilaian Akhir &amp; Finalisasi — Kepala Sekolah (RBAC)</p>
+                    <p className="text-xs mt-0.5">
+                      Waka Kurikulum bertugas memverifikasi kelengkapan bukti administrasi pada tab{' '}
+                      <strong>Pemeriksaan Bukti</strong>. Penetapan skor rubrik akhir dan finalisasi supervisi dilakukan
+                      oleh Kepala Sekolah.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* Live Score Preview */}
+              <div className="bg-white border border-gray-200 rounded-xl p-4 flex items-center justify-between">
+                <div>
+                  <p className="text-xs text-gray-500 uppercase font-semibold">Estimasi Skor Rubrik</p>
+                  <p className="text-sm text-gray-600">
+                    Total Poin: {liveScorePreview.totalScore} / {liveScorePreview.maxScore}
+                  </p>
+                </div>
+                <div className="text-right">
+                  <p className="text-2xl font-bold text-blue-700">{liveScorePreview.percentage.toFixed(1)}%</p>
+                  <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700">
+                    {liveScorePreview.category}
+                  </span>
+                </div>
+              </div>
+
               {/* SCORING FORM */}
               <div className="bg-white border border-gray-200 rounded-xl p-5 shadow-sm">
-                <h4 className="font-bold text-gray-900 mb-4">Penilaian Rubrik</h4>
+                <h4 className="font-bold text-gray-900 mb-4">Penilaian Rubrik (Skala 1–4)</h4>
                 <div className="space-y-4">
-                  {SUPERVISION_ADMINISTRATION_CHECKLIST.map((item, idx) => (
-                    <div key={idx} className="flex flex-col sm:flex-row sm:items-center justify-between border-b pb-3 border-gray-100 last:border-0 last:pb-0">
+                  {SUPERVISION_ADMINISTRATION_CHECKLIST.map((item) => (
+                    <div
+                      key={item.code}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between border-b pb-3 border-gray-100 last:border-0 last:pb-0"
+                    >
                       <div className="mb-2 sm:mb-0">
-                        <p className="font-semibold text-sm">{item.label}</p>
-                        <p className="text-xs text-gray-500">{item.description} (Bobot: {item.weight})</p>
+                        <p className="font-semibold text-sm">
+                          <span className="font-mono text-xs text-gray-500 mr-1.5">{item.code}</span>
+                          {item.label}
+                          {item.required && <span className="ml-2 text-[10px] text-red-600 font-bold">WAJIB</span>}
+                        </p>
+                        <p className="text-xs text-gray-500">
+                          {item.description} (Bobot: {item.weight})
+                        </p>
                       </div>
                       <select
                         value={scores[item.code] || ''}
-                        onChange={e => setScores({...scores, [item.code]: Number(e.target.value)})}
-                        className="border border-gray-300 rounded p-1 text-sm w-24 focus:border-blue-500 outline-none"
-                        disabled={supervision?.props?.status?.value === 'COMPLETED'}
+                        onChange={(e) => setScores({ ...scores, [item.code]: Number(e.target.value) })}
+                        className="border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm w-28 focus:border-blue-500 outline-none disabled:bg-gray-100"
+                        disabled={!canScoreAndFinalize}
                       >
-                        <option value="" disabled>Skor</option>
-                        {[1,2,3,4].map(s => <option key={s} value={s}>{s}</option>)}
+                        <option value="" disabled>
+                          Skor
+                        </option>
+                        {[1, 2, 3, 4].map((s) => (
+                          <option key={s} value={s}>
+                            {s} - {s === 4 ? 'Sangat Baik' : s === 3 ? 'Baik' : s === 2 ? 'Cukup' : 'Kurang'}
+                          </option>
+                        ))}
                       </select>
                     </div>
                   ))}
@@ -278,46 +430,52 @@ export default function SupervisionDetailModal({ supervision, teacherName, onClo
 
               {/* FEEDBACK & RECOMMENDATION */}
               <div className="bg-white border border-gray-200 rounded-xl p-5 shadow-sm space-y-4">
-                <h4 className="font-bold text-gray-900 mb-4">Kesimpulan & Rekomendasi</h4>
-                
+                <h4 className="font-bold text-gray-900 mb-2">Kesimpulan &amp; Rekomendasi</h4>
+
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">Catatan Kesimpulan</label>
                   <textarea
                     value={finalFeedback.summary}
-                    onChange={e => setFinalFeedback({...finalFeedback, summary: e.target.value})}
-                    className="w-full border border-gray-300 rounded p-2 text-sm h-20 outline-none focus:border-blue-500"
-                    disabled={supervision?.props?.status?.value === 'COMPLETED'}
+                    onChange={(e) => setFinalFeedback({ ...finalFeedback, summary: e.target.value })}
+                    className="w-full border border-gray-300 rounded-lg p-2.5 text-sm h-20 outline-none focus:border-blue-500 disabled:bg-gray-100"
+                    disabled={!canScoreAndFinalize}
                   />
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Kekuatan (Pisahkan dengan baris baru)</label>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                      Kekuatan (Pisahkan dengan baris baru)
+                    </label>
                     <textarea
                       value={finalFeedback.strengths}
-                      onChange={e => setFinalFeedback({...finalFeedback, strengths: e.target.value})}
-                      className="w-full border border-gray-300 rounded p-2 text-sm h-24 outline-none focus:border-blue-500"
-                      disabled={supervision?.props?.status?.value === 'COMPLETED'}
+                      onChange={(e) => setFinalFeedback({ ...finalFeedback, strengths: e.target.value })}
+                      className="w-full border border-gray-300 rounded-lg p-2.5 text-sm h-24 outline-none focus:border-blue-500 disabled:bg-gray-100"
+                      disabled={!canScoreAndFinalize}
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Area Perbaikan (Pisahkan dengan baris baru)</label>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">
+                      Area Perbaikan (Pisahkan dengan baris baru)
+                    </label>
                     <textarea
                       value={finalFeedback.weaknesses}
-                      onChange={e => setFinalFeedback({...finalFeedback, weaknesses: e.target.value})}
-                      className="w-full border border-gray-300 rounded p-2 text-sm h-24 outline-none focus:border-blue-500"
-                      disabled={supervision?.props?.status?.value === 'COMPLETED'}
+                      onChange={(e) => setFinalFeedback({ ...finalFeedback, weaknesses: e.target.value })}
+                      className="w-full border border-gray-300 rounded-lg p-2.5 text-sm h-24 outline-none focus:border-blue-500 disabled:bg-gray-100"
+                      disabled={!canScoreAndFinalize}
                     />
                   </div>
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Rekomendasi / Tindak Lanjut (Pisahkan dengan baris baru)</label>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    Rekomendasi / Tindak Lanjut (Pisahkan dengan baris baru)
+                  </label>
                   <textarea
                     value={finalFeedback.recommendations}
-                    onChange={e => setFinalFeedback({...finalFeedback, recommendations: e.target.value})}
-                    className="w-full border border-gray-300 rounded p-2 text-sm h-24 outline-none focus:border-blue-500"
-                    disabled={supervision?.props?.status?.value === 'COMPLETED'}
+                    onChange={(e) => setFinalFeedback({ ...finalFeedback, recommendations: e.target.value })}
+                    className="w-full border border-gray-300 rounded-lg p-2.5 text-sm h-24 outline-none focus:border-blue-500 disabled:bg-gray-100"
+                    disabled={!canScoreAndFinalize}
                   />
                 </div>
 
@@ -325,9 +483,11 @@ export default function SupervisionDetailModal({ supervision, teacherName, onClo
                   <label className="block text-sm font-medium text-gray-700 mb-1">Status Rekomendasi</label>
                   <select
                     value={finalFeedback.recommendationStatus}
-                    onChange={e => setFinalFeedback({...finalFeedback, recommendationStatus: e.target.value as any})}
-                    className="w-full border border-gray-300 rounded p-2 text-sm outline-none focus:border-blue-500"
-                    disabled={supervision?.props?.status?.value === 'COMPLETED'}
+                    onChange={(e) =>
+                      setFinalFeedback({ ...finalFeedback, recommendationStatus: e.target.value as any })
+                    }
+                    className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-blue-500 disabled:bg-gray-100"
+                    disabled={!canScoreAndFinalize}
                   >
                     <option value="CONTINUE">Lanjutkan Kinerja (Tidak Butuh Tindak Lanjut Khusus)</option>
                     <option value="IMPROVEMENT_REQUIRED">Perlu Peningkatan Mandiri</option>
@@ -335,14 +495,14 @@ export default function SupervisionDetailModal({ supervision, teacherName, onClo
                   </select>
                 </div>
 
-                {supervision?.props?.status?.value !== 'COMPLETED' && (
+                {canScoreAndFinalize && (
                   <div className="pt-4 flex justify-end gap-3">
                     <button
                       onClick={handleSaveScoring}
                       disabled={processing}
                       className="px-4 py-2 bg-blue-50 text-blue-700 font-medium rounded-lg hover:bg-blue-100 disabled:opacity-50"
                     >
-                      Simpan Penilaian
+                      Simpan Draft Penilaian
                     </button>
                     <button
                       onClick={handleFinalize}
@@ -353,43 +513,88 @@ export default function SupervisionDetailModal({ supervision, teacherName, onClo
                     </button>
                   </div>
                 )}
-                {supervision?.props?.status?.value === 'COMPLETED' && (
+
+                {isCompleted && (
                   <div className="pt-4 p-4 bg-green-50 border border-green-200 rounded-lg">
                     <p className="font-semibold text-green-800">Supervisi telah difinalisasi</p>
-                    <p className="text-sm text-green-700 mt-1">Skor Akhir: {supervision.props.finalResult?.percentage.toFixed(2)}% ({supervision.props.finalResult?.category})</p>
+                    {supervision.props.finalResult && (
+                      <p className="text-sm text-green-700 mt-1">
+                        Skor Akhir: {supervision.props.finalResult.percentage.toFixed(1)}% (
+                        {supervision.props.finalResult.category})
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
+
+              {/* Daftar Tindak Lanjut */}
+              {followUps.length > 0 && (
+                <div className="bg-white border border-gray-200 rounded-xl p-5 shadow-sm">
+                  <h4 className="font-bold text-gray-900 mb-3 flex items-center gap-2">
+                    <ClipboardCheck className="w-5 h-5 text-indigo-600" />
+                    Daftar Tindak Lanjut ({followUps.length})
+                  </h4>
+                  <div className="divide-y divide-gray-100">
+                    {followUps.map((fu) => (
+                      <div key={fu.props.id} className="py-3 flex items-center justify-between gap-4">
+                        <div>
+                          <p className="text-sm font-medium text-gray-900">{fu.props.target}</p>
+                          <p className="text-xs text-gray-500">
+                            Tenggat: {new Date(fu.props.dueDate).toLocaleDateString('id-ID')} • Status:{' '}
+                            <strong>{fu.props.status}</strong>
+                          </p>
+                        </div>
+                        {roleMode === 'principal' && !isReadOnly && fu.props.status !== 'COMPLETED' && (
+                          <button
+                            onClick={() => handleMarkFollowUpDone(fu.props.id!)}
+                            disabled={processing}
+                            className="px-3 py-1.5 bg-emerald-600 text-white text-xs font-semibold rounded-lg hover:bg-emerald-700 disabled:opacity-50"
+                          >
+                            Tandai Selesai
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
-        <div className="p-6 border-t border-gray-100 bg-white flex items-center justify-between">
 
+        <div className="p-6 border-t border-gray-100 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="text-sm">
             {hasAnyRevisionRequired ? (
-               <span className="text-red-600 font-medium flex items-center"><AlertCircle className="w-4 h-4 mr-1"/> Beberapa item perlu revisi. Guru harus resubmit.</span>
+              <span className="text-red-600 font-medium flex items-center">
+                <AlertCircle className="w-4 h-4 mr-1" /> Beberapa item perlu revisi. Guru harus resubmit.
+              </span>
             ) : isAllRequiredApproved ? (
-               <span className="text-emerald-600 font-medium flex items-center"><CheckCircle className="w-4 h-4 mr-1"/> Semua syarat wajib terpenuhi.</span>
+              <span className="text-emerald-600 font-medium flex items-center">
+                <CheckCircle className="w-4 h-4 mr-1" /> Semua bukti wajib telah disetujui.
+              </span>
             ) : (
-               <span className="text-gray-500 font-medium">Belum semua syarat wajib disetujui.</span>
+              <span className="text-gray-500 font-medium">Belum semua bukti wajib disetujui.</span>
             )}
           </div>
-          <div className="flex space-x-3">
-            <button 
+          <div className="flex space-x-3 justify-end">
+            <button
               onClick={onClose}
-              className="px-6 py-2 border border-gray-300 rounded-lg text-gray-700 font-medium hover:bg-gray-50"
+              className="px-5 py-2 border border-gray-300 rounded-lg text-gray-700 font-medium hover:bg-gray-50"
             >
               Tutup
             </button>
-            
-            {hasAnyRevisionRequired && !isAllRequiredApproved && (
-              <button 
+
+            {canReviewEvidence && hasAnyRevisionRequired && !isAllRequiredApproved && (
+              <button
                 onClick={async () => {
+                  if (!profile?.uid) return;
                   setProcessing(true);
                   try {
-                    const { SupervisionService } = await import('../../../domains/supervision/services/SupervisionService');
-                    const svc = new SupervisionService(new SupervisionRepositoryImpl());
-                    const res = await svc.updateSessionStatus(supervision.props.id, 'REVISION_REQUIRED', profile!.uid);
+                    const res = await supervisionService.updateSessionStatus(
+                      supervision.props.id!,
+                      'REVISION_REQUIRED',
+                      profile.uid
+                    );
                     if (res.isSuccess) {
                       alert('Permintaan revisi telah dikirim ke guru.');
                       onUpdate();
@@ -404,23 +609,22 @@ export default function SupervisionDetailModal({ supervision, teacherName, onClo
                   }
                 }}
                 disabled={processing}
-                className="px-6 py-2 rounded-lg font-medium text-white bg-yellow-600 hover:bg-yellow-700 flex items-center disabled:opacity-50"
+                className="px-5 py-2 rounded-lg font-medium text-white bg-yellow-600 hover:bg-yellow-700 flex items-center disabled:opacity-50"
               >
-                <AlertCircle className="w-5 h-5 mr-2" />
+                <AlertCircle className="w-4 h-4 mr-2" />
                 Kirim Permintaan Revisi
               </button>
             )}
 
-            {activeTab === 'EVIDENCE' && <button 
-              onClick={handleCompleteSupervision}
-              disabled={!isAllRequiredApproved || processing || hasAnyRevisionRequired}
-              className={`px-6 py-2 rounded-lg font-medium text-white flex items-center ${
-                !isAllRequiredApproved || processing || hasAnyRevisionRequired ? 'bg-gray-300 cursor-not-allowed' : 'bg-green-600 hover:bg-green-700'
-              }`}
-            >
-              <ShieldCheck className="w-5 h-5 mr-2" />
-              Selesaikan Supervisi
-            </button>}
+            {activeTab === 'EVIDENCE' && canScoreAndFinalize && isAllRequiredApproved && !hasAnyRevisionRequired && (
+              <button
+                onClick={() => setActiveTab('SCORING')}
+                className="px-5 py-2 rounded-lg font-medium text-white bg-green-600 hover:bg-green-700 flex items-center"
+              >
+                <ShieldCheck className="w-4 h-4 mr-2" />
+                Lanjut ke Penilaian &amp; Finalisasi
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -428,14 +632,84 @@ export default function SupervisionDetailModal({ supervision, teacherName, onClo
   );
 }
 
-function EvidenceReviewCard({ item, evidence, onReview, processing }: any) {
+function EvidenceReviewCard({
+  item,
+  evidence,
+  teacherDocs,
+  protaDocs,
+  sysStats,
+  canReview,
+  onReview,
+  processing,
+}: any) {
   const [feedback, setFeedback] = useState('');
   const [isReviewing, setIsReviewing] = useState(false);
-  
+
   const status = evidence?.props?.status || 'MISSING';
   const hasEvidence = !!evidence?.props?.sourceId;
   const isApproved = status === 'APPROVED';
-  
+
+  const resolveEvidenceDisplay = () => {
+    if (!evidence?.props?.sourceId) return null;
+    const { sourceType, sourceId } = evidence.props;
+
+    if (sourceType === 'DOCUMENT') {
+      if (sourceId.startsWith('prota:')) {
+        const pid = sourceId.slice('prota:'.length);
+        const found = protaDocs.find((p: any) => p.id === pid);
+        return {
+          title: found
+            ? `Prota/Promes ${found.subject || ''} (${found.className || 'Umum'})`
+            : `Prota/Promes ID: ${pid}`,
+          subtitle: found
+            ? `Status Kurikulum: ${found.status === 'VERIFIED' ? 'DISAHKAN (VERIFIED)' : found.status || 'DRAFT'} • ${
+                Array.isArray(found.materials) ? found.materials.length : 0
+              } bab`
+            : 'Dokumen Prota/Promes',
+          url: null,
+          isProta: true,
+        };
+      }
+      const docMatch = teacherDocs.find((d: any) => d.id === sourceId);
+      return {
+        title: docMatch ? `${docMatch.judul || docMatch.title}` : `Dokumen ID: ${sourceId}`,
+        subtitle: docMatch
+          ? `${docMatch.jenis || docMatch.type || 'Dokumen'} • Kelas ${docMatch.className || 'Umum'}${
+              docMatch.subject ? ` • ${docMatch.subject}` : ''
+            }`
+          : 'Dokumen Arsip Guru',
+        url: docMatch?.fileUrl || docMatch?.url || null,
+        isProta: false,
+      };
+    }
+
+    if (sourceType === 'SYSTEM_RECORD') {
+      const statsText =
+        item.code === 'PEL-01'
+          ? `${sysStats.journalCount} entri Jurnal Mengajar tercatat`
+          : item.code === 'PEL-02'
+          ? `${sysStats.attendanceCount} sesi Daftar Hadir Siswa tercatat`
+          : item.code === 'ASE-03'
+          ? `${sysStats.assessmentCount} sesi Penilaian Siswa tercatat`
+          : 'Data aktivitas sistem tercatat di EduOS';
+      return {
+        title: `Rekaman Sistem EduOS — ${statsText}`,
+        subtitle: 'Terverifikasi otomatis dari database operasional guru',
+        url: null,
+        isProta: false,
+      };
+    }
+
+    return {
+      title: `"${sourceId}"`,
+      subtitle: 'Catatan Langsung Guru (Manual Entry)',
+      url: null,
+      isProta: false,
+    };
+  };
+
+  const display = resolveEvidenceDisplay();
+
   const handleAction = (newStatus: 'APPROVED' | 'REVISION_REQUIRED' | 'REJECTED') => {
     if ((newStatus === 'REVISION_REQUIRED' || newStatus === 'REJECTED') && !feedback.trim()) {
       alert('Mohon isi catatan / alasan penolakan atau revisi.');
@@ -443,28 +717,42 @@ function EvidenceReviewCard({ item, evidence, onReview, processing }: any) {
     }
     onReview(item.code, newStatus, feedback);
     setIsReviewing(false);
+    setFeedback('');
   };
 
   return (
     <div className="bg-white border border-gray-200 rounded-xl p-5 flex flex-col md:flex-row gap-6 shadow-sm">
       <div className="flex-1">
         <div className="flex items-center space-x-2 mb-1">
+          <span className="text-[11px] font-mono bg-gray-100 text-gray-600 px-1.5 py-0.5 rounded">{item.code}</span>
           <h4 className="font-bold text-gray-900">{item.label}</h4>
-          {item.required && <span className="text-xs bg-red-100 text-red-700 px-2 py-0.5 rounded-full font-medium">Wajib</span>}
+          {item.required && (
+            <span className="text-xs bg-red-100 text-red-700 px-2 py-0.5 rounded-full font-medium">Wajib</span>
+          )}
         </div>
         <p className="text-sm text-gray-500 mb-3">{item.description}</p>
-        
-        {hasEvidence ? (
+
+        {hasEvidence && display ? (
           <div className="flex items-start p-3 bg-blue-50/50 border border-blue-100 rounded-lg">
-            <FileText className="w-5 h-5 text-blue-500 mr-3 flex-shrink-0" />
-            <div>
-              <p className="text-sm font-medium text-blue-900 break-all">{evidence.props.sourceId}</p>
-              <p className="text-xs text-blue-600 mt-0.5 uppercase tracking-wide">Tipe: {evidence.props.sourceType}</p>
+            {display.isProta ? (
+              <BookOpen className="w-5 h-5 text-blue-600 mr-3 flex-shrink-0 mt-0.5" />
+            ) : (
+              <FileText className="w-5 h-5 text-blue-500 mr-3 flex-shrink-0 mt-0.5" />
+            )}
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-medium text-blue-950 break-words">{display.title}</p>
+              <p className="text-xs text-blue-700 mt-0.5">{display.subtitle}</p>
             </div>
-            {evidence.props.sourceType === 'DOCUMENT' && (
-              <button className="ml-auto text-blue-600 hover:text-blue-800 p-2">
-                <Download className="w-4 h-4" />
-              </button>
+            {display.url && (
+              <a
+                href={display.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="ml-3 text-blue-600 hover:text-blue-800 p-1.5 rounded-lg hover:bg-blue-100 shrink-0"
+                title="Buka berkas"
+              >
+                <ExternalLink className="w-4 h-4" />
+              </a>
             )}
           </div>
         ) : (
@@ -475,13 +763,13 @@ function EvidenceReviewCard({ item, evidence, onReview, processing }: any) {
 
         {evidence?.props?.reviewerNotes && !isReviewing && (
           <div className="mt-3 p-3 bg-yellow-50 border border-yellow-100 rounded-lg text-sm text-yellow-800">
-            <strong>Catatan Anda (Terakhir):</strong> {evidence.props.reviewerNotes}
+            <strong>Catatan Review Terakhir:</strong> {evidence.props.reviewerNotes}
           </div>
         )}
-        
+
         {evidence?.props?.reviewHistory && evidence.props.reviewHistory.length > 0 && (
           <div className="mt-3">
-            <button 
+            <button
               onClick={() => {
                 const el = document.getElementById(`history-${evidence.props.id}`);
                 if (el) el.classList.toggle('hidden');
@@ -497,7 +785,9 @@ function EvidenceReviewCard({ item, evidence, onReview, processing }: any) {
                     <span className="font-semibold">Iterasi #{hist.iteration || idx + 1}</span>
                     <span>{new Date(hist.timestamp).toLocaleDateString('id-ID')}</span>
                   </div>
-                  <div className="font-medium mb-1"><EvidenceBadge status={hist.status} /></div>
+                  <div className="font-medium mb-1">
+                    <EvidenceBadge status={hist.status} />
+                  </div>
                   <p className="text-gray-700">{hist.notes || '-'}</p>
                 </div>
               ))}
@@ -511,11 +801,11 @@ function EvidenceReviewCard({ item, evidence, onReview, processing }: any) {
           <p className="text-xs text-gray-500 uppercase font-semibold mb-1">Status Pemeriksaan</p>
           <EvidenceBadge status={status} />
         </div>
-        
-        {hasEvidence && !isApproved && status !== 'REVISION_REQUIRED' && status !== 'REJECTED' && (
+
+        {canReview && hasEvidence && !isApproved && status !== 'REVISION_REQUIRED' && status !== 'REJECTED' && (
           <div className="flex-1 flex flex-col justify-end space-y-2">
             {!isReviewing ? (
-              <button 
+              <button
                 onClick={() => setIsReviewing(true)}
                 className="w-full py-2 bg-blue-50 text-blue-700 font-medium text-sm rounded-lg hover:bg-blue-100"
               >
@@ -523,21 +813,21 @@ function EvidenceReviewCard({ item, evidence, onReview, processing }: any) {
               </button>
             ) : (
               <div className="space-y-3 mt-auto">
-                <textarea 
+                <textarea
                   value={feedback}
-                  onChange={e => setFeedback(e.target.value)}
+                  onChange={(e) => setFeedback(e.target.value)}
                   placeholder="Catatan opsional / alasan perbaikan..."
                   className="w-full text-sm border border-gray-300 rounded-lg p-2 h-20 resize-none outline-none focus:border-blue-500"
                 />
                 <div className="grid grid-cols-2 gap-2">
-                  <button 
+                  <button
                     onClick={() => handleAction('APPROVED')}
                     disabled={processing}
                     className="py-1.5 bg-green-100 text-green-700 hover:bg-green-200 font-medium text-sm rounded-md"
                   >
                     Setujui
                   </button>
-                  <button 
+                  <button
                     onClick={() => handleAction('REVISION_REQUIRED')}
                     disabled={processing}
                     className="py-1.5 bg-yellow-100 text-yellow-700 hover:bg-yellow-200 font-medium text-sm rounded-md"
@@ -545,7 +835,7 @@ function EvidenceReviewCard({ item, evidence, onReview, processing }: any) {
                     Revisi
                   </button>
                 </div>
-                <button 
+                <button
                   onClick={() => setIsReviewing(false)}
                   className="w-full py-1 text-gray-500 text-xs hover:text-gray-700"
                 >
@@ -561,16 +851,18 @@ function EvidenceReviewCard({ item, evidence, onReview, processing }: any) {
 }
 
 function EvidenceBadge({ status }: { status: string }) {
-  const map: Record<string, { color: string, label: string }> = {
-    'MISSING': { color: 'bg-gray-100 text-gray-500', label: 'Belum Lampirkan' },
-    'DRAFT': { color: 'bg-blue-100 text-blue-700', label: 'Telah Lampirkan (Draft)' },
-    'SUBMITTED': { color: 'bg-indigo-100 text-indigo-700', label: 'Terkirim (Menunggu)' },
-    'UNDER_REVIEW': { color: 'bg-yellow-100 text-yellow-700', label: 'Sedang Review' },
-    'REVISION_REQUIRED': { color: 'bg-red-100 text-red-700', label: 'Perlu Revisi' },
-    'RESUBMITTED': { color: 'bg-indigo-100 text-indigo-700', label: 'Dikirim Ulang' },
-    'APPROVED': { color: 'bg-green-100 text-green-700', label: 'Disetujui' },
-    'REJECTED': { color: 'bg-red-100 text-red-700', label: 'Ditolak' },
+  const map: Record<string, { color: string; label: string }> = {
+    MISSING: { color: 'bg-gray-100 text-gray-500', label: 'Belum Lampirkan' },
+    DRAFT: { color: 'bg-blue-100 text-blue-700', label: 'Telah Lampirkan (Draft)' },
+    SUBMITTED: { color: 'bg-indigo-100 text-indigo-700', label: 'Terkirim (Menunggu)' },
+    UNDER_REVIEW: { color: 'bg-yellow-100 text-yellow-700', label: 'Sedang Review' },
+    REVISION_REQUIRED: { color: 'bg-red-100 text-red-700', label: 'Perlu Revisi' },
+    RESUBMITTED: { color: 'bg-indigo-100 text-indigo-700', label: 'Dikirim Ulang' },
+    APPROVED: { color: 'bg-green-100 text-green-700', label: 'Disetujui' },
+    REJECTED: { color: 'bg-red-100 text-red-700', label: 'Ditolak' },
   };
   const config = map[status] || { color: 'bg-gray-100 text-gray-500', label: status };
-  return <span className={`px-2.5 py-1 rounded-md text-xs font-semibold block w-max ${config.color}`}>{config.label}</span>;
+  return (
+    <span className={`px-2.5 py-1 rounded-md text-xs font-semibold block w-max ${config.color}`}>{config.label}</span>
+  );
 }

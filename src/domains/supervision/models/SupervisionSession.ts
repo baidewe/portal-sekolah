@@ -57,13 +57,20 @@ export interface SupervisionSessionProps {
 export class SupervisionSession {
   private constructor(public props: SupervisionSessionProps) {}
 
-  public static create(props: Omit<SupervisionSessionProps, 'createdAt' | 'updatedAt' | 'status'> & { id?: string, status?: SupervisionStatus }): SupervisionSession {
+  public static create(
+    props: Omit<SupervisionSessionProps, 'createdAt' | 'updatedAt' | 'status'> & {
+      id?: string;
+      status?: SupervisionStatus;
+      createdAt?: number;
+      updatedAt?: number;
+    }
+  ): SupervisionSession {
     const now = Date.now();
     return new SupervisionSession({
       ...props,
-      status: props.status || SupervisionStatus.create('DRAFT'),
-      createdAt: now,
-      updatedAt: now
+      status: props.status || SupervisionStatus.create('SCHEDULED'),
+      createdAt: props.createdAt ?? now,
+      updatedAt: props.updatedAt ?? now
     });
   }
   
@@ -73,7 +80,7 @@ export class SupervisionSession {
     
     // Status machine validation
     const validTransitions: Record<SupervisionStatusType, SupervisionStatusType[]> = {
-      'DRAFT': ['SCHEDULED', 'CANCELLED'],
+      'DRAFT': ['SCHEDULED', 'SUBMITTED', 'CANCELLED'],
       'SCHEDULED': ['SUBMITTED', 'CANCELLED'],
       'SUBMITTED': ['UNDER_REVIEW', 'CANCELLED'],
       'UNDER_REVIEW': ['REVISION_REQUIRED', 'COMPLETED', 'CANCELLED'],

@@ -38,6 +38,17 @@ export class SupervisionService {
 
   async createSupervision(command: CreateSupervisionCommand): Promise<Result<SupervisionSession>> {
     try {
+      const existing = await this.repo.findByPeriod(command.tenantId, command.academicYearId, command.semesterId);
+      const activeDup = existing.find(
+        (s) =>
+          s.props.teacherId === command.teacherId &&
+          s.props.type.value === command.type &&
+          s.props.status.value !== 'CANCELLED'
+      );
+      if (activeDup) {
+        return fail('Guru ini sudah memiliki jadwal supervisi aktif pada periode akademik tersebut.');
+      }
+
       const session = SupervisionSession.create({
         tenantId: command.tenantId,
         academicYearId: command.academicYearId,
@@ -45,6 +56,7 @@ export class SupervisionService {
         principalId: command.principalId,
         teacherId: command.teacherId,
         scheduledDate: command.scheduledDate,
+        status: SupervisionStatus.create('SCHEDULED'),
         type: SupervisionType.create(command.type as any),
         createdBy: command.createdBy,
         updatedBy: command.createdBy

@@ -63,7 +63,9 @@ export class SupervisionReportingService {
     try {
       const { tenantId, academicYearId, semesterId, supervisorId, teacherId, type, status } = filter;
       
-      let sessions = await this.supervisionRepo.findByPeriod(tenantId, academicYearId, semesterId);
+      let sessions = (await this.supervisionRepo.findByPeriod(tenantId, academicYearId, semesterId)).filter(
+        (s) => s.props.status.value !== 'CANCELLED'
+      );
       
       if (supervisorId) sessions = sessions.filter(s => s.props.principalId === supervisorId);
       if (teacherId) sessions = sessions.filter(s => s.props.teacherId === teacherId);
@@ -187,7 +189,11 @@ export class SupervisionReportingService {
     };
   }
 
-  async exportReport(filter: SupervisionReportFilter, format: ExportFormat): Promise<Result<void>> {
+  async exportReport(
+    filter: SupervisionReportFilter,
+    format: ExportFormat,
+    teacherNameMap?: Record<string, string>
+  ): Promise<Result<void>> {
       const summaryResult = await this.getDashboardSummary(filter);
       if (!summaryResult.isSuccess) return fail((summaryResult as any).getError() as string);
 
@@ -195,15 +201,19 @@ export class SupervisionReportingService {
       
       const config: ReportConfig<TeacherPerformanceSummary> = {
         module: 'teacher',
-        title: 'Supervision Summary Report',
+        title: 'Laporan Ringkasan Supervisi Administrasi',
         filename: `supervision_report_${filter.academicYearId}_${filter.semesterId}`,
         columns: [
-          { header: 'Teacher ID', key: 'teacherId' },
-          { header: 'Supervision Count', key: 'supervisionCount' },
-          { header: 'Latest Score (%)', key: 'latestScore', render: (row) => row.latestScore != null ? row.latestScore.toFixed(2) : '-' },
+          {
+            header: 'Nama Guru',
+            key: 'teacherId',
+            render: (row) => teacherNameMap?.[row.teacherId] || row.teacherId,
+          },
+          { header: 'Jumlah Supervisi', key: 'supervisionCount' },
+          { header: 'Nilai Akhir (%)', key: 'latestScore', render: (row) => row.latestScore != null ? row.latestScore.toFixed(2) : '-' },
           { header: 'Status', key: 'latestStatus' },
-          { header: 'Recommendation', key: 'recommendation', render: (row) => row.recommendation || '-' },
-          { header: 'Follow-up Status', key: 'followUpStatus', render: (row) => row.followUpStatus || '-' }
+          { header: 'Rekomendasi', key: 'recommendation', render: (row) => row.recommendation || '-' },
+          { header: 'Tindak Lanjut', key: 'followUpStatus', render: (row) => row.followUpStatus || '-' }
         ],
         data: summary.teacherPerformance,
         metadata: {

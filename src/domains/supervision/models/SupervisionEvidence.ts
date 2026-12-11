@@ -45,15 +45,24 @@ interface SupervisionEvidenceProps {
 export class SupervisionEvidence {
   private constructor(public props: SupervisionEvidenceProps) {}
 
-  public static create(props: Omit<SupervisionEvidenceProps, 'createdAt' | 'updatedAt' | 'status' | 'iteration' | 'reviewHistory'> & { id?: string, status?: EvidenceStatusType }): SupervisionEvidence {
+  public static create(
+    props: Omit<SupervisionEvidenceProps, 'createdAt' | 'updatedAt' | 'status' | 'iteration' | 'reviewHistory'> & {
+      id?: string;
+      status?: EvidenceStatusType;
+      iteration?: number;
+      reviewHistory?: ReviewHistoryEntry[];
+      createdAt?: number;
+      updatedAt?: number;
+    }
+  ): SupervisionEvidence {
     const now = Date.now();
     return new SupervisionEvidence({
       ...props,
       status: props.status || 'DRAFT',
-      iteration: 1,
-      reviewHistory: [],
-      createdAt: now,
-      updatedAt: now
+      iteration: props.iteration ?? 1,
+      reviewHistory: Array.isArray(props.reviewHistory) ? props.reviewHistory : [],
+      createdAt: props.createdAt ?? now,
+      updatedAt: props.updatedAt ?? now
     });
   }
 
