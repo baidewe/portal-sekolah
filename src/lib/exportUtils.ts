@@ -161,6 +161,7 @@ export const MODULE_COLLECTION_GROUPS: CollectionGroup[] = [
       { key: 'doc_items', label: 'Item Dokumen Digital', description: 'Berkas arsip digital sekolah' },
       { key: 'doc_signatures', label: 'Tanda Tangan Digital', description: 'Log otorisasi dokumen elektronik' },
       { key: 'school_announcements', label: 'Pengumuman Sekolah', description: 'Pengumuman resmi yang diterbitkan Kepala Sekolah/Admin' },
+      { key: 'student_card_templates', label: 'Template Kartu Pelajar (CR80)', description: 'Desain latar & tata letak cetak kartu pelajar dari Tata Usaha' },
     ],
   },
   {

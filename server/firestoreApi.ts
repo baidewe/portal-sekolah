@@ -724,6 +724,19 @@ async function enforceCollectionWriteRBAC(
     return { allowed: true };
   }
 
+  // 2d. Student ID Card Template Governance (student_card_templates)
+  // Strictly TU, Kepala Sekolah, Admin Sekolah, or Platform Staff may edit/delete.
+  if (collectionPath === 'student_card_templates') {
+    if (eff.isSchoolAdmin || eff.roles.has('tu')) {
+      return { allowed: true };
+    }
+    return {
+      allowed: false,
+      status: 403,
+      error: 'Akses ditolak (RBAC): Hanya Tata Usaha (TU) atau Admin Sekolah yang dapat mengatur template Kartu Pelajar.',
+    };
+  }
+
   // 3. Users collection anti-privilege-escalation guard
   if (collectionPath === 'users') {
     const patch = incomingData || {};

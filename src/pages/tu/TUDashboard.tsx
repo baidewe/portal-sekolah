@@ -1,7 +1,8 @@
 import ParentDataPanel from './ParentDataPanel';
+import StudentCardStudioPanel from './StudentCardStudioPanel';
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
-import { Briefcase, QrCode, ClipboardList, FileText, Plus, FileEdit, Trash2, Mail, Download, Search, Settings, Sparkles, Upload, FileUp, Printer } from 'lucide-react';
+import { Briefcase, QrCode, ClipboardList, FileText, Plus, FileEdit, Trash2, Mail, Download, Search, Settings, Sparkles, Upload, FileUp, Printer, CreditCard } from 'lucide-react';
 import { useRef } from 'react';
 import { collection, query, getDocs, orderBy, doc, addDoc, updateDoc, serverTimestamp, deleteDoc, where } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
@@ -12,7 +13,7 @@ import { useTenant } from '../../foundation/tenant/TenantContext';
 export default function TUDashboard() {
   const { profile } = useAuth();
   const isSuperAdmin = profile?.role === 'super_admin';
-  const [activeTab, setActiveTab] = useState<'overview' | 'letters' | 'templates' | 'students' | 'parents' | 'exam_print'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'letters' | 'templates' | 'students' | 'student_cards' | 'parents' | 'exam_print'>('overview');
 
   return (
     <div className="max-w-7xl mx-auto space-y-6 pb-20">
@@ -45,7 +46,15 @@ export default function TUDashboard() {
               activeTab === 'students' ? 'border-orange-600 text-orange-600' : 'border-transparent text-gray-500 hover:text-gray-700'
             }`}
           >
-            Data Siswa & Wali
+            Data Siswa &amp; Wali
+          </button>
+          <button 
+            onClick={() => setActiveTab('student_cards')}
+            className={`px-6 py-4 text-sm font-semibold whitespace-nowrap border-b-2 transition-colors flex items-center gap-2 ${
+              activeTab === 'student_cards' ? 'border-orange-600 text-orange-600' : 'border-transparent text-gray-500 hover:text-gray-700'
+            }`}
+          >
+            <CreditCard className="w-4 h-4" /> Kartu Pelajar
           </button>
           <button 
             onClick={() => setActiveTab('exam_print')}
@@ -85,11 +94,12 @@ export default function TUDashboard() {
       <SetupChecklistWidget
         currentRole="tu"
         onNavigateTab={(tab) => setActiveTab(tab as any)}
-        supportedTabs={['overview', 'students', 'exam_print', 'letters', 'templates', 'parents']}
+        supportedTabs={['overview', 'students', 'student_cards', 'exam_print', 'letters', 'templates', 'parents']}
       />
 
       {activeTab === 'overview' && <OverviewPanel />}
       {activeTab === 'students' && <StudentDataPanel />}
+      {activeTab === 'student_cards' && <StudentCardStudioPanel />}
       {activeTab === 'exam_print' && (
         <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
           <div className="mb-6">

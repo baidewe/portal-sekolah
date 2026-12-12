@@ -1,18 +1,70 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
-import { Award, TrendingUp, Calendar, BookOpen, User, QrCode, CreditCard, PlusCircle, CheckCircle2, Clock, XCircle, Trash2 } from 'lucide-react';
+import { useTenant } from '../../foundation/tenant/TenantContext';
+import { Award, TrendingUp, Calendar, BookOpen, User, QrCode, CreditCard, PlusCircle, CheckCircle2, Clock, XCircle, Trash2, Upload } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
+import { doc, getDoc } from 'firebase/firestore';
+import { db } from '../../lib/firebase';
 import { getAcademicCalendar } from '../../domains/academic/services';
 import { 
   getConnectedParents, getOrGenerateParentLinkCode, getStudentPayments, getStudentBillingEvents, createStudentPayment, deleteStudentPayment,
   updateStudentProfile, getStudentClasses, getStudentSchedulesByClass, getGlobalSettings
 } from "../../domains/student/services";
 import SchoolNotReadyBanner from '../../components/onboarding/SchoolNotReadyBanner';
+import StudentCardPreview from '../../components/student/StudentCardPreview';
+import { StudentCardTemplateConfig, createDefaultStudentCardConfig } from '../../lib/studentCardRenderer';
 
 export default function StudentDashboard() {
-  const { profile } = useAuth();
+  const { profile, refreshProfile } = useAuth();
+  const { activeTenant } = useTenant();
   const [activeTab, setActiveTab] = useState<'dashboard' | 'schedule' | 'payment' | 'profile'>('dashboard');
   const [showIdCard, setShowIdCard] = useState(false);
+  const [cardConfig, setCardConfig] = useState<StudentCardTemplateConfig | null>(null);
+
+  useEffect(() => {
+    if (!showIdCard) return;
+    let active = true;
+    const loadCardConfig = async () => {
+      const tenantId = activeTenant?.id || 'default';
+      try {
+        const [tplSnap, spSnap] = await Promise.all([
+          getDoc(doc(db, 'student_card_templates', tenantId)).catch(() => null),
+          getDoc(doc(db, 'school_profiles', tenantId)).catch(() => null),
+        ]);
+        const sp = spSnap?.exists() ? (spSnap.data() as any) : {};
+        const defaults = createDefaultStudentCardConfig({
+          tenantId,
+          schoolName: sp.schoolName || sp.name || activeTenant?.name || 'PORTAL SEKOLAH',
+          schoolSubtitle: sp.address || (sp.npsn ? `NPSN: ${sp.npsn}` : 'Identitas Resmi Peserta Didik'),
+          schoolLogoUrl: sp.logoUrl || sp.logo || '',
+          principalName: sp.principalName || sp.headmasterName || 'Kepala Sekolah',
+        });
+        if (!active) return;
+        if (tplSnap && tplSnap.exists()) {
+          const saved = tplSnap.data() as Partial<StudentCardTemplateConfig>;
+          setCardConfig({
+            ...defaults,
+            ...saved,
+            tenantId,
+            photoBox: { ...defaults.photoBox, ...(saved.photoBox || {}) },
+            textBlock: { ...defaults.textBlock, ...(saved.textBlock || {}) },
+            qrBox: { ...defaults.qrBox, ...(saved.qrBox || {}) },
+          });
+        } else {
+          setCardConfig(defaults);
+        }
+      } catch (err) {
+        console.error('Failed to load school card template:', err);
+        if (active) {
+          setCardConfig(createDefaultStudentCardConfig({ tenantId, schoolName: activeTenant?.name }));
+        }
+      }
+    };
+    loadCardConfig();
+    return () => {
+      active = false;
+    };
+  }, [showIdCard, activeTenant?.id, activeTenant?.name]);
 
   return (
     <div className="space-y-6">
@@ -49,24 +101,53 @@ export default function StudentDashboard() {
       {activeTab === 'dashboard' && <DashboardTab />}
       {activeTab === 'schedule' && <ScheduleTab profile={profile} />}
       {activeTab === 'payment' && <PaymentTab profile={profile} />}
-      {activeTab === 'profile' && <ProfileTab profile={profile} />}
+      {activeTab === 'profile' && <ProfileTab profile={profile} refreshProfile={refreshProfile} />}
 
       {showIdCard && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden relative">
-            <button onClick={() => setShowIdCard(false)} className="absolute top-4 right-4 text-gray-400 hover:text-gray-600 bg-white/80 rounded-full p-1"><XCircle className="w-6 h-6"/></button>
-            <div className="bg-gradient-to-br from-blue-600 to-blue-800 p-6 text-center text-white">
-              <div className="w-20 h-20 bg-white/20 rounded-full mx-auto mb-3 flex items-center justify-center border-2 border-white/30 overflow-hidden">
-                {profile?.photoUrl ? <img src={profile.photoUrl} alt="Foto Profil" className="w-full h-full object-cover" /> : <User className="w-10 h-10 text-white/70" />}
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-xl overflow-hidden relative">
+            <div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between bg-gray-50">
+              <div>
+                <h3 className="font-bold text-gray-900 flex items-center gap-2 text-base">
+                  <CreditCard className="w-5 h-5 text-blue-600" />
+                  Kartu Pelajar Digital Resmi
+                </h3>
+                <p className="text-xs text-gray-500">
+                  Desain standar CR80 dari Tata Usaha sekolah — tunjukkan kode QR untuk presensi &amp; layanan sekolah.
+                </p>
               </div>
-              <h2 className="text-xl font-bold">{profile?.name || 'Nama Siswa'}</h2>
-              <p className="text-blue-100 text-sm mt-1">NIS: {profile?.nis || '-'}</p>
+              <button
+                onClick={() => setShowIdCard(false)}
+                className="text-gray-400 hover:text-gray-700 p-1 rounded-full hover:bg-gray-200/70"
+              >
+                <XCircle className="w-6 h-6" />
+              </button>
             </div>
-            <div className="p-6 bg-gray-50 flex flex-col items-center">
-              <div className="bg-white p-3 rounded-xl shadow-sm border border-gray-100 mb-4">
-                <QRCodeSVG value={profile?.uid || profile?.nis || 'student-id'} size={150} />
-              </div>
-              <p className="text-sm text-gray-500 text-center font-medium">Tunjukkan kode QR ini untuk absensi atau kegiatan sekolah.</p>
+            <div className="p-6">
+              {cardConfig ? (
+                <StudentCardPreview
+                  student={{
+                    uid: profile?.uid || '',
+                    name: profile?.name || 'Nama Siswa',
+                    nis: (profile as any)?.nis || '',
+                    nisn: profile?.nisn || '',
+                    className: profile?.className || '',
+                    address: (profile as any)?.address || (profile as any)?.alamat || '',
+                    photoUrl: profile?.photoUrl || '',
+                  }}
+                  config={cardConfig}
+                  allowDownload
+                />
+              ) : (
+                <div className="py-16 flex justify-center">
+                  <div className="animate-spin h-8 w-8 border-4 border-blue-500 rounded-full border-t-transparent" />
+                </div>
+              )}
+              {(!profile?.photoUrl || !(profile as any)?.address) && (
+                <p className="mt-4 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-3">
+                  Foto 3×4 atau alamat singkat Anda belum lengkap. Anda dapat melengkapinya di tab <strong>Profil</strong> atau melalui Tata Usaha (TU).
+                </p>
+              )}
             </div>
           </div>
         </div>
@@ -529,12 +610,42 @@ function PaymentTab({ profile }: { profile: any }) {
   );
 }
 
-function ProfileTab({ profile }: { profile: any }) {
+function ProfileTab({ profile, refreshProfile }: { profile: any; refreshProfile: () => Promise<void> }) {
+  const { activeTenant } = useTenant();
   const [parentCode, setParentCode] = useState('');
   const [parents, setParents] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [isEditing, setIsEditing] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [editData, setEditData] = useState({ name: '', phone: '', address: '', photoUrl: '' });
+  const photoInputRef = useRef<HTMLInputElement>(null);
+
+  const handlePhotoUpload = async (file: File | undefined) => {
+    if (!file || !profile?.uid) return;
+    setUploadingPhoto(true);
+    try {
+      const safeName = file.name.replace(/[^a-zA-Z0-9._\-]/g, '_');
+      const tenantFolder = activeTenant?.id || 'default';
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('path', `student-cards/${tenantFolder}/photo_${profile.uid}_${Date.now()}_${safeName}`);
+      const res = await fetch('/api/storage/upload', {
+        method: 'POST',
+        credentials: 'include',
+        body: formData,
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success || !json?.url) {
+        throw new Error(json?.error || 'Gagal mengunggah foto profil.');
+      }
+      setEditData((prev) => ({ ...prev, photoUrl: json.url }));
+    } catch (err: any) {
+      alert(err?.message || 'Gagal mengunggah pas foto.');
+    } finally {
+      setUploadingPhoto(false);
+      if (photoInputRef.current) photoInputRef.current.value = '';
+    }
+  };
 
   useEffect(() => {
     fetchData();
@@ -566,6 +677,7 @@ function ProfileTab({ profile }: { profile: any }) {
     if (!profile?.uid) return;
     try {
       await updateStudentProfile(profile.uid, editData);
+      await refreshProfile();
       setIsEditing(false);
       alert('Profil berhasil diperbarui');
     } catch (e) {
@@ -610,14 +722,32 @@ function ProfileTab({ profile }: { profile: any }) {
               />
             </div>
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">URL Foto Profil</label>
-              <input 
-                type="text" 
-                value={editData.photoUrl} 
-                onChange={e => setEditData({...editData, photoUrl: e.target.value})} 
-                className="w-full p-2 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500" 
-                placeholder="https://example.com/foto.jpg"
-              />
+              <label className="block text-sm font-medium text-gray-700 mb-1">Pas Foto 3×4 (Untuk Kartu Pelajar)</label>
+              <div className="flex flex-wrap items-center gap-3">
+                <input
+                  ref={photoInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="hidden"
+                  onChange={(e) => handlePhotoUpload(e.target.files?.[0])}
+                />
+                <button
+                  type="button"
+                  onClick={() => photoInputRef.current?.click()}
+                  disabled={uploadingPhoto}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 text-xs font-semibold disabled:opacity-50"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  {uploadingPhoto ? 'Mengunggah...' : 'Upload Foto'}
+                </button>
+                <input 
+                  type="text" 
+                  value={editData.photoUrl} 
+                  onChange={e => setEditData({...editData, photoUrl: e.target.value})} 
+                  className="flex-1 min-w-[200px] p-2 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 text-sm" 
+                  placeholder="Atau tempel URL foto..."
+                />
+              </div>
             </div>
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">Alamat</label>

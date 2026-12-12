@@ -120,6 +120,7 @@ export const TENANT_ALLOWED_COLLECTIONS = new Set<string>([
   'doc_items',
   'doc_signatures',
   'school_announcements',
+  'student_card_templates',
 
   // 10. Website Sekolah, Arsip & Audit
   'tenant_public_profiles',
@@ -139,6 +140,7 @@ const DOC_ID_TENANT_COLLECTIONS = new Set([
   'onboarding_states',
   'school_profiles',
   'tenant_public_profiles',
+  'student_card_templates',
 ]);
 
 function sanitizeTenantId(raw: unknown): string {
