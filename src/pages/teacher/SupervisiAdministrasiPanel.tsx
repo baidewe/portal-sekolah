@@ -102,7 +102,7 @@ export default function SupervisiAdministrasiPanel() {
           evidenceService.getEvidencesBySupervision(tenantId, mySession.props.id!),
           getTeacherDocumentsResult(profile.uid),
           getDocs(query(collection(db, 'prota_promes'), where('teacherId', '==', profile.uid))).catch(() => null),
-          getDocs(query(collection(db, 'attendance_sessions'), where('teacherId', '==', profile.uid))).catch(() => null),
+          getDocs(query(collection(db, 'attendance_logs'), where('teacherId', '==', profile.uid))).catch(() => null),
           getDocs(query(collection(db, 'academic_assessments'), where('teacherId', '==', profile.uid))).catch(() => null),
           supervisionService.getFollowUps(tenantId, mySession.props.id!).catch(() => null),
         ]);
@@ -131,7 +131,7 @@ export default function SupervisiAdministrasiPanel() {
         const journalWithTopic = attSnap
           ? attSnap.docs.filter((d) => {
               const raw = d.data() as any;
-              return Boolean(raw.topic || raw.journal || raw.notes || raw.material);
+              return Boolean(raw.materi || raw.lastTaughtNote || raw.topic || raw.journal || raw.notes || raw.material);
             }).length
           : 0;
         setSysStats({

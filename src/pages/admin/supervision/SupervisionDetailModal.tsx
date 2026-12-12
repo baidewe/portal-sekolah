@@ -97,7 +97,7 @@ export default function SupervisionDetailModal({
         evidenceService.getEvidencesBySupervision(tenantId, supervision.props.id),
         getTeacherDocumentsResult(teacherId),
         getDocs(query(collection(db, 'prota_promes'), where('teacherId', '==', teacherId))).catch(() => null),
-        getDocs(query(collection(db, 'attendance_sessions'), where('teacherId', '==', teacherId))).catch(() => null),
+        getDocs(query(collection(db, 'attendance_logs'), where('teacherId', '==', teacherId))).catch(() => null),
         getDocs(query(collection(db, 'academic_assessments'), where('teacherId', '==', teacherId))).catch(() => null),
         supervisionService.getFollowUps(tenantId, supervision.props.id).catch(() => null),
       ]);
@@ -115,7 +115,7 @@ export default function SupervisionDetailModal({
       const journalCount = attSnap
         ? attSnap.docs.filter((d) => {
             const raw = d.data() as any;
-            return Boolean(raw.topic || raw.journal || raw.notes || raw.material);
+            return Boolean(raw.materi || raw.lastTaughtNote || raw.topic || raw.journal || raw.notes || raw.material);
           }).length
         : 0;
       setSysStats({

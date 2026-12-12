@@ -86,6 +86,10 @@ export default function TeacherJournalHistoryPanel({ profile }: TeacherJournalHi
         'Mata Pelajaran': l.subject || '-',
         Pertemuan: l.pertemuan || '-',
         Materi: l.materi || '-',
+        'Batas Akhir Materi': l.lastTaughtNote || '-',
+        'RPP / LKPD Terkait': Array.isArray(l.linkedDocs) && l.linkedDocs.length > 0
+          ? l.linkedDocs.map((d: any) => `[${d.jenis}] ${d.judul}`).join('; ')
+          : '-',
         'Kondisi Kelas': l.classCondition || 'Kondusif',
         Ketercapaian: l.targetAchieved === false ? 'Lanjut Pertemuan Berikutnya' : 'Tuntas',
         'Tugas / PR': l.homework || '-',
@@ -210,6 +214,26 @@ export default function TeacherJournalHistoryPanel({ profile }: TeacherJournalHi
                     </td>
                     <td className="px-4 py-3 text-xs text-gray-700 max-w-md">
                       <div className="font-semibold text-gray-900">{l.materi || '-'}</div>
+                      {l.lastTaughtNote && l.lastTaughtNote !== l.materi && (
+                        <div className="text-slate-600 mt-0.5 italic">
+                          <strong>Batas akhir:</strong> {l.lastTaughtNote}
+                        </div>
+                      )}
+                      {Array.isArray(l.linkedDocs) && l.linkedDocs.length > 0 && (
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {l.linkedDocs.map((d: any) => (
+                            <a
+                              key={d.id}
+                              href={d.fileUrl || '#'}
+                              target={d.fileUrl ? '_blank' : undefined}
+                              rel={d.fileUrl ? 'noopener noreferrer' : undefined}
+                              className="inline-flex items-center px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10px] font-semibold hover:bg-indigo-100"
+                            >
+                              [{d.jenis}] {d.judul}
+                            </a>
+                          ))}
+                        </div>
+                      )}
                       {l.homework && (
                         <div className="text-blue-700 mt-0.5">
                           <strong>PR/Tugas:</strong> {l.homework}

@@ -115,9 +115,13 @@ function AbsensiPanel({ profile, frozen }: any) {
   const [pertemuan, setPertemuan] = useState('1');
   const [tanggal, setTanggal] = useState(new Date().toISOString().split('T')[0]);
   const [materi, setMateri] = useState('');
+  const [lastTaughtNote, setLastTaughtNote] = useState('');
   const [classCondition, setClassCondition] = useState('Kondusif');
   const [targetAchieved, setTargetAchieved] = useState(true);
   const [homework, setHomework] = useState('');
+  const [classDocs, setClassDocs] = useState<any[]>([]);
+  const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
+  const [showSaveConfirmModal, setShowSaveConfirmModal] = useState(false);
   const [quickNoteStudent, setQuickNoteStudent] = useState<any | null>(null);
   const [quickNoteText, setQuickNoteText] = useState('');
   const [quickNoteSaving, setQuickNoteSaving] = useState(false);
@@ -137,7 +141,15 @@ function AbsensiPanel({ profile, frozen }: any) {
   const [isClassSelected, setIsClassSelected] = useState(false);
   const isExamMode = mergedTimeline.find(s => s.id === selectedScheduleId)?.isExam || false;
   
-  const [lastSessionInfo, setLastSessionInfo] = useState<{ pertemuan: number, materi: string } | null>(null);
+  const [lastSessionInfo, setLastSessionInfo] = useState<{
+    pertemuan: number;
+    materi: string;
+    lastTaughtNote?: string;
+    targetAchieved?: boolean;
+    linkedDocs?: any[];
+    linkedDocIds?: string[];
+    tanggal?: string;
+  } | null>(null);
 
   React.useEffect(() => {
     if (!profile?.uid) return;
@@ -241,8 +253,11 @@ function AbsensiPanel({ profile, frozen }: any) {
     setSelectedSubject(schedule.subject);
     setIsClassSelected(true);
     setMateri('');
+    setLastTaughtNote('');
+    setSelectedDocIds([]);
     
     if (schedule.isExam) {
+      setClassDocs([]);
       setLoading(true);
       try {
         const { getExamRooms } = await import('../../domains/academic/services');
@@ -261,10 +276,16 @@ function AbsensiPanel({ profile, frozen }: any) {
         setLoading(false);
       }
     } else {
-      await Promise.all([
+      const [_, lastMeta] = await Promise.all([
         fetchStudentsForClass(schedule.className),
         fetchLastSession(schedule.className, schedule.subject)
       ]);
+      await fetchDocsForClassSubject(
+        schedule.className,
+        schedule.subject,
+        lastMeta.nextPertemuan,
+        lastMeta.prevSession
+      );
     }
   };
 
@@ -274,21 +295,86 @@ function AbsensiPanel({ profile, frozen }: any) {
       if (res.isSuccess && res.getValue()) {
         const lastLog = res.getValue();
         const lastPertemuan = Number(lastLog.pertemuan) || 0;
-        setPertemuan(String(lastPertemuan + 1));
-        setLastSessionInfo({
+        const nextP = lastPertemuan + 1;
+        const info = {
           pertemuan: lastPertemuan,
-          materi: lastLog.materi || '-'
-        });
+          materi: lastLog.materi || '-',
+          lastTaughtNote: lastLog.lastTaughtNote || '',
+          targetAchieved: lastLog.targetAchieved,
+          linkedDocs: Array.isArray(lastLog.linkedDocs) ? lastLog.linkedDocs : [],
+          linkedDocIds: Array.isArray(lastLog.linkedDocIds) ? lastLog.linkedDocIds : [],
+          tanggal: lastLog.tanggal || lastLog.date || '',
+        };
+        setPertemuan(String(nextP));
+        setLastSessionInfo(info);
         setShowReminder(true);
+        return { nextPertemuan: nextP, prevSession: info };
       } else {
         setPertemuan('1');
         setLastSessionInfo(null);
+        return { nextPertemuan: 1, prevSession: null };
       }
     } catch (error) {
       console.error("Error fetching last session:", error);
       setPertemuan('1');
       setLastSessionInfo(null);
+      return { nextPertemuan: 1, prevSession: null };
     }
+  };
+
+  const fetchDocsForClassSubject = async (
+    className: string,
+    subject: string,
+    currentPertemuanNum: number,
+    prevSession: { targetAchieved?: boolean; linkedDocIds?: string[] } | null
+  ) => {
+    if (!profile?.uid) return;
+    try {
+      const docRes = await getTeacherDocumentsResult(profile.uid);
+      if (!docRes.isSuccess) {
+        setClassDocs([]);
+        return;
+      }
+      const normCls = String(className || '').trim().toLowerCase();
+      const normSubj = String(subject || '').trim().toLowerCase();
+      const scoped = (docRes.getValue() || [])
+        .filter((d: any) => {
+          const tenantOk = !d.tenantId || !activeTenant?.id || d.tenantId === activeTenant.id;
+          const clsOk = String(d.className || '').trim().toLowerCase() === normCls;
+          const subjOk = String(d.subject || '').trim().toLowerCase() === normSubj;
+          return tenantOk && clsOk && subjOk;
+        })
+        .map((d: any) => {
+          const startP = Number(d.pertemuan) || 1;
+          const endP = Number(d.pertemuanAkhir || d.pertemuan) || startP;
+          const matchesPertemuan = currentPertemuanNum >= startP && currentPertemuanNum <= endP;
+          return { ...d, startP, endP, matchesPertemuan };
+        })
+        .sort((a: any, b: any) => {
+          if (a.matchesPertemuan !== b.matchesPertemuan) return a.matchesPertemuan ? -1 : 1;
+          return a.startP - b.startP;
+        });
+
+      setClassDocs(scoped);
+
+      // Auto-preselect: continue same RPP/LKPD if previous session was not finished, else docs matching this meeting range
+      const validIds = new Set(scoped.map((d: any) => d.id));
+      let preselect: string[] = [];
+      if (prevSession && prevSession.targetAchieved === false && Array.isArray(prevSession.linkedDocIds)) {
+        preselect = prevSession.linkedDocIds.filter((id) => validIds.has(id));
+      }
+      if (preselect.length === 0) {
+        preselect = scoped.filter((d: any) => d.matchesPertemuan).map((d: any) => d.id);
+      }
+      setSelectedDocIds(preselect);
+    } catch (err) {
+      console.error('Error loading related RPP/LKPD:', err);
+      setClassDocs([]);
+    }
+  };
+
+  const toggleDocSelection = (docId: string) => {
+    setSelectedDocIds((prev) => (prev.includes(docId) ? prev.filter((id) => id !== docId) : [...prev, docId]));
   };
 
   const fetchStudentsForClass = async (className: string) => {
@@ -308,11 +394,28 @@ function AbsensiPanel({ profile, frozen }: any) {
     setStudents(students.map(s => s.uid === id ? { ...s, status: newStatus } : s));
   };
 
-  const handleSubmit = async () => {
+  const handleRequestSave = () => {
     if (frozen) {
       alert('Periode akademik sedang dikunci (Frozen). Absensi tidak dapat diubah.');
       return;
     }
+    if (isExamMode) {
+      executeSaveAttendance();
+      return;
+    }
+    // Pre-fill lastTaughtNote gently if empty and materi is filled
+    if (!lastTaughtNote.trim() && materi.trim()) {
+      setLastTaughtNote(materi.trim());
+    }
+    setShowSaveConfirmModal(true);
+  };
+
+  const executeSaveAttendance = async () => {
+    if (frozen) {
+      alert('Periode akademik sedang dikunci (Frozen). Absensi tidak dapat diubah.');
+      return;
+    }
+    setShowSaveConfirmModal(false);
     setIsSubmitting(true);
     setStatus('idle');
     setWaNote('');
@@ -362,6 +465,17 @@ function AbsensiPanel({ profile, frozen }: any) {
         });
         if (examReportRes.isFailure) throw new Error(examReportRes.getError());
       } else {
+        const chosenDocs = classDocs
+          .filter((d) => selectedDocIds.includes(d.id))
+          .map((d) => ({
+            id: d.id,
+            jenis: d.jenis || 'RPP',
+            judul: d.judul || '',
+            pertemuan: String(d.pertemuan || ''),
+            pertemuanAkhir: String(d.pertemuanAkhir || d.pertemuan || ''),
+            fileUrl: d.fileUrl || d.link || '',
+          }));
+
         const log = {
           tenantId: activeTenant?.id,
           teacherId: profile.uid,
@@ -369,7 +483,10 @@ function AbsensiPanel({ profile, frozen }: any) {
           className: selectedClass,
           subject: selectedSubject,
           pertemuan: Number(pertemuan),
-          materi: materi,
+          materi: materi.trim(),
+          lastTaughtNote: lastTaughtNote.trim() || materi.trim() || null,
+          linkedDocIds: chosenDocs.map((d) => d.id),
+          linkedDocs: chosenDocs,
           classCondition,
           targetAchieved,
           homework: homework.trim() || null,
@@ -388,8 +505,10 @@ function AbsensiPanel({ profile, frozen }: any) {
         const res = await submitStudentAttendanceResult({ log, studentsToUpdate });
         if (res.isFailure) throw new Error(res.getError());
 
-        // Refetch last session info immediately to update state
-        await fetchLastSession(selectedClass, selectedSubject);
+        // Refetch last session info & refresh RPP/LKPD relation for next meeting
+        const nextMeta = await fetchLastSession(selectedClass, selectedSubject);
+        await fetchDocsForClassSubject(selectedClass, selectedSubject, nextMeta.nextPertemuan, nextMeta.prevSession);
+        setLastTaughtNote('');
       }
 
       // Database save succeeded! Mark success immediately before optional WA send.
@@ -594,15 +713,47 @@ Sistem Administrasi Sekolah 🚀`;
       </div>
 
       {showReminder && isClassSelected && lastSessionInfo && (
-        <div className="bg-blue-50 border border-blue-200 text-blue-800 p-4 rounded-lg mb-6 text-sm flex items-start shadow-sm relative pr-10 animate-fade-in">
+        <div className="bg-blue-50 border border-blue-200 text-blue-900 p-4 rounded-xl mb-6 text-sm flex items-start shadow-sm relative pr-10">
           <div className="mr-3 mt-0.5"><AlertCircle className="w-5 h-5 text-blue-600" /></div>
-          <div>
-            <span className="font-semibold block mb-1">Riwayat Pertemuan Terakhir</span>
-            Sistem mendeteksi bahwa kelas ini telah Anda ajar sebelumnya hingga <span className="font-bold">Pertemuan ke-{lastSessionInfo.pertemuan}</span>.
-            <br />
-            Materi terakhir: <span className="italic font-medium">{lastSessionInfo.materi}</span>
-            <br />
-            <span className="text-blue-600 font-medium mt-1 inline-block">Sistem otomatis menyiapkan sesi ini sebagai Pertemuan ke-{pertemuan}.</span>
+          <div className="space-y-1 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold">Pengingat Pertemuan Terakhir (Pertemuan ke-{lastSessionInfo.pertemuan})</span>
+              {lastSessionInfo.tanggal && (
+                <span className="text-xs text-blue-600 font-medium">({lastSessionInfo.tanggal})</span>
+              )}
+              {lastSessionInfo.targetAchieved === false && (
+                <span className="text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-full">
+                  Belum Tuntas — Lanjut Bab/Materi Kemarin
+                </span>
+              )}
+            </div>
+            <div>
+              <span className="text-blue-700">Materi kemarin:</span>{' '}
+              <span className="italic font-medium">{lastSessionInfo.materi}</span>
+            </div>
+            {lastSessionInfo.lastTaughtNote && (
+              <div className="bg-white/80 border border-blue-200 rounded-lg px-3 py-2 text-xs text-blue-950">
+                <strong className="text-blue-700">Batas terakhir Anda menerangkan:</strong>{' '}
+                {lastSessionInfo.lastTaughtNote}
+              </div>
+            )}
+            {Array.isArray(lastSessionInfo.linkedDocs) && lastSessionInfo.linkedDocs.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <span className="text-xs text-blue-700 font-semibold">RPP/LKPD kemarin:</span>
+                {lastSessionInfo.linkedDocs.map((d: any) => (
+                  <span
+                    key={d.id}
+                    className="inline-flex items-center gap-1 text-xs bg-white border border-blue-200 text-blue-800 px-2 py-0.5 rounded-md font-medium"
+                  >
+                    <FileText className="w-3 h-3" />
+                    [{d.jenis}] {d.judul}
+                  </span>
+                ))}
+              </div>
+            )}
+            <span className="text-blue-700 font-semibold text-xs pt-0.5 inline-block">
+              Sistem menyiapkan sesi hari ini sebagai Pertemuan ke-{pertemuan}.
+            </span>
           </div>
           <button 
             onClick={() => setShowReminder(false)}
@@ -677,6 +828,101 @@ Sistem Administrasi Sekolah 🚀`;
           </>
         )}
       </div>
+
+      {/* RELASI RPP / LKPD / MATERI (1 BAB UNTUK MULTI-PERTEMUAN) */}
+      {!isExamMode && (
+        <div className="bg-indigo-50/60 border border-indigo-200 rounded-xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="text-xs font-bold text-indigo-950 uppercase tracking-wider flex items-center gap-1.5">
+                <BookOpen className="w-4 h-4 text-indigo-600" />
+                RPP / Modul Ajar &amp; LKPD Terkait ({selectedClass} • {selectedSubject})
+              </h4>
+              <p className="text-xs text-indigo-700 mt-0.5">
+                1 RPP/Modul Ajar Bab dapat ditautkan ke beberapa pertemuan. Centang dokumen yang dipakai pada Pertemuan ke-{pertemuan}:
+              </p>
+            </div>
+            {selectedDocIds.length > 0 && (
+              <span className="text-xs font-bold bg-indigo-600 text-white px-2.5 py-1 rounded-full">
+                {selectedDocIds.length} Dokumen Tertaut
+              </span>
+            )}
+          </div>
+
+          {classDocs.length > 0 ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {classDocs.map((docItem) => {
+                const checked = selectedDocIds.includes(docItem.id);
+                const rangeLabel =
+                  docItem.endP > docItem.startP
+                    ? `Pertemuan ${docItem.startP}–${docItem.endP}`
+                    : `Pertemuan ${docItem.startP}`;
+                return (
+                  <div
+                    key={docItem.id}
+                    className={`flex items-start justify-between gap-2 p-3 rounded-lg border transition-colors ${
+                      checked
+                        ? 'bg-white border-indigo-400 ring-1 ring-indigo-200'
+                        : 'bg-white/80 border-indigo-100 hover:border-indigo-300'
+                    }`}
+                  >
+                    <label className="flex items-start gap-2.5 cursor-pointer flex-1 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleDocSelection(docItem.id)}
+                        className="mt-1 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800">
+                            {docItem.jenis}
+                          </span>
+                          <span className="text-[10px] font-semibold text-gray-500">{rangeLabel}</span>
+                          {docItem.matchesPertemuan && (
+                            <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded">
+                              Sesuai Pertemuan Ini
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs font-semibold text-gray-900 mt-1 line-clamp-1">{docItem.judul}</p>
+                      </div>
+                    </label>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!checked) toggleDocSelection(docItem.id);
+                          setMateri(docItem.judul);
+                        }}
+                        className="text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 px-2 py-1 rounded-md border border-indigo-200"
+                        title="Isi kolom Materi dengan judul dokumen ini"
+                      >
+                        Pakai Topik
+                      </button>
+                      {(docItem.fileUrl || docItem.link) && (
+                        <a
+                          href={docItem.fileUrl || docItem.link}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-md"
+                          title="Buka dokumen RPP/LKPD"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="text-xs text-indigo-800 bg-white/80 border border-dashed border-indigo-200 rounded-lg p-3">
+              Belum ada RPP/LKPD terunggah untuk <strong>{selectedClass} • {selectedSubject}</strong>. Anda dapat mengunggah 1 Modul Ajar/RPP Bab untuk beberapa pertemuan di tab <strong>RPP &amp; LKPD</strong> agar otomatis muncul di sini.
+            </div>
+          )}
+        </div>
+      )}
 
       {/* JURNAL KBM 1-KLIK: KONDISI KELAS, KETERCAPAIAN, & PR/TUGAS */}
       {!isExamMode && (
@@ -828,7 +1074,7 @@ Sistem Administrasi Sekolah 🚀`;
               {waNote && <span className="text-xs text-amber-700 max-w-xs truncate" title={waNote}>{waNote}</span>}
               {status === 'error' && <span className="text-red-600 font-medium text-sm">Gagal Menyimpan</span>}
               <button
-                onClick={handleSubmit}
+                onClick={handleRequestSave}
                 disabled={isSubmitting || frozen}
                 className={`flex-1 sm:flex-none flex items-center justify-center px-6 py-2.5 rounded-xl text-white font-medium shadow-sm transition-all ${
                   isSubmitting || frozen ? 'bg-blue-400 cursor-not-allowed' : 'bg-blue-600 hover:bg-blue-700 hover:shadow active:scale-95'
@@ -841,7 +1087,7 @@ Sistem Administrasi Sekolah 🚀`;
                   </>
                 ) : (
                   <>
-                    Simpan & Update
+                    Simpan &amp; Update
                   </>
                 )}
               </button>
@@ -851,6 +1097,155 @@ Sistem Administrasi Sekolah 🚀`;
       )}
       </>
       ) : null}
+
+      {/* MODAL PENGINGAT MATERI TERAKHIR SEBELUM SIMPAN ABSENSI */}
+      {showSaveConfirmModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl w-full max-w-xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="px-6 py-4 bg-blue-50 border-b border-blue-200 flex items-center justify-between">
+              <div>
+                <h4 className="font-bold text-blue-950 text-base flex items-center gap-2">
+                  <AlertCircle className="w-5 h-5 text-blue-600" />
+                  Konfirmasi &amp; Pengingat Batas Materi ({selectedClass} • {selectedSubject})
+                </h4>
+                <p className="text-xs text-blue-800 mt-0.5">
+                  Pastikan posisi terakhir Anda menerangkan tercatat agar pertemuan berikutnya tidak lupa kelanjutan Bab.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSaveConfirmModal(false)}
+                className="text-blue-600 hover:text-blue-900 p-1 rounded-full hover:bg-blue-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 overflow-y-auto">
+              {/* Pengingat pertemuan sebelumnya */}
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm space-y-1.5">
+                <div className="text-xs font-bold uppercase tracking-wider text-amber-800">
+                  Pengingat Pertemuan Sebelumnya
+                </div>
+                {lastSessionInfo ? (
+                  <>
+                    <p className="text-amber-950">
+                      <strong>Pertemuan ke-{lastSessionInfo.pertemuan}</strong>
+                      {lastSessionInfo.tanggal ? ` (${lastSessionInfo.tanggal})` : ''} — Materi:{' '}
+                      <span className="italic font-medium">{lastSessionInfo.materi}</span>
+                    </p>
+                    <p className="text-xs text-amber-900 bg-white/80 border border-amber-200 rounded-lg p-2.5">
+                      <strong>Batas terakhir menerangkan sebelumnya:</strong>{' '}
+                      {lastSessionInfo.lastTaughtNote || lastSessionInfo.materi || '-'}
+                    </p>
+                    {Array.isArray(lastSessionInfo.linkedDocs) && lastSessionInfo.linkedDocs.length > 0 && (
+                      <p className="text-xs text-amber-800">
+                        <strong>RPP/LKPD sebelumnya:</strong>{' '}
+                        {lastSessionInfo.linkedDocs.map((d: any) => `[${d.jenis}] ${d.judul}`).join(', ')}
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <p className="text-xs text-amber-900">
+                    Belum ada riwayat pertemuan sebelumnya — sesi ini akan dicatat sebagai <strong>Pertemuan ke-1</strong>.
+                  </p>
+                )}
+              </div>
+
+              {/* Ringkasan sesi hari ini */}
+              <div className="bg-gray-50 border border-gray-200 rounded-xl p-4 text-xs space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-gray-800">
+                    Sesi Hari Ini: Pertemuan ke-{pertemuan} ({tanggal})
+                  </span>
+                  <span className="font-mono text-gray-700">
+                    H:{students.filter((s) => s.status === 'H').length} | T:{students.filter((s) => s.status === 'T').length} | S:{students.filter((s) => s.status === 'S').length} | I:{students.filter((s) => s.status === 'I').length} | A:{students.filter((s) => s.status === 'A').length}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-gray-500">Topik / Materi Hari Ini:</span>{' '}
+                  <strong className="text-gray-900">{materi.trim() || '(Belum diisi)'}</strong>
+                </div>
+                <div>
+                  <span className="text-gray-500">RPP / LKPD Tertaut Hari Ini:</span>{' '}
+                  {selectedDocIds.length > 0 ? (
+                    <strong className="text-indigo-700">
+                      {classDocs
+                        .filter((d) => selectedDocIds.includes(d.id))
+                        .map((d) => `[${d.jenis}] ${d.judul}`)
+                        .join(', ')}
+                    </strong>
+                  ) : (
+                    <span className="text-gray-400 italic">Tidak ada dokumen ditautkan</span>
+                  )}
+                </div>
+              </div>
+
+              {/* Input posisi terakhir menerangkan hari ini */}
+              <div className="space-y-2">
+                <label className="block text-sm font-bold text-gray-800">
+                  Sampai Mana Anda Menerangkan Hari Ini? <span className="text-xs font-normal text-gray-500">(Pengingat pertemuan depan)</span>
+                </label>
+                <textarea
+                  value={lastTaughtNote}
+                  onChange={(e) => setLastTaughtNote(e.target.value)}
+                  placeholder="Contoh: Selesai menjelaskan Hukum Newton II + contoh soal no. 1-3; pertemuan depan lanjut gaya gesek & LKPD 2..."
+                  className="w-full border border-gray-300 rounded-xl px-3.5 py-2.5 text-sm h-24 resize-none outline-none focus:border-blue-500"
+                />
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    {
+                      label: 'Lanjut sub-bab berikutnya',
+                      text: `${materi.trim() ? `${materi.trim()} — ` : ''}Belum selesai 1 Bab, pertemuan depan lanjut sub-bab berikutnya.`,
+                      done: false,
+                    },
+                    {
+                      label: 'Lanjut latihan / LKPD',
+                      text: `${materi.trim() ? `${materi.trim()} — ` : ''}Teori selesai, pertemuan depan lanjut latihan soal / LKPD.`,
+                      done: false,
+                    },
+                    {
+                      label: 'Bab tuntas (pindah bab / ulangan)',
+                      text: `${materi.trim() ? `${materi.trim()} — ` : ''}Bab tuntas, pertemuan depan masuk bab baru / penilaian.`,
+                      done: true,
+                    },
+                  ].map((chip) => (
+                    <button
+                      key={chip.label}
+                      type="button"
+                      onClick={() => {
+                        setLastTaughtNote(chip.text);
+                        setTargetAchieved(chip.done);
+                      }}
+                      className="text-xs font-semibold px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100"
+                    >
+                      + {chip.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="px-6 py-4 bg-gray-50 border-t border-gray-200 flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setShowSaveConfirmModal(false)}
+                className="px-4 py-2 rounded-xl border border-gray-300 bg-white text-gray-700 text-sm font-medium hover:bg-gray-50"
+              >
+                Kembali Edit
+              </button>
+              <button
+                type="button"
+                onClick={executeSaveAttendance}
+                disabled={isSubmitting}
+                className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold shadow-sm disabled:opacity-50"
+              >
+                Konfirmasi &amp; Simpan Absensi
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* MODAL CATATAN CEPAT 1-KLIK LANGSUNG DARI KARTU SISWA */}
       {quickNoteStudent && (
@@ -919,11 +1314,12 @@ function MateriPanel({ profile, frozen }: any) {
   const { activeTenant } = useTenant();
   const { isVirtualMode, vSchedules } = useVirtualMode();
   const [showForm, setShowForm] = useState(false);
-  const [documents, setDocuments] = useState<{ pertemuan: string; jenis: string; judul: string; link: string; fileName?: string; fileUrl?: string; id: string; teacherId?: string; className?: string; subject?: string }[]>([]);
+  const [documents, setDocuments] = useState<{ pertemuan: string; pertemuanAkhir?: string; jenis: string; judul: string; link: string; fileName?: string; fileUrl?: string; id: string; teacherId?: string; className?: string; subject?: string }[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [isUploading, setIsUploading] = useState(false);
 
   const [pertemuan, setPertemuan] = useState('1');
+  const [pertemuanAkhir, setPertemuanAkhir] = useState('1');
   const [jenis, setJenis] = useState('RPP');
   const [judul, setJudul] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -1153,11 +1549,15 @@ function MateriPanel({ profile, frozen }: any) {
         throw new Error('Pilih file atau masukkan tautan dokumen terlebih dahulu.');
       }
 
+      const parsedStart = Math.max(1, Number(pertemuan) || 1);
+      const parsedEnd = Math.max(parsedStart, Number(pertemuanAkhir || pertemuan) || parsedStart);
+
       const newDoc = {
         id: editingId || `tdoc_${Date.now()}`,
         tenantId: activeTenant?.id,
         teacherId: profile?.uid || '',
-        pertemuan,
+        pertemuan: String(parsedStart),
+        pertemuanAkhir: String(parsedEnd),
         jenis,
         judul: judul.trim(),
         link: finalUrl,
@@ -1190,6 +1590,8 @@ function MateriPanel({ profile, frozen }: any) {
   const resetForm = () => {
     setShowForm(false);
     setEditingId(null);
+    setPertemuan('1');
+    setPertemuanAkhir('1');
     setJudul('');
     setLink('');
     setSelectedFile(null);
@@ -1203,6 +1605,7 @@ function MateriPanel({ profile, frozen }: any) {
     if (frozen) return;
     setEditingId(docItem.id);
     setPertemuan(docItem.pertemuan || '1');
+    setPertemuanAkhir(docItem.pertemuanAkhir || docItem.pertemuan || '1');
     setJenis(docItem.jenis || 'RPP');
     setJudul(docItem.judul || '');
     setLink(docItem.link || '');
@@ -1302,17 +1705,35 @@ function MateriPanel({ profile, frozen }: any) {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div className="flex flex-col space-y-1">
-                <label className="text-sm font-semibold text-gray-700">Pertemuan Ke:</label>
+                <label className="text-sm font-semibold text-gray-700">Dari Pertemuan Ke:</label>
                 <input
                   type="number"
                   min="1"
                   value={pertemuan}
-                  onChange={(e) => setPertemuan(e.target.value)}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setPertemuan(v);
+                    if (Number(pertemuanAkhir || 0) < Number(v || 1)) {
+                      setPertemuanAkhir(v);
+                    }
+                  }}
                   className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500"
                   required
                 />
+              </div>
+              <div className="flex flex-col space-y-1">
+                <label className="text-sm font-semibold text-gray-700">Sampai Pertemuan Ke:</label>
+                <input
+                  type="number"
+                  min={Math.max(1, Number(pertemuan) || 1)}
+                  value={pertemuanAkhir}
+                  onChange={(e) => setPertemuanAkhir(e.target.value)}
+                  className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500"
+                  required
+                />
+                <span className="text-[11px] text-gray-500">1 RPP Bab bisa dipakai beberapa pertemuan (otomatis muncul di Absensi).</span>
               </div>
               <div className="flex flex-col space-y-1">
                 <label className="text-sm font-semibold text-gray-700">Jenis Dokumen:</label>
@@ -1558,7 +1979,11 @@ function MateriPanel({ profile, frozen }: any) {
                       <div className="font-bold text-gray-900">{docItem.className || '-'}</div>
                       <div className="text-xs text-gray-500">{docItem.subject || '-'}</div>
                     </td>
-                    <td className="px-6 py-4 font-medium text-gray-900">Ke-{docItem.pertemuan}</td>
+                    <td className="px-6 py-4 font-medium text-gray-900">
+                      {docItem.pertemuanAkhir && Number(docItem.pertemuanAkhir) > Number(docItem.pertemuan)
+                        ? `Ke-${docItem.pertemuan} s/d ${docItem.pertemuanAkhir}`
+                        : `Ke-${docItem.pertemuan}`}
+                    </td>
                     <td className="px-6 py-4">
                       <div className="font-semibold text-gray-900">{docItem.jenis}</div>
                       <div className="text-gray-500">{docItem.judul}</div>

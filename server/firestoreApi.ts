@@ -380,6 +380,29 @@ async function isTeacherAssignedToClassSubject(
   return false;
 }
 
+async function isTeacherScheduledPiket(
+  poolOrConn: { query: Function },
+  teacherUid: string
+): Promise<boolean> {
+  const [currRows] = (await poolOrConn.query(
+    `SELECT doc_id, data FROM app_documents WHERE collection_path = 'curriculum_data'`
+  )) as [RowDataPacket[], any];
+
+  for (const r of currRows) {
+    if (String(r.doc_id || '').startsWith('academic_calendar')) continue;
+    try {
+      const d = JSON.parse(r.data);
+      if (!Array.isArray(d.piketTeachers)) continue;
+      if (d.piketTeachers.some((p: any) => p.teacherId === teacherUid)) {
+        return true;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return false;
+}
+
 async function enforceCollectionWriteRBAC(
   poolOrConn: { query: Function },
   user: SessionUser | null,
@@ -444,12 +467,14 @@ async function enforceCollectionWriteRBAC(
     return { allowed: true };
   }
 
-  // 2b. Teacher-Scoped Academic Collections (academic_assessments, academic_grades, teacher_documents)
-  // Strictly locks pure teachers to ONLY (className, subject) assigned by Waka Kurikulum in `schedules` or `teachingLoads`.
+  // 2b. Teacher-Scoped Academic Collections (academic_assessments, academic_grades, teacher_documents, attendance_logs)
+  // Strictly locks pure teachers to ONLY (className, subject) assigned by Waka Kurikulum in `schedules` or `teachingLoads`
+  // (or scheduled Piket substitute for `attendance_logs` with source === 'piket').
   if (
     collectionPath === 'academic_assessments' ||
     collectionPath === 'academic_grades' ||
-    collectionPath === 'teacher_documents'
+    collectionPath === 'teacher_documents' ||
+    collectionPath === 'attendance_logs'
   ) {
     if (eff.isCurriculumManager) {
       return { allowed: true };
@@ -501,6 +526,11 @@ async function enforceCollectionWriteRBAC(
 
     const assigned = await isTeacherAssignedToClassSubject(poolOrConn, user.uid, targetClass, targetSubject);
     if (!assigned) {
+      // Allow scheduled Guru Piket writing substitute mirror in attendance_logs
+      if (collectionPath === 'attendance_logs' && effectiveDoc.source === 'piket') {
+        const piketOk = await isTeacherScheduledPiket(poolOrConn, user.uid);
+        if (piketOk) return { allowed: true };
+      }
       return {
         allowed: false,
         status: 403,
