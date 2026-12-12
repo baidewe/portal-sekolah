@@ -725,57 +725,115 @@ async function enforceCollectionWriteRBAC(
   }
 
   // 3. Users collection anti-privilege-escalation guard
-  if (collectionPath === 'users' && !eff.isSchoolAdmin) {
-    if (action === 'delete') {
-      if (eff.isCurriculumManager && existingObj?.isVirtual === true) {
-        return { allowed: true };
+  if (collectionPath === 'users') {
+    const patch = incomingData || {};
+    const isTenantUserManager =
+      eff.isPlatformStaff || eff.roles.has('super_admin') || eff.roles.has('school_admin');
+
+    // 3a. Nobody except platform staff may grant/revoke platform roles or touch platform staff accounts
+    if (!eff.isPlatformStaff) {
+      const targetRoles = [
+        existingObj?.role,
+        ...(Array.isArray(existingObj?.additionalRoles) ? existingObj.additionalRoles : []),
+      ].filter(Boolean);
+      const targetIsPlatformStaff =
+        existingObj?.isPlatformAdmin === true ||
+        targetRoles.some((r) => PLATFORM_PRIVILEGED_ROLES.has(String(r)));
+
+      if (targetIsPlatformStaff && docId !== user.uid) {
+        return {
+          allowed: false,
+          status: 403,
+          error: 'Akses ditolak (RBAC): Admin Sekolah tidak diizinkan mengubah atau menghapus akun staf Platform.',
+        };
       }
-      return {
-        allowed: false,
-        status: 403,
-        error: 'Akses ditolak (RBAC): Hanya Admin Sekolah yang dapat menghapus akun pengguna.',
-      };
+
+      if (patch.isPlatformAdmin === true && existingObj?.isPlatformAdmin !== true) {
+        return {
+          allowed: false,
+          status: 403,
+          error: 'Akses ditolak (RBAC): Tidak diizinkan menetapkan hak isPlatformAdmin.',
+        };
+      }
+
+      if (patch.role && PLATFORM_PRIVILEGED_ROLES.has(String(patch.role)) && patch.role !== existingObj?.role) {
+        return {
+          allowed: false,
+          status: 403,
+          error: 'Akses ditolak (RBAC): Admin Sekolah tidak diizinkan memberikan peran Platform.',
+        };
+      }
+
+      if (Array.isArray(patch.additionalRoles)) {
+        const existingPlatformExtras = new Set(
+          (Array.isArray(existingObj?.additionalRoles) ? existingObj.additionalRoles : []).filter((r: any) =>
+            PLATFORM_PRIVILEGED_ROLES.has(String(r))
+          )
+        );
+        const injectedPlatform = patch.additionalRoles.some(
+          (r: any) => PLATFORM_PRIVILEGED_ROLES.has(String(r)) && !existingPlatformExtras.has(r)
+        );
+        if (injectedPlatform) {
+          return {
+            allowed: false,
+            status: 403,
+            error: 'Akses ditolak (RBAC): Admin Sekolah tidak diizinkan menambahkan peran Platform.',
+          };
+        }
+      }
     }
 
-    const patch = incomingData || {};
-    if (existingObj) {
-      // Non-admin cannot escalate roles or alter platform flags on an existing user
-      const roleChanged = patch.role !== undefined && patch.role !== existingObj.role;
-      const addRolesChanged =
-        patch.additionalRoles !== undefined &&
-        JSON.stringify(patch.additionalRoles) !== JSON.stringify(existingObj.additionalRoles || []);
-      const statusChanged = patch.status !== undefined && patch.status !== existingObj.status;
-      if (roleChanged || addRolesChanged || statusChanged || patch.isPlatformAdmin === true) {
+    // 3b. Non-super_admin (including Kepala Sekolah, Kurikulum, Guru, TU, Siswa, Ortu) cannot alter roles/status or delete real users
+    if (!isTenantUserManager) {
+      if (action === 'delete') {
+        if (eff.isCurriculumManager && existingObj?.isVirtual === true) {
+          return { allowed: true };
+        }
         return {
           allowed: false,
           status: 403,
-          error: 'Akses ditolak (RBAC): Hanya Admin Sekolah yang dapat mengubah peran atau status akun.',
+          error: 'Akses ditolak (RBAC): Hanya Admin Sekolah yang dapat menghapus akun pengguna.',
         };
       }
-      // Only self, curriculum (for academic fields like className/nisn/maxHours/timeOff), or teacher/tu updating allowed fields
-      if (docId && docId !== user.uid && !eff.isCurriculumManager && !eff.roles.has('tu') && !eff.isTeacher) {
-        return {
-          allowed: false,
-          status: 403,
-          error: 'Akses ditolak (RBAC): Anda tidak memiliki izin mengubah profil pengguna lain.',
-        };
-      }
-    } else {
-      // Creating a brand-new user doc as non-admin: allow self-profile setup (non-privileged role) or curriculum creating virtual teacher
-      const requestedRole = String(patch.role || 'student');
-      const isVirtualTeacherByCurr =
-        eff.isCurriculumManager && patch.isVirtual === true && requestedRole === 'teacher';
-      const isSelfSafeSetup =
-        docId === user.uid &&
-        !PLATFORM_PRIVILEGED_ROLES.has(requestedRole) &&
-        requestedRole !== 'super_admin' &&
-        requestedRole !== 'admin';
-      if (!isVirtualTeacherByCurr && !isSelfSafeSetup) {
-        return {
-          allowed: false,
-          status: 403,
-          error: 'Akses ditolak (RBAC): Tidak diizinkan membuat akun dengan peran tersebut.',
-        };
+
+      if (existingObj) {
+        const roleChanged = patch.role !== undefined && patch.role !== existingObj.role;
+        const addRolesChanged =
+          patch.additionalRoles !== undefined &&
+          JSON.stringify(patch.additionalRoles) !== JSON.stringify(existingObj.additionalRoles || []);
+        const statusChanged = patch.status !== undefined && patch.status !== existingObj.status;
+        if (roleChanged || addRolesChanged || statusChanged || patch.isPlatformAdmin === true) {
+          return {
+            allowed: false,
+            status: 403,
+            error: 'Akses ditolak (RBAC): Hanya Admin Sekolah yang dapat mengubah peran atau status akun.',
+          };
+        }
+        // Only self, curriculum/admin (for academic fields), or teacher/tu updating allowed fields
+        if (docId && docId !== user.uid && !eff.isCurriculumManager && !eff.roles.has('tu') && !eff.isTeacher) {
+          return {
+            allowed: false,
+            status: 403,
+            error: 'Akses ditolak (RBAC): Anda tidak memiliki izin mengubah profil pengguna lain.',
+          };
+        }
+      } else {
+        // Creating a brand-new user doc as non-admin: allow self-profile setup (non-privileged role) or curriculum creating virtual teacher
+        const requestedRole = String(patch.role || 'student');
+        const isVirtualTeacherByCurr =
+          eff.isCurriculumManager && patch.isVirtual === true && requestedRole === 'teacher';
+        const isSelfSafeSetup =
+          docId === user.uid &&
+          !PLATFORM_PRIVILEGED_ROLES.has(requestedRole) &&
+          requestedRole !== 'super_admin' &&
+          requestedRole !== 'admin';
+        if (!isVirtualTeacherByCurr && !isSelfSafeSetup) {
+          return {
+            allowed: false,
+            status: 403,
+            error: 'Akses ditolak (RBAC): Tidak diizinkan membuat akun dengan peran tersebut.',
+          };
+        }
       }
     }
   }

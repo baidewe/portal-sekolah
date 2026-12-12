@@ -1,24 +1,47 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Users, Shield, Search, CheckCircle, AlertTriangle, Key } from 'lucide-react';
+import {
+  Users,
+  Shield,
+  Search,
+  CheckCircle,
+  AlertTriangle,
+  UserCheck,
+  UserX,
+  Save,
+  X,
+} from 'lucide-react';
 import { collection, getDocs, query, orderBy, addDoc, where } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { useAuth, UserProfile, UserRole } from '../../contexts/AuthContext';
 import { useVirtualMode } from '../../contexts/VirtualModeContext';
 import { useTenant } from '../../foundation/tenant/TenantContext';
-import { roleManagementService } from '../../domains/admin/services/RoleManagementService';
+import {
+  roleManagementService,
+  ASSIGNABLE_SCHOOL_ROLES,
+} from '../../domains/admin/services/RoleManagementService';
 import { PLATFORM_ROLE_KEYS, isPlatformAdminUser } from '../../foundation/security/platformRoles';
 
-const SCHOOL_ROLE_LABELS: Record<string, string> = {
-  super_admin: 'Admin Sekolah',
-  admin: 'Kepala Sekolah',
-  curriculum: 'Kurikulum',
-  tu: 'Tata Usaha',
-  bendahara: 'Bendahara',
-  teacher: 'Guru',
-  student: 'Siswa',
-  parent: 'Orang Tua',
-  admission_staff: 'Panitia PPDB',
-};
+interface SchoolRoleMeta {
+  key: Exclude<UserRole, null>;
+  label: string;
+  desc: string;
+}
+
+const SCHOOL_ROLES_META: SchoolRoleMeta[] = [
+  { key: 'super_admin', label: 'Admin Sekolah', desc: 'Pusat kendali sekolah, pengguna, website, & cadangan data' },
+  { key: 'admin', label: 'Kepala Sekolah', desc: 'Overview eksekutif, supervisi guru, pengumuman, & persetujuan' },
+  { key: 'curriculum', label: 'Waka Kurikulum', desc: 'Jadwal KBM, beban ajar, kalender, ujian, & verifikasi Prota/Promes' },
+  { key: 'tu', label: 'Tata Usaha', desc: 'Administrasi persuratan, buku induk, & operasional kantor' },
+  { key: 'bendahara', label: 'Bendahara', desc: 'Master tagihan SPP, verifikasi pembayaran, & laporan tunggakan' },
+  { key: 'admission_staff', label: 'Panitia PPDB', desc: 'Verifikasi pendaftar, seleksi, dan pengumuman PPDB' },
+  { key: 'teacher', label: 'Guru', desc: 'Absensi & jurnal, RPP/LKPD, Prota/Promes, nilai, & guru piket' },
+  { key: 'student', label: 'Siswa', desc: 'Jadwal pelajaran, riwayat kehadiran, nilai, & tagihan siswa' },
+  { key: 'parent', label: 'Orang Tua', desc: 'Pantau kehadiran, nilai, perkembangan, & pembayaran anak' },
+];
+
+const SCHOOL_ROLE_LABELS: Record<string, string> = Object.fromEntries(
+  SCHOOL_ROLES_META.map((m) => [m.key, m.label])
+);
 
 function getSchoolRoleLabel(role?: string | null): string {
   if (!role) return '-';
@@ -26,56 +49,170 @@ function getSchoolRoleLabel(role?: string | null): string {
 }
 
 function isHiddenPlatformAccount(u: UserProfile): boolean {
-  // Never expose Platform Admin accounts or pure platform-only staff in tenant school user management
   if (isPlatformAdminUser(u)) return true;
   if (u.role && (PLATFORM_ROLE_KEYS as string[]).includes(u.role)) return true;
   return false;
 }
 
-function getVisibleSchoolAdditionalRoles(u: UserProfile): string[] {
+function getVisibleSchoolAdditionalRoles(u: UserProfile): Exclude<UserRole, null>[] {
   const extras = Array.isArray(u.additionalRoles) ? u.additionalRoles : [];
   return Array.from(
     new Set(
       extras.filter(
-        (r) =>
+        (r): r is Exclude<UserRole, null> =>
           Boolean(r) &&
           r !== u.role &&
-          !(PLATFORM_ROLE_KEYS as string[]).includes(r)
+          !(PLATFORM_ROLE_KEYS as string[]).includes(r) &&
+          (ASSIGNABLE_SCHOOL_ROLES as string[]).includes(r)
       )
     )
   );
 }
 
 export default function UserManagementPanel() {
-  const { user: currentUser } = useAuth();
+  const { user: currentUser, refreshProfile } = useAuth();
   const { activeTenant } = useTenant();
   const { isVirtualMode, vUsers } = useVirtualMode();
-  
-  const [users, setUsers] = useState<UserProfile[]>([]);
-  const [userPermissions] = useState<Record<string, string[]>>({});
-  
+
+  const [users, setUsers] = useState<(UserProfile & { status?: string; lastLoginAt?: number; tenantId?: string })[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [roleFilter, setRoleFilter] = useState('all');
-  
-  const [selectedUser, setSelectedUser] = useState<UserProfile | null>(null);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'suspended'>('all');
+
+  const [selectedUser, setSelectedUser] = useState<(UserProfile & { status?: string }) | null>(null);
   const [isManagingRoles, setIsManagingRoles] = useState(false);
-  
+
+  // Modal draft state
+  const [draftPrimaryRole, setDraftPrimaryRole] = useState<Exclude<UserRole, null>>('teacher');
+  const [draftAdditionalRoles, setDraftAdditionalRoles] = useState<Exclude<UserRole, null>[]>([]);
+  const [draftStatus, setDraftStatus] = useState<'active' | 'suspended'>('active');
+  const [savingAccess, setSavingAccess] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
+
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
-  
+
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 10;
 
   useEffect(() => {
     if (isVirtualMode) {
-      setUsers(vUsers.filter((u) => !isHiddenPlatformAccount(u)));
+      const tenantId = activeTenant?.id;
+      setUsers(
+        (vUsers as any[]).filter(
+          (u) => !isHiddenPlatformAccount(u) && (!tenantId || !u.tenantId || u.tenantId === tenantId)
+        )
+      );
       setLoading(false);
     } else {
       fetchUsers();
     }
-  }, [isVirtualMode, vUsers]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isVirtualMode, vUsers, activeTenant?.id]);
+
+  const fetchUsers = async () => {
+    setLoading(true);
+    try {
+      const usersRef = collection(db, 'users');
+      const q = query(usersRef, orderBy('createdAt', 'desc'));
+      const querySnapshot = await getDocs(q);
+      const tenantId = activeTenant?.id;
+
+      const usersList: (UserProfile & { status?: string; lastLoginAt?: number; tenantId?: string })[] = [];
+      querySnapshot.forEach((docSnap) => {
+        const data = docSnap.data() as any;
+        const normalized = { ...data, uid: data.uid || docSnap.id };
+        if (isHiddenPlatformAccount(normalized)) return;
+        if (tenantId && normalized.tenantId && normalized.tenantId !== tenantId) return;
+        usersList.push(normalized);
+      });
+
+      setUsers(usersList);
+    } catch (error) {
+      console.error('Error fetching users:', error);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const openManageModal = (target: UserProfile & { status?: string }) => {
+    setSelectedUser(target);
+    const safePrimary = (
+      target.role && (ASSIGNABLE_SCHOOL_ROLES as string[]).includes(target.role) ? target.role : 'teacher'
+    ) as Exclude<UserRole, null>;
+    setDraftPrimaryRole(safePrimary);
+    setDraftAdditionalRoles(getVisibleSchoolAdditionalRoles(target).filter((r) => r !== safePrimary));
+    setDraftStatus(target.status === 'suspended' ? 'suspended' : 'active');
+    setModalError(null);
+    setActionError(null);
+    setActionSuccess(null);
+    setIsManagingRoles(true);
+  };
+
+  const toggleDraftAdditionalRole = (roleKey: Exclude<UserRole, null>) => {
+    if (roleKey === draftPrimaryRole) return;
+    setDraftAdditionalRoles((prev) =>
+      prev.includes(roleKey) ? prev.filter((r) => r !== roleKey) : [...prev, roleKey]
+    );
+  };
+
+  const handlePrimaryRoleChange = (nextRole: Exclude<UserRole, null>) => {
+    setDraftPrimaryRole(nextRole);
+    setDraftAdditionalRoles((prev) => prev.filter((r) => r !== nextRole));
+  };
+
+  const handleSaveUserAccess = async () => {
+    if (!currentUser || !selectedUser) return;
+    setSavingAccess(true);
+    setModalError(null);
+    try {
+      const res = await roleManagementService.updateUserAccess({
+        actorId: currentUser.uid,
+        actorEmail: currentUser.email || undefined,
+        tenantId: activeTenant?.id,
+        targetUserId: selectedUser.uid,
+        primaryRole: draftPrimaryRole,
+        additionalRoles: draftAdditionalRoles,
+        status: draftStatus,
+      });
+
+      if (res.isFailure) {
+        setModalError(res.getError() || 'Gagal memperbarui peran & status pengguna.');
+        return;
+      }
+
+      setActionSuccess(
+        `Akses ${selectedUser.name || selectedUser.email} diperbarui: Utama ${getSchoolRoleLabel(draftPrimaryRole)}${
+          draftAdditionalRoles.length > 0
+            ? ` (+ ${draftAdditionalRoles.map(getSchoolRoleLabel).join(', ')})`
+            : ''
+        } • Status ${draftStatus === 'suspended' ? 'Nonaktif' : 'Aktif'}.`
+      );
+      setIsManagingRoles(false);
+      setSelectedUser(null);
+
+      if (isVirtualMode) {
+        setUsers((prev) =>
+          prev.map((u) =>
+            u.uid === selectedUser.uid
+              ? { ...u, role: draftPrimaryRole, additionalRoles: draftAdditionalRoles, status: draftStatus }
+              : u
+          )
+        );
+      } else {
+        await fetchUsers();
+      }
+      if (selectedUser.uid === currentUser.uid) {
+        await refreshProfile();
+      }
+    } catch (err: any) {
+      setModalError(err?.message || 'Terjadi kesalahan saat menyimpan perubahan akses.');
+    } finally {
+      setSavingAccess(false);
+    }
+  };
 
   const handleSyncMemberships = async () => {
     if (!activeTenant?.id) {
@@ -101,7 +238,7 @@ export default function UserManagementPanel() {
             tenantId: activeTenant.id,
             roles: [u.role, ...getVisibleSchoolAdditionalRoles(u)],
             permissions: u.role === 'super_admin' || u.role === 'admin' ? ['*'] : ['dashboard:access'],
-            status: 'ACTIVE',
+            status: u.status === 'suspended' ? 'SUSPENDED' : 'ACTIVE',
             joinedAt: Date.now(),
           });
           syncCount++;
@@ -119,66 +256,8 @@ export default function UserManagementPanel() {
     }
   };
 
-  const fetchUsers = async () => {
-    setLoading(true);
-    try {
-      const usersRef = collection(db, 'users');
-      const q = query(usersRef, orderBy('createdAt', 'desc'));
-      const querySnapshot = await getDocs(q);
-      
-      const usersList: UserProfile[] = [];
-      querySnapshot.forEach((docSnap) => {
-        const data = docSnap.data() as UserProfile;
-        const normalized: UserProfile = { ...data, uid: data.uid || docSnap.id };
-        if (!isHiddenPlatformAccount(normalized)) {
-          usersList.push(normalized);
-        }
-      });
-      
-      setUsers(usersList);
-    } catch (error) {
-      console.error('Error fetching users:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleAssignRole = async (targetUser: UserProfile, role: UserRole) => {
-    if (!currentUser) return;
-    try {
-      if (!isVirtualMode) {
-        const res = await roleManagementService.assignRole(currentUser.uid, targetUser.uid, role);
-        if (res.isFailure) {
-           setActionError(res.getError()!);
-           return;
-        }
-      }
-      setActionSuccess(`Peran ${getSchoolRoleLabel(role)} berhasil ditambahkan.`);
-      fetchUsers();
-    } catch (error: any) {
-      setActionError(error.message || 'Gagal menambahkan peran.');
-    }
-  };
-
-  const handleRevokeRole = async (targetUser: UserProfile, role: UserRole) => {
-    if (!currentUser) return;
-    try {
-      if (!isVirtualMode) {
-        const res = await roleManagementService.revokeRole(currentUser.uid, targetUser.uid, role);
-        if (res.isFailure) {
-           setActionError(res.getError()!);
-           return;
-        }
-      }
-      setActionSuccess(`Peran ${getSchoolRoleLabel(role)} berhasil dicabut.`);
-      fetchUsers();
-    } catch (error: any) {
-      setActionError(error.message || 'Gagal mencabut peran.');
-    }
-  };
-
   const filteredUsers = useMemo(() => {
-    return users.filter(u => {
+    return users.filter((u) => {
       const search = searchTerm.toLowerCase();
       const visibleExtras = getVisibleSchoolAdditionalRoles(u);
       const matchesSearch =
@@ -186,24 +265,22 @@ export default function UserManagementPanel() {
         (u.email || '').toLowerCase().includes(search) ||
         getSchoolRoleLabel(u.role).toLowerCase().includes(search) ||
         (u.role && u.role.toLowerCase().includes(search));
-        
-      let matchesRole = false;
-      if (roleFilter === 'all') matchesRole = true;
-      else if (roleFilter === 'admission_staff') {
-         matchesRole =
-           u.role === 'admission_staff' ||
-           visibleExtras.includes('admission_staff') ||
-           Boolean(userPermissions[u.uid]?.includes('admission:read'));
-      }
-      else {
-         matchesRole = u.role === roleFilter || visibleExtras.includes(roleFilter);
-      }
-      
-      return matchesSearch && matchesRole;
+
+      const matchesRole =
+        roleFilter === 'all' || u.role === roleFilter || visibleExtras.includes(roleFilter as any);
+
+      const isSuspended = u.status === 'suspended';
+      const matchesStatus =
+        statusFilter === 'all' ||
+        (statusFilter === 'active' && !isSuspended) ||
+        (statusFilter === 'suspended' && isSuspended);
+
+      return matchesSearch && matchesRole && matchesStatus;
     });
-  }, [users, searchTerm, roleFilter, userPermissions]);
+  }, [users, searchTerm, roleFilter, statusFilter]);
 
   const paginatedUsers = filteredUsers.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
+  const selectedPrimaryMeta = SCHOOL_ROLES_META.find((m) => m.key === draftPrimaryRole);
 
   return (
     <div className="space-y-6">
@@ -223,13 +300,13 @@ export default function UserManagementPanel() {
           <div>
             <h3 className="text-lg font-bold text-gray-900 flex items-center gap-2">
               <Users className="w-5 h-5 text-blue-600" />
-              Manajemen Pengguna &amp; Peran Sekolah
+              Manajemen Pengguna &amp; Rotasi Peran Sekolah
             </h3>
             <p className="text-xs text-gray-500 mt-0.5">
-              Total {filteredUsers.length} pengguna sekolah (akun Admin Platform pusat terisolasi secara otomatis).
+              Total {filteredUsers.length} pengguna sekolah — ubah jabatan pokok, peran rangkap, atau status akun mutasi/pensiun.
             </p>
           </div>
-          
+
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -248,33 +325,42 @@ export default function UserManagementPanel() {
               className="border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white"
             >
               <option value="all">Semua Peran</option>
-              <option value="super_admin">Admin Sekolah</option>
-              <option value="admin">Kepala Sekolah</option>
-              <option value="curriculum">Kurikulum</option>
-              <option value="tu">Tata Usaha</option>
-              <option value="bendahara">Bendahara</option>
-              <option value="admission_staff">Panitia PPDB</option>
-              <option value="teacher">Guru</option>
-              <option value="student">Siswa</option>
-              <option value="parent">Orang Tua</option>
+              {SCHOOL_ROLES_META.map((r) => (
+                <option key={r.key} value={r.key}>
+                  {r.label}
+                </option>
+              ))}
             </select>
-            
+
+            <select
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value as any);
+                setCurrentPage(1);
+              }}
+              className="border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white"
+            >
+              <option value="all">Semua Status</option>
+              <option value="active">Aktif</option>
+              <option value="suspended">Nonaktif</option>
+            </select>
+
             <div className="relative flex-1 sm:flex-initial">
               <Search className="w-4 h-4 absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400" />
-              <input 
-                type="text" 
-                placeholder="Cari nama, email..." 
+              <input
+                type="text"
+                placeholder="Cari nama, email..."
                 value={searchTerm}
                 onChange={(e) => {
                   setSearchTerm(e.target.value);
                   setCurrentPage(1);
                 }}
-                className="pl-9 pr-4 py-2 border border-gray-300 rounded-lg text-sm w-full sm:w-60 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className="pl-9 pr-4 py-2 border border-gray-300 rounded-lg text-sm w-full sm:w-56 focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
           </div>
         </div>
-        
+
         {loading ? (
           <div className="p-10 flex justify-center">
             <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
@@ -286,28 +372,41 @@ export default function UserManagementPanel() {
                 <tr>
                   <th className="px-6 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wider">Profil</th>
                   <th className="px-6 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wider">Peran Sekolah</th>
+                  <th className="px-6 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wider">Status</th>
                   <th className="px-6 py-3 text-xs font-semibold text-gray-500 uppercase tracking-wider text-right">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
                 {paginatedUsers.length === 0 ? (
                   <tr>
-                    <td colSpan={3} className="px-6 py-10 text-center text-sm text-gray-500">
+                    <td colSpan={4} className="px-6 py-10 text-center text-sm text-gray-500">
                       Tidak ada pengguna sekolah yang cocok dengan filter pencarian.
                     </td>
                   </tr>
                 ) : (
                   paginatedUsers.map((user) => {
                     const visibleExtras = getVisibleSchoolAdditionalRoles(user);
+                    const isSuspended = user.status === 'suspended';
                     return (
-                      <tr key={user.uid} className="hover:bg-gray-50 transition-colors">
+                      <tr key={user.uid} className={`hover:bg-gray-50 transition-colors ${isSuspended ? 'bg-gray-50/70 opacity-75' : ''}`}>
                         <td className="px-6 py-4">
                           <div className="flex items-center">
-                            <div className="h-10 w-10 flex-shrink-0 rounded-full bg-blue-50 text-blue-700 flex items-center justify-center font-bold text-sm">
+                            <div
+                              className={`h-10 w-10 flex-shrink-0 rounded-full flex items-center justify-center font-bold text-sm ${
+                                isSuspended ? 'bg-red-50 text-red-700' : 'bg-blue-50 text-blue-700'
+                              }`}
+                            >
                               {(user.name || user.email || '?').charAt(0).toUpperCase()}
                             </div>
                             <div className="ml-4">
-                              <div className="text-sm font-bold text-gray-900">{user.name || 'Tanpa Nama'}</div>
+                              <div className="text-sm font-bold text-gray-900 flex items-center gap-2">
+                                {user.name || 'Tanpa Nama'}
+                                {user.uid === currentUser?.uid && (
+                                  <span className="text-[10px] font-semibold bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded">
+                                    Anda
+                                  </span>
+                                )}
+                              </div>
                               <div className="text-xs text-gray-500">{user.email}</div>
                               <div className="text-[11px] text-gray-400 mt-0.5">
                                 Login terakhir: {user.lastLoginAt ? new Date(user.lastLoginAt).toLocaleString('id-ID') : '-'}
@@ -320,20 +419,34 @@ export default function UserManagementPanel() {
                             <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-100 text-blue-800 border border-blue-200">
                               Utama: {getSchoolRoleLabel(user.role)}
                             </span>
-                            {visibleExtras.map(ar => (
-                              <span key={ar} className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-gray-100 text-gray-700 border border-gray-200">
+                            {visibleExtras.map((ar) => (
+                              <span
+                                key={ar}
+                                className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-gray-100 text-gray-700 border border-gray-200"
+                              >
                                 + {getSchoolRoleLabel(ar)}
                               </span>
                             ))}
                           </div>
                         </td>
-                        <td className="px-6 py-4 text-right text-sm font-medium">
-                          <button 
+                        <td className="px-6 py-4 whitespace-nowrap">
+                          {isSuspended ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-red-100 text-red-700">
+                              <UserX className="w-3.5 h-3.5" /> Nonaktif
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-700">
+                              <UserCheck className="w-3.5 h-3.5" /> Aktif
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-6 py-4 text-right text-sm font-medium whitespace-nowrap">
+                          <button
                             type="button"
-                            onClick={() => { setSelectedUser(user); setIsManagingRoles(true); setActionError(null); setActionSuccess(null); }}
+                            onClick={() => openManageModal(user)}
                             className="text-blue-600 hover:text-blue-900 bg-blue-50 hover:bg-blue-100 px-3 py-1.5 rounded-lg transition-colors inline-flex items-center"
                           >
-                            <Shield className="w-4 h-4 mr-1.5" /> Kelola Akses
+                            <Shield className="w-4 h-4 mr-1.5" /> Kelola Peran
                           </button>
                         </td>
                       </tr>
@@ -344,22 +457,23 @@ export default function UserManagementPanel() {
             </table>
           </div>
         )}
-        
+
         {!loading && filteredUsers.length > itemsPerPage && (
           <div className="px-6 py-4 border-t border-gray-100 flex items-center justify-between bg-gray-50">
             <span className="text-sm text-gray-500">
-              Menampilkan {(currentPage - 1) * itemsPerPage + 1} - {Math.min(currentPage * itemsPerPage, filteredUsers.length)} dari {filteredUsers.length} pengguna
+              Menampilkan {(currentPage - 1) * itemsPerPage + 1} -{' '}
+              {Math.min(currentPage * itemsPerPage, filteredUsers.length)} dari {filteredUsers.length} pengguna
             </span>
             <div className="flex space-x-2">
               <button
-                onClick={() => setCurrentPage(prev => Math.max(prev - 1, 1))}
+                onClick={() => setCurrentPage((prev) => Math.max(prev - 1, 1))}
                 disabled={currentPage === 1}
                 className="px-3 py-1 border border-gray-300 rounded-md text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
               >
                 Sebelumnya
               </button>
               <button
-                onClick={() => setCurrentPage(prev => Math.min(prev + 1, Math.ceil(filteredUsers.length / itemsPerPage)))}
+                onClick={() => setCurrentPage((prev) => Math.min(prev + 1, Math.ceil(filteredUsers.length / itemsPerPage)))}
                 disabled={currentPage >= Math.ceil(filteredUsers.length / itemsPerPage)}
                 className="px-3 py-1 border border-gray-300 rounded-md text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
               >
@@ -370,74 +484,176 @@ export default function UserManagementPanel() {
         )}
       </div>
 
+      {/* MODAL KELOLA PERAN UTAMA, PERAN RANGKAP, & STATUS AKUN */}
       {isManagingRoles && selectedUser && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50 p-4">
-          <div className="bg-white rounded-xl shadow-xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden">
-            <div className="p-6 border-b border-gray-100 flex justify-between items-center">
-              <h2 className="text-xl font-bold text-gray-900 flex items-center">
-                <Shield className="w-6 h-6 mr-2 text-blue-600" />
-                Kelola Akses Pengguna
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl shadow-xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="px-6 py-4 border-b border-gray-100 flex justify-between items-center">
+              <h2 className="text-lg font-bold text-gray-900 flex items-center">
+                <Shield className="w-5 h-5 mr-2 text-blue-600" />
+                Kelola Peran &amp; Status Pengguna
               </h2>
-              <button onClick={() => setIsManagingRoles(false)} className="text-gray-400 hover:text-gray-600">✕</button>
+              <button
+                type="button"
+                onClick={() => setIsManagingRoles(false)}
+                className="text-gray-400 hover:text-gray-600 p-1 rounded-full hover:bg-gray-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
-            
+
             <div className="p-6 overflow-y-auto space-y-6">
-               <div className="bg-gray-50 p-4 rounded-lg border border-gray-200">
-                  <h4 className="font-bold text-gray-900">{selectedUser.name}</h4>
+              <div className="bg-gray-50 p-4 rounded-xl border border-gray-200 flex items-center justify-between">
+                <div>
+                  <h4 className="font-bold text-gray-900">{selectedUser.name || 'Tanpa Nama'}</h4>
                   <p className="text-sm text-gray-500">{selectedUser.email}</p>
-               </div>
+                </div>
+                <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-blue-100 text-blue-800">
+                  Saat ini: {getSchoolRoleLabel(selectedUser.role)}
+                </span>
+              </div>
 
-               <div>
-                 <h4 className="font-bold text-gray-800 mb-3 text-sm uppercase tracking-wider">Additional Roles</h4>
-                 <div className="space-y-3">
-                   <div className="flex items-center justify-between p-3 bg-white border border-gray-200 rounded-lg shadow-sm">
-                     <div>
-                       <div className="font-bold text-gray-900">Panitia PPDB (admission_staff)</div>
-                       <div className="text-xs text-gray-500">Mendapatkan akses operasional Penerimaan Peserta Didik Baru</div>
-                     </div>
-                     {selectedUser.additionalRoles?.includes('admission_staff') ? (
-                       <button 
-                         onClick={() => {
-                           if (window.confirm('Cabut akses Panitia PPDB dari pengguna ini?')) {
-                             handleRevokeRole(selectedUser, 'admission_staff');
-                           }
-                         }}
-                         className="px-3 py-1.5 bg-red-50 text-red-700 hover:bg-red-100 rounded-md text-sm font-medium transition-colors"
-                       >
-                         Cabut Akses
-                       </button>
-                     ) : (
-                       <button 
-                         onClick={() => {
-                           if (window.confirm('Berikan akses Panitia PPDB kepada pengguna ini? Pengguna akan mendapatkan permission: admission:read, admission:verify, admission:select, admission:result:publish')) {
-                             handleAssignRole(selectedUser, 'admission_staff');
-                           }
-                         }}
-                         className="px-3 py-1.5 bg-blue-600 text-white hover:bg-blue-700 rounded-md text-sm font-medium transition-colors"
-                       >
-                         Berikan Akses
-                       </button>
-                     )}
-                   </div>
-                 </div>
-               </div>
+              {modalError && (
+                <div className="p-3.5 bg-red-50 text-red-800 border border-red-200 rounded-xl flex items-start gap-2 text-xs font-medium">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{modalError}</span>
+                </div>
+              )}
 
-               <div>
-                 <h4 className="font-bold text-gray-800 mb-3 text-sm uppercase tracking-wider">Active Permissions</h4>
-                 <div className="bg-white border border-gray-200 rounded-lg shadow-sm p-4">
-                   {userPermissions[selectedUser.uid]?.length > 0 ? (
-                     <div className="flex flex-wrap gap-2">
-                       {userPermissions[selectedUser.uid].map(p => (
-                         <span key={p} className="inline-flex items-center px-2.5 py-1 rounded border border-gray-300 bg-gray-50 text-gray-700 text-xs font-mono">
-                           <Key className="w-3 h-3 mr-1 text-gray-400" /> {p}
-                         </span>
-                       ))}
-                     </div>
-                   ) : (
-                     <p className="text-sm text-gray-500">Tidak ada permission spesifik.</p>
-                   )}
-                 </div>
-               </div>
+              {/* 1. PERAN UTAMA */}
+              <div className="space-y-2">
+                <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider">
+                  1. Peran Utama (Jabatan Pokok)
+                </label>
+                <select
+                  value={draftPrimaryRole}
+                  onChange={(e) => handlePrimaryRoleChange(e.target.value as Exclude<UserRole, null>)}
+                  className="w-full border border-gray-300 rounded-xl px-3.5 py-2.5 text-sm font-medium bg-white outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                >
+                  {SCHOOL_ROLES_META.map((r) => (
+                    <option key={r.key} value={r.key}>
+                      {r.label}
+                    </option>
+                  ))}
+                </select>
+                {selectedPrimaryMeta && (
+                  <p className="text-xs text-gray-500">{selectedPrimaryMeta.desc}</p>
+                )}
+              </div>
+
+              {/* 2. PERAN RANGKAP SEKOLAH */}
+              <div className="space-y-2.5">
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider">
+                    2. Peran Rangkap Sekolah (Multi-Jabatan)
+                  </label>
+                  <p className="text-xs text-gray-500 mt-0.5">
+                    Centang jabatan tambahan jika pengguna merangkap tugas (misal Guru yang juga menjabat Kepala Sekolah, Waka Kurikulum, Bendahara, atau Panitia PPDB).
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {SCHOOL_ROLES_META.map((r) => {
+                    const isPrimary = r.key === draftPrimaryRole;
+                    const checked = isPrimary || draftAdditionalRoles.includes(r.key);
+                    return (
+                      <label
+                        key={r.key}
+                        className={`flex items-start gap-2.5 p-3 rounded-xl border transition-colors ${
+                          isPrimary
+                            ? 'bg-blue-50/70 border-blue-200 cursor-not-allowed'
+                            : checked
+                            ? 'bg-indigo-50/60 border-indigo-300 cursor-pointer'
+                            : 'bg-white border-gray-200 hover:bg-gray-50 cursor-pointer'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={isPrimary}
+                          onChange={() => toggleDraftAdditionalRole(r.key)}
+                          className="mt-0.5 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-gray-900 flex items-center gap-1.5">
+                            <span>{r.label}</span>
+                            {isPrimary && (
+                              <span className="text-[10px] font-bold bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded">
+                                Utama
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-gray-500 leading-snug mt-0.5">{r.desc}</p>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 3. STATUS AKUN */}
+              <div className="space-y-2.5 pt-2 border-t border-gray-100">
+                <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider">
+                  3. Status Akses Akun di Sekolah
+                </label>
+                <div className="grid grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setDraftStatus('active')}
+                    className={`p-3 rounded-xl border text-left transition-colors ${
+                      draftStatus === 'active'
+                        ? 'bg-emerald-50 border-emerald-400 ring-1 ring-emerald-200'
+                        : 'bg-white border-gray-200 hover:bg-gray-50'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 font-bold text-sm text-emerald-800">
+                      <UserCheck className="w-4 h-4" /> Aktif
+                    </div>
+                    <p className="text-[11px] text-gray-600 mt-0.5">
+                      Pengguna dapat login dan mengakses dashboard sesuai peran.
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDraftStatus('suspended')}
+                    className={`p-3 rounded-xl border text-left transition-colors ${
+                      draftStatus === 'suspended'
+                        ? 'bg-red-50 border-red-400 ring-1 ring-red-200'
+                        : 'bg-white border-gray-200 hover:bg-gray-50'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 font-bold text-sm text-red-800">
+                      <UserX className="w-4 h-4" /> Nonaktif (Mutasi / Pensiun)
+                    </div>
+                    <p className="text-[11px] text-gray-600 mt-0.5">
+                      Cabut akses login tanpa menghapus riwayat nilai, absen, &amp; arsip.
+                    </p>
+                  </button>
+                </div>
+              </div>
+
+              <div className="text-xs text-gray-500 bg-gray-50 border border-gray-200 rounded-lg p-3">
+                Setiap perubahan peran &amp; status otomatis menyinkronkan keanggotaan sekolah (<code>tenant_memberships</code>) dan tercatat di <strong>Log Sistem</strong> untuk audit internal.
+              </div>
+            </div>
+
+            <div className="px-6 py-4 bg-gray-50 border-t border-gray-100 flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setIsManagingRoles(false)}
+                disabled={savingAccess}
+                className="px-4 py-2 rounded-xl border border-gray-300 bg-white text-gray-700 text-sm font-medium hover:bg-gray-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveUserAccess}
+                disabled={savingAccess}
+                className="inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold shadow-sm disabled:opacity-50"
+              >
+                <Save className="w-4 h-4" />
+                {savingAccess ? 'Menyimpan...' : 'Simpan Perubahan Akses'}
+              </button>
             </div>
           </div>
         </div>
