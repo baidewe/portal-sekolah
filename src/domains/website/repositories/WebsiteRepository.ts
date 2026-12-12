@@ -22,31 +22,42 @@ export class WebsiteRepository {
 
   async getTenantProfileByDomain(domain: string): Promise<Result<TenantPublicProfile>> {
     try {
-      // First try custom domain
-      const qCustom = query(
-        collection(db, this.profileCollection), 
-        where('domainMappings.customDomain', '==', domain),
-        where('domainMappings.status', '==', 'ACTIVE')
-      );
-      const snapCustom = await getDocs(qCustom);
-      if (!snapCustom.empty) {
-        return ok(snapCustom.docs[0].data() as TenantPublicProfile);
+      const cleanDomain = String(domain || '').trim().toLowerCase();
+      if (!cleanDomain) return fail('Empty domain');
+      const bareDomain = cleanDomain.startsWith('www.') ? cleanDomain.slice(4) : cleanDomain;
+
+      // 1. Try exact custom domain (and bare domain without www.)
+      const candidates = cleanDomain === bareDomain ? [cleanDomain] : [cleanDomain, bareDomain];
+      for (const candidate of candidates) {
+        const qCustom = query(
+          collection(db, this.profileCollection),
+          where('domainMappings.customDomain', '==', candidate),
+          where('domainMappings.status', '==', 'ACTIVE')
+        );
+        const snapCustom = await getDocs(qCustom);
+        if (!snapCustom.empty) {
+          return ok(snapCustom.docs[0].data() as TenantPublicProfile);
+        }
       }
 
-      // Then try subdomain (assuming domain is something like 'tenant.eduos.com')
-      // To simplify, we check the subdomain field
-      const subdomain = domain.split('.')[0];
-      const qSub = query(
-        collection(db, this.profileCollection),
-        where('domainMappings.subdomain', '==', subdomain)
-      );
-      const snapSub = await getDocs(qSub);
-      if (!snapSub.empty) {
-        return ok(snapSub.docs[0].data() as TenantPublicProfile);
+      // 2. Try subdomain / path slug lookup:
+      // - Path slug (e.g. /s/dipowagir -> no dots)
+      // - Subdomain host (e.g. dipowagir.eduos.id -> >= 3 labels, never hijack a 2-label SaaS apex domain)
+      const parts = bareDomain.split('.');
+      if (!bareDomain.includes('.') || parts.length >= 3) {
+        const subdomain = parts[0];
+        const qSub = query(
+          collection(db, this.profileCollection),
+          where('domainMappings.subdomain', '==', subdomain)
+        );
+        const snapSub = await getDocs(qSub);
+        if (!snapSub.empty) {
+          return ok(snapSub.docs[0].data() as TenantPublicProfile);
+        }
       }
-      
-      // Fallback: try direct tenantId lookup if no domain mapping matched
-      const docRef = doc(db, this.profileCollection, domain);
+
+      // 3. Fallback: try direct tenantId lookup if no domain mapping matched
+      const docRef = doc(db, this.profileCollection, bareDomain);
       const docSnap = await getDoc(docRef);
       if (docSnap.exists()) {
         return ok(docSnap.data() as TenantPublicProfile);

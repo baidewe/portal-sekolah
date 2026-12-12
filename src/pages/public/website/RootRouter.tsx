@@ -58,11 +58,12 @@ export default function RootRouter() {
 
   useEffect(() => {
     const resolveDomain = async () => {
-      const hostname = window.location.hostname;
+      const hostname = window.location.hostname.toLowerCase();
+      const bareHostname = hostname.startsWith('www.') ? hostname.slice(4) : hostname;
       
       const extraCoreDomains = ((import.meta as any).env?.VITE_CORE_DOMAINS || '')
         .split(',')
-        .map((d: string) => d.trim().toLowerCase())
+        .map((d: string) => d.trim().toLowerCase().replace(/^www\./, ''))
         .filter(Boolean);
       const coreDomains = [
         'localhost',
@@ -72,7 +73,7 @@ export default function RootRouter() {
       ];
       // Skip custom domain check if it's the AI Studio preview environment
       const isAIStudioPreview = hostname.includes('ais-dev-') || hostname.includes('ais-pre-');
-      if (!coreDomains.includes(hostname) && !isAIStudioPreview) {
+      if (!coreDomains.includes(bareHostname) && !isAIStudioPreview) {
         const result = await websiteService.getTenantProfileByDomain(hostname);
         if (result.isSuccess) {
           setCustomDomainProfile(result.getValue());
@@ -103,7 +104,7 @@ export default function RootRouter() {
       <AuthProvider>
         <VirtualModeProvider>
           <PeriodProvider>
-            <TenantProvider>
+            <TenantProvider domainTenantId={customDomainProfile.tenantId}>
               <BrowserRouter>
                 <Routes>
                   {/* Common Auth Routes */}

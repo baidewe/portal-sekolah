@@ -145,7 +145,7 @@ export const TenantProvider = ({ children, domainTenantId }: { children: React.R
     return () => {
       isMounted = false;
     };
-  }, [user, isPlatformUser, activeRole, permissions]);
+  }, [user, isPlatformUser, activeRole, permissions, domainTenantId]);
 
   const switchTenant = async (tenantId: string) => {
     if (!user) return;
