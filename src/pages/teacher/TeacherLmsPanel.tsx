@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import {
   BookOpen,
   ClipboardList,
@@ -16,9 +16,20 @@ import {
   Upload,
   X,
   Send,
+  Layers,
+  Eye,
+  Sparkles,
 } from 'lucide-react';
 import { useTenant } from '../../foundation/tenant/TenantContext';
 import { getTeacherDocumentsResult } from '../../domains/teacher/services';
+import type { BookSummary } from '../../components/lms-book/types';
+
+const BookEditorStudioModal = React.lazy(
+  () => import('../../components/lms-book/BookEditorStudioModal')
+);
+const FlipbookReaderModal = React.lazy(
+  () => import('../../components/lms-book/FlipbookReaderModal')
+);
 
 interface TeacherLmsPanelProps {
   profile: any;
@@ -56,7 +67,24 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
   const [roomDetail, setRoomDetail] = useState<any>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
-  const [roomSubTab, setRoomSubTab] = useState<'materials' | 'assignments' | 'progress'>('materials');
+  const [roomSubTab, setRoomSubTab] = useState<'materials' | 'books' | 'assignments' | 'progress'>('materials');
+
+  // Phase 2 Interactive Books state (Personal Library + Room-Linked)
+  const [myBooks, setMyBooks] = useState<BookSummary[]>([]);
+  const [loadingMyBooks, setLoadingMyBooks] = useState(false);
+  const [roomBooks, setRoomBooks] = useState<BookSummary[]>([]);
+  const [loadingBooks, setLoadingBooks] = useState(false);
+  const [showCreateBookModal, setShowCreateBookModal] = useState(false);
+  const [newBookTitle, setNewBookTitle] = useState('');
+  const [newBookDesc, setNewBookDesc] = useState('');
+  const [newBookRoomId, setNewBookRoomId] = useState('');
+  const [creatingBook, setCreatingBook] = useState(false);
+  const [editingBookId, setEditingBookId] = useState<string | null>(null);
+  const [previewBookId, setPreviewBookId] = useState<string | null>(null);
+  const [assigningBookId, setAssigningBookId] = useState<string | null>(null);
+  const [assignTargetRoomId, setAssignTargetRoomId] = useState('');
+  const [assignPublishNow, setAssignPublishNow] = useState(true);
+  const [savingAssign, setSavingAssign] = useState(false);
 
   // Publish Material modal
   const [showMaterialModal, setShowMaterialModal] = useState(false);
@@ -113,9 +141,25 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
     }
   };
 
+  const loadMyBooks = async () => {
+    setLoadingMyBooks(true);
+    try {
+      const res = await fetch(`/api/lms/books/mine?tenantId=${encodeURIComponent(tenantId)}`, {
+        credentials: 'include',
+      });
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
+        setMyBooks(json.books || []);
+      }
+    } finally {
+      setLoadingMyBooks(false);
+    }
+  };
+
   useEffect(() => {
     if (profile?.uid) {
       loadRooms();
+      loadMyBooks();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profile?.uid, tenantId]);
@@ -140,10 +184,112 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
     }
   };
 
+  const loadRoomBooks = async (roomId: string) => {
+    setLoadingBooks(true);
+    try {
+      const res = await fetch(
+        `/api/lms/books/room/${encodeURIComponent(roomId)}?tenantId=${encodeURIComponent(tenantId)}`,
+        { credentials: 'include' }
+      );
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
+        setRoomBooks(json.books || []);
+      }
+    } finally {
+      setLoadingBooks(false);
+    }
+  };
+
   const openRoom = async (roomId: string) => {
     setActiveRoomId(roomId);
     setRoomSubTab('materials');
-    await loadRoomDetail(roomId);
+    await Promise.all([loadRoomDetail(roomId), loadRoomBooks(roomId)]);
+  };
+
+  const handleCreateBook = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newBookTitle.trim()) return;
+    setCreatingBook(true);
+    try {
+      const targetRoom = activeRoomId || newBookRoomId;
+      const endpoint = targetRoom
+        ? `/api/lms/books/room/${encodeURIComponent(targetRoom)}`
+        : `/api/lms/books/mine`;
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          tenantId,
+          title: newBookTitle.trim(),
+          description: newBookDesc.trim(),
+          roomId: targetRoom || undefined,
+          pageCount: 1,
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        alert(json?.error || 'Gagal membuat buku interaktif.');
+        return;
+      }
+      setShowCreateBookModal(false);
+      setNewBookTitle('');
+      setNewBookDesc('');
+      setNewBookRoomId('');
+      await loadMyBooks();
+      if (activeRoomId) await loadRoomBooks(activeRoomId);
+      setEditingBookId(json.id);
+    } finally {
+      setCreatingBook(false);
+    }
+  };
+
+  const handleAssignBookToRoom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!assigningBookId || !assignTargetRoomId) return;
+    setSavingAssign(true);
+    try {
+      const res = await fetch(`/api/lms/books/${encodeURIComponent(assigningBookId)}/assign-room`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          tenantId,
+          roomId: assignTargetRoomId,
+          publishNow: assignPublishNow,
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        alert(json?.error || 'Gagal menautkan buku ke ruang kelas.');
+        return;
+      }
+      setAssigningBookId(null);
+      setAssignTargetRoomId('');
+      await Promise.all([loadMyBooks(), loadRooms()]);
+      if (activeRoomId) {
+        await Promise.all([loadRoomBooks(activeRoomId), loadRoomDetail(activeRoomId)]);
+      }
+    } finally {
+      setSavingAssign(false);
+    }
+  };
+
+  const handleDeleteBook = async (bookId: string) => {
+    if (!window.confirm('Hapus buku interaktif ini beserta seluruh halaman & objeknya?')) return;
+    const res = await fetch(
+      `/api/lms/books/${encodeURIComponent(bookId)}?tenantId=${encodeURIComponent(tenantId)}`,
+      { method: 'DELETE', credentials: 'include' }
+    );
+    if (res.ok) {
+      await loadMyBooks();
+      if (activeRoomId) {
+        await Promise.all([loadRoomBooks(activeRoomId), loadRoomDetail(activeRoomId)]);
+      }
+    } else {
+      const json = await res.json().catch(() => null);
+      alert(json?.error || 'Gagal menghapus buku.');
+    }
   };
 
   const openMaterialModal = async () => {
@@ -377,93 +523,427 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
     }
   };
 
-  // --- ROOM LIST VIEW ---
-  if (!activeRoomId) {
-    return (
-      <div className="space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="text-lg font-bold text-gray-900 flex items-center gap-2">
-              <BookOpen className="w-5 h-5 text-blue-600" />
-              Kelas Digital (LMS) — Ruang Belajar &amp; Penugasan
-            </h3>
-            <p className="text-xs text-gray-500 mt-0.5">
-              Ruang kelas otomatis disiapkan sesuai penugasan resmi Waka Kurikulum. Nilai tugas dapat disinkronkan 1-klik ke tab Input Nilai.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={loadRooms}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-gray-200 bg-white text-xs font-semibold text-gray-700 hover:bg-gray-50"
+  // Shared Interactive Book Modals (accessible from BOTH Personal Library landing & Room Detail)
+  const bookModals = (
+    <>
+      {showCreateBookModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleCreateBook}
+            className="bg-white rounded-2xl shadow-xl max-w-md w-full overflow-hidden"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingRooms ? 'animate-spin' : ''}`} /> Segarkan
-          </button>
-        </div>
-
-        {errorMsg && (
-          <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm flex items-center gap-2">
-            <AlertCircle className="w-5 h-5 shrink-0" />
-            <span>{errorMsg}</span>
-          </div>
-        )}
-
-        {loadingRooms ? (
-          <div className="p-12 flex justify-center">
-            <div className="animate-spin h-8 w-8 border-4 border-blue-500 rounded-full border-t-transparent" />
-          </div>
-        ) : rooms.length === 0 ? (
-          <div className="bg-amber-50 border border-amber-200 rounded-xl p-6 flex items-start gap-3 text-sm text-amber-900">
-            <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-            <div>
-              <p className="font-bold">Belum Ada Ruang Kelas Digital yang Ditugaskan</p>
-              <p className="text-xs text-amber-800 mt-1">
-                Sesuai kebijakan RBAC, ruang kelas LMS otomatis terbentuk dari penugasan Kelas &amp; Mata Pelajaran Anda di <strong>Waka Kurikulum (Beban Mengajar / Jadwal KBM)</strong>.
+            <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
+              <h3 className="font-bold text-gray-900 text-sm flex items-center gap-2">
+                <Layers className="w-4 h-4 text-violet-600" />
+                Buat Buku Digital Interaktif Baru
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowCreateBookModal(false)}
+                className="p-1 rounded-lg hover:bg-gray-100 text-gray-500"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">
+                  Judul Buku / Modul Interaktif *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newBookTitle}
+                  onChange={(e) => setNewBookTitle(e.target.value)}
+                  placeholder="Contoh: Modul Interaktif Bab 2 Hukum Newton"
+                  className="w-full px-3 py-2 text-sm border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-violet-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">
+                  Deskripsi Singkat (Opsional)
+                </label>
+                <textarea
+                  rows={3}
+                  value={newBookDesc}
+                  onChange={(e) => setNewBookDesc(e.target.value)}
+                  placeholder="Ringkasan materi atau petunjuk belajar untuk siswa..."
+                  className="w-full px-3 py-2 text-sm border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-violet-500"
+                />
+              </div>
+              {!activeRoomId && rooms.length > 0 && (
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">
+                    Tautkan Langsung ke Ruang Kelas (Opsional)
+                  </label>
+                  <select
+                    value={newBookRoomId}
+                    onChange={(e) => setNewBookRoomId(e.target.value)}
+                    className="w-full px-3 py-2 text-xs border border-gray-300 rounded-xl bg-white"
+                  >
+                    <option value="">Simpan sebagai Draf Mandiri dulu</option>
+                    {rooms.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.subject} — Kelas {r.className}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              <p className="text-[11px] text-gray-500 bg-violet-50 p-3 rounded-xl border border-violet-100">
+                Setelah klik buat, <strong>Studio Editor</strong> akan langsung terbuka agar Anda bisa mengunggah file PDF dan memasang objek interaktif / simulasi / AI BYOK.
               </p>
             </div>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {rooms.map((r) => (
-              <div
-                key={r.id}
-                onClick={() => openRoom(r.id)}
-                className="group cursor-pointer bg-white border border-gray-200 hover:border-blue-400 rounded-2xl p-5 shadow-xs hover:shadow-md transition-all flex flex-col justify-between"
+            <div className="px-5 py-3.5 bg-gray-50 border-t border-gray-100 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowCreateBookModal(false)}
+                className="px-4 py-2 rounded-xl border border-gray-200 text-xs font-semibold text-gray-700 hover:bg-white"
               >
-                <div>
-                  <div className="flex items-start justify-between gap-2 mb-3">
-                    <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
-                      Kelas {r.className}
-                    </span>
-                    {r.pendingGradingCount > 0 && (
-                      <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">
-                        {r.pendingGradingCount} Perlu Dinilai
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={creatingBook || !newBookTitle.trim()}
+                className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white text-xs font-bold"
+              >
+                {creatingBook ? 'Membuat...' : 'Buat & Buka Studio'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {assigningBookId && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleAssignBookToRoom}
+            className="bg-white rounded-2xl shadow-xl max-w-md w-full overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
+              <h3 className="font-bold text-gray-900 text-sm">Pasang Buku ke Ruang Kelas</h3>
+              <button
+                type="button"
+                onClick={() => setAssigningBookId(null)}
+                className="p-1 rounded-lg hover:bg-gray-100 text-gray-500"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">
+                  Pilih Ruang Kelas Tujuan *
+                </label>
+                <select
+                  required
+                  value={assignTargetRoomId}
+                  onChange={(e) => setAssignTargetRoomId(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-gray-300 rounded-xl bg-white"
+                >
+                  <option value="">-- Pilih Kelas &amp; Mapel Anda --</option>
+                  {rooms.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.subject} — Kelas {r.className}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <label className="flex items-center gap-2 text-xs text-gray-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={assignPublishNow}
+                  onChange={(e) => setAssignPublishNow(e.target.checked)}
+                  className="rounded accent-violet-600"
+                />
+                Langsung terbitkan ke daftar materi siswa di kelas tersebut
+              </label>
+            </div>
+            <div className="px-5 py-3.5 bg-gray-50 border-t border-gray-100 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setAssigningBookId(null)}
+                className="px-4 py-2 rounded-xl border border-gray-200 text-xs font-semibold text-gray-700"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={savingAssign || !assignTargetRoomId}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold"
+              >
+                {savingAssign ? 'Memasang...' : 'Pasang Buku'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      <Suspense
+        fallback={
+          editingBookId || previewBookId ? (
+            <div className="fixed inset-0 z-50 bg-slate-900/70 flex items-center justify-center text-white text-sm">
+              Memuat Studio Buku Interaktif...
+            </div>
+          ) : null
+        }
+      >
+        {editingBookId && (
+          <BookEditorStudioModal
+            bookId={editingBookId}
+            tenantId={tenantId}
+            onClose={() => setEditingBookId(null)}
+            onSaved={() => {
+              loadMyBooks();
+              if (activeRoomId) {
+                loadRoomBooks(activeRoomId);
+                loadRoomDetail(activeRoomId);
+              }
+            }}
+          />
+        )}
+        {previewBookId && (
+          <FlipbookReaderModal
+            bookId={previewBookId}
+            tenantId={tenantId}
+            viewAs="teacher"
+            onClose={() => setPreviewBookId(null)}
+          />
+        )}
+      </Suspense>
+    </>
+  );
+
+  // --- ROOM LIST VIEW ---
+  if (!activeRoomId) {
+    const publishedCount = myBooks.filter((b) => b.status === 'published').length;
+    return (
+      <div className="space-y-8">
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-lg font-bold text-gray-900 flex items-center gap-2">
+                <BookOpen className="w-5 h-5 text-blue-600" />
+                Kelas Digital (LMS) — Ruang Belajar &amp; Penugasan
+              </h3>
+              <p className="text-xs text-gray-500 mt-0.5">
+                Ruang kelas otomatis disiapkan sesuai penugasan resmi Waka Kurikulum. Nilai tugas dapat disinkronkan 1-klik ke tab Input Nilai.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => { loadRooms(); loadMyBooks(); }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-gray-200 bg-white text-xs font-semibold text-gray-700 hover:bg-gray-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingRooms || loadingMyBooks ? 'animate-spin' : ''}`} /> Segarkan
+            </button>
+          </div>
+
+          {errorMsg && (
+            <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm flex items-center gap-2">
+              <AlertCircle className="w-5 h-5 shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {loadingRooms ? (
+            <div className="p-10 flex justify-center">
+              <div className="animate-spin h-8 w-8 border-4 border-blue-500 rounded-full border-t-transparent" />
+            </div>
+          ) : rooms.length === 0 ? (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-5 flex items-start gap-3 text-sm text-amber-900">
+              <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">Belum Ada Ruang Kelas Digital yang Ditugaskan</p>
+                <p className="text-xs text-amber-800 mt-1">
+                  Sesuai kebijakan RBAC, ruang kelas LMS otomatis terbentuk dari penugasan Kelas &amp; Mata Pelajaran Anda di <strong>Waka Kurikulum (Beban Mengajar / Jadwal KBM)</strong>. Sambil menunggu jadwal, Anda sudah dapat menyusun <strong>Buku Digital Interaktif</strong> di bawah ini!
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {rooms.map((r) => (
+                <div
+                  key={r.id}
+                  onClick={() => openRoom(r.id)}
+                  className="group cursor-pointer bg-white border border-gray-200 hover:border-blue-400 rounded-2xl p-5 shadow-xs hover:shadow-md transition-all flex flex-col justify-between"
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2 mb-3">
+                      <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
+                        Kelas {r.className}
                       </span>
+                      {r.pendingGradingCount > 0 && (
+                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">
+                          {r.pendingGradingCount} Perlu Dinilai
+                        </span>
+                      )}
+                    </div>
+                    <h4 className="font-bold text-gray-900 text-base group-hover:text-blue-700 transition-colors">
+                      {r.subject}
+                    </h4>
+                    <p className="text-xs text-gray-500 mt-1 line-clamp-2">{r.description}</p>
+                  </div>
+
+                  <div className="mt-5 pt-3.5 border-t border-gray-100 grid grid-cols-3 gap-2 text-center text-xs">
+                    <div className="bg-gray-50 rounded-lg py-1.5">
+                      <div className="font-bold text-gray-900">{r.studentCount}</div>
+                      <div className="text-[10px] text-gray-500">Siswa</div>
+                    </div>
+                    <div className="bg-gray-50 rounded-lg py-1.5">
+                      <div className="font-bold text-blue-700">{r.materialCount}</div>
+                      <div className="text-[10px] text-gray-500">Materi</div>
+                    </div>
+                    <div className="bg-gray-50 rounded-lg py-1.5">
+                      <div className="font-bold text-indigo-700">{r.assignmentCount}</div>
+                      <div className="text-[10px] text-gray-500">Tugas/Kuis</div>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* PERSONAL INTERACTIVE BOOK LIBRARY & STUDIO (Always available for Teacher productivity!) */}
+        <div className="pt-6 border-t border-gray-200 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h4 className="text-base font-bold text-gray-900 flex items-center gap-2">
+                <Sparkles className="w-5 h-5 text-violet-600" />
+                Perpustakaan &amp; Studio Buku Interaktif Saya
+                <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-violet-100 text-violet-800">
+                  {myBooks.length} Karya • {publishedCount} Terbit
+                </span>
+              </h4>
+              <p className="text-xs text-gray-500 mt-0.5">
+                Susun modul interaktif (PDF Flipbook, Simulasi, &amp; AI BYOK) kapan saja sebagai portofolio ajar Anda, lalu pasang ke ruang kelas kapan pun siap.
+              </p>
+            </div>
+            {!frozen && (
+              <button
+                type="button"
+                onClick={() => {
+                  setNewBookRoomId('');
+                  setShowCreateBookModal(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold shadow-xs"
+              >
+                <Plus className="w-4 h-4" /> Buat Buku Interaktif
+              </button>
+            )}
+          </div>
+
+          {loadingMyBooks ? (
+            <div className="p-8 flex justify-center">
+              <div className="animate-spin h-7 w-7 border-4 border-violet-500 rounded-full border-t-transparent" />
+            </div>
+          ) : myBooks.length === 0 ? (
+            <div className="bg-gradient-to-br from-violet-50/60 to-indigo-50/40 border border-dashed border-violet-200 rounded-2xl p-8 text-center space-y-2">
+              <Layers className="w-9 h-9 text-violet-400 mx-auto" />
+              <p className="text-sm font-bold text-gray-800">Mulai Susun Buku Digital Interaktif Pertama Anda</p>
+              <p className="text-xs text-gray-500 max-w-lg mx-auto">
+                Tidak perlu menunggu jadwal KBM terbit. Unggah PDF modul ajar, tambahkan catatan, video, simulasi fisika interaktif, atau minta bantuan Asisten AI sekolah (BYOK).
+              </p>
+              {!frozen && (
+                <button
+                  type="button"
+                  onClick={() => setShowCreateBookModal(true)}
+                  className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold"
+                >
+                  <Plus className="w-4 h-4" /> Buka Studio Buku Sekarang
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {myBooks.map((b) => (
+                <div
+                  key={b.id}
+                  className="bg-white border border-gray-200 hover:border-violet-300 rounded-2xl p-4 flex flex-col justify-between gap-3 shadow-2xs transition"
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span
+                        className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
+                          b.status === 'published'
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : !b.roomId
+                              ? 'bg-violet-100 text-violet-800'
+                              : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {b.status === 'published'
+                          ? `Terbit • ${b.className || 'Kelas'}`
+                          : !b.roomId
+                            ? 'Draf Mandiri'
+                            : `Draf • ${b.className || 'Kelas'}`}
+                      </span>
+                      <span className="text-[11px] text-gray-400">
+                        {b.pageCount} hal • {b.objectCount} obj
+                      </span>
+                    </div>
+                    <h5 className="font-bold text-gray-900 text-sm line-clamp-2">{b.title}</h5>
+                    {b.subject && (
+                      <p className="text-[11px] font-medium text-indigo-600">
+                        {b.subject} {b.className ? `— Kelas ${b.className}` : ''}
+                      </p>
+                    )}
+                    {b.description && (
+                      <p className="text-xs text-gray-500 line-clamp-2">{b.description}</p>
                     )}
                   </div>
-                  <h4 className="font-bold text-gray-900 text-base group-hover:text-blue-700 transition-colors">
-                    {r.subject}
-                  </h4>
-                  <p className="text-xs text-gray-500 mt-1 line-clamp-2">{r.description}</p>
-                </div>
 
-                <div className="mt-5 pt-3.5 border-t border-gray-100 grid grid-cols-3 gap-2 text-center text-xs">
-                  <div className="bg-gray-50 rounded-lg py-1.5">
-                    <div className="font-bold text-gray-900">{r.studentCount}</div>
-                    <div className="text-[10px] text-gray-500">Siswa</div>
-                  </div>
-                  <div className="bg-gray-50 rounded-lg py-1.5">
-                    <div className="font-bold text-blue-700">{r.materialCount}</div>
-                    <div className="text-[10px] text-gray-500">Materi</div>
-                  </div>
-                  <div className="bg-gray-50 rounded-lg py-1.5">
-                    <div className="font-bold text-indigo-700">{r.assignmentCount}</div>
-                    <div className="text-[10px] text-gray-500">Tugas/Kuis</div>
+                  <div className="pt-3 border-t border-gray-100 flex flex-wrap items-center justify-between gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {!frozen && (
+                        <button
+                          type="button"
+                          onClick={() => setEditingBookId(b.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold"
+                        >
+                          <Layers className="w-3.5 h-3.5" /> Studio
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setPreviewBookId(b.id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-semibold"
+                      >
+                        <Eye className="w-3.5 h-3.5" /> Lihat
+                      </button>
+                      {!frozen && rooms.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAssigningBookId(b.id);
+                            setAssignTargetRoomId(b.roomId || rooms[0].id);
+                            setAssignPublishNow(true);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-semibold"
+                        >
+                          {b.roomId ? 'Pindah Kelas' : 'Pasang ke Kelas'}
+                        </button>
+                      )}
+                    </div>
+                    {!frozen && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteBook(b.id)}
+                        className="p-1.5 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50"
+                        title="Hapus buku"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 </div>
-              </div>
-            ))}
-          </div>
-        )}
+              ))}
+            </div>
+          )}
+        </div>
+
+        {bookModals}
       </div>
     );
   }
@@ -493,9 +973,10 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
           </div>
         </div>
 
-        <div className="inline-flex bg-gray-100 p-1 rounded-xl">
+        <div className="inline-flex flex-wrap bg-gray-100 p-1 rounded-xl gap-0.5">
           {[
             { id: 'materials', label: `Materi (${roomDetail?.materials?.length || 0})` },
+            { id: 'books', label: `Buku Interaktif (${roomBooks.length})` },
             { id: 'assignments', label: `Tugas & Kuis (${roomDetail?.assignments?.length || 0})` },
             { id: 'progress', label: `Progres Siswa (${roomDetail?.roster?.length || 0})` },
           ].map((t) => (
@@ -550,8 +1031,18 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
                     >
                       <div className="space-y-1 min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">
-                            {m.sourceType === 'teacher_doc' ? 'RPP / LKPD' : m.sourceType === 'file' ? 'Berkas' : 'Tautan'}
+                          <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded border ${
+                            m.sourceType === 'interactive_book'
+                              ? 'bg-violet-50 text-violet-700 border-violet-200'
+                              : 'bg-blue-50 text-blue-700 border-blue-200'
+                          }`}>
+                            {m.sourceType === 'interactive_book'
+                              ? 'Buku Interaktif'
+                              : m.sourceType === 'teacher_doc'
+                                ? 'RPP / LKPD'
+                                : m.sourceType === 'file'
+                                  ? 'Berkas'
+                                  : 'Tautan'}
                           </span>
                           {m.pertemuan && (
                             <span className="text-[11px] text-gray-500 font-medium">Pertemuan {m.pertemuan}</span>
@@ -564,6 +1055,15 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
                         {m.description && <p className="text-xs text-gray-600">{m.description}</p>}
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
+                        {m.sourceType === 'interactive_book' && m.sourceRefId && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewBookId(m.sourceRefId)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-violet-50 text-violet-700 hover:bg-violet-100 text-xs font-semibold"
+                          >
+                            <BookOpen className="w-3.5 h-3.5" /> Buka Flipbook
+                          </button>
+                        )}
                         {m.fileUrl && (
                           <a
                             href={m.fileUrl}
@@ -580,6 +1080,101 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
                             onClick={() => handleDeleteMaterial(m.id)}
                             className="p-2 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50"
                             title="Hapus materi"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* SUB-TAB 1B: INTERACTIVE BOOKS (PHASE 2 ENGINE) */}
+          {roomSubTab === 'books' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap justify-between items-center gap-3">
+                <p className="text-xs text-gray-500">
+                  Buat <strong>Buku Digital Interaktif (Flipbook PDF)</strong> lengkap dengan simulasi fisika, media, tombol kuis, dan <strong>Asisten AI (BYOK)</strong>.
+                </p>
+                {!frozen && (
+                  <button
+                    type="button"
+                    onClick={() => setShowCreateBookModal(true)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold shadow-xs"
+                  >
+                    <Plus className="w-4 h-4" /> Buat Buku Interaktif
+                  </button>
+                )}
+              </div>
+
+              {loadingBooks ? (
+                <div className="p-10 flex justify-center">
+                  <div className="animate-spin h-7 w-7 border-4 border-violet-500 rounded-full border-t-transparent" />
+                </div>
+              ) : roomBooks.length === 0 ? (
+                <div className="bg-violet-50/40 border border-dashed border-violet-200 rounded-xl p-10 text-center space-y-2">
+                  <Sparkles className="w-8 h-8 text-violet-400 mx-auto" />
+                  <p className="text-sm font-bold text-gray-800">Belum Ada Buku Digital Interaktif</p>
+                  <p className="text-xs text-gray-500 max-w-md mx-auto">
+                    Unggah PDF modul ajar Anda lalu tambahkan catatan interaktif, video, simulasi fisika, atau manfaatkan Asisten AI sekolah untuk membuat materi yang hidup.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {roomBooks.map((b) => (
+                    <div
+                      key={b.id}
+                      className="bg-white border border-gray-200 rounded-xl p-4 flex flex-col justify-between gap-3 hover:border-violet-300 transition shadow-2xs"
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
+                              b.status === 'published'
+                                ? 'bg-emerald-100 text-emerald-700'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {b.status === 'published' ? 'Terbit di Kelas' : 'Draf'}
+                          </span>
+                          <span className="text-[11px] text-gray-400">
+                            {b.pageCount} halaman • {b.objectCount} objek interaktif
+                          </span>
+                        </div>
+                        <h4 className="font-bold text-gray-900 text-sm">{b.title}</h4>
+                        {b.description && (
+                          <p className="text-xs text-gray-600 line-clamp-2">{b.description}</p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-3 border-t border-gray-100">
+                        <div className="flex items-center gap-2">
+                          {!frozen && (
+                            <button
+                              type="button"
+                              onClick={() => setEditingBookId(b.id)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold"
+                            >
+                              <Layers className="w-3.5 h-3.5" /> Buka Studio Editor
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setPreviewBookId(b.id)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-semibold"
+                          >
+                            <Eye className="w-3.5 h-3.5" /> Pratinjau
+                          </button>
+                        </div>
+                        {!frozen && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteBook(b.id)}
+                            className="p-1.5 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50"
+                            title="Hapus buku"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -1188,6 +1783,8 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
           </div>
         </div>
       )}
+
+      {bookModals}
     </div>
   );
 }

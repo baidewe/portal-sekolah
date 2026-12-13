@@ -1,0 +1,1052 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Precision Measurement Simulator</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #0f172a;
+            color: #e2e8f0;
+            margin: 0;
+            padding: 0;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            overflow: hidden;
+        }
+
+        #app-container {
+            display: flex;
+            flex-direction: column;
+            height: 100%;
+        }
+
+        #header {
+            background-color: #1e293b;
+            padding: 1rem;
+            text-align: center;
+            border-bottom: 1px solid #334155;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
+            z-index: 10;
+        }
+
+        #main-content {
+            display: flex;
+            flex: 1;
+            overflow: hidden;
+        }
+
+        #simulation-area {
+            flex: 2;
+            position: relative;
+            background-color: #1e293b;
+            margin: 1rem;
+            border-radius: 0.75rem;
+            box-shadow: inset 0 2px 4px 0 rgba(0, 0, 0, 0.06);
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+        
+        #canvas-container {
+            flex: 1;
+            position: relative;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            cursor: grab;
+        }
+        
+        #canvas-container:active {
+            cursor: grabbing;
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            touch-action: none; 
+            -webkit-user-select: none;
+            user-select: none;
+        }
+
+        #side-panel {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            gap: 1rem;
+            padding: 1rem 1rem 1rem 0;
+            max-width: 400px;
+        }
+
+        .panel-box {
+            background-color: #1e293b;
+            border-radius: 0.75rem;
+            padding: 1.5rem;
+            border: 1px solid #334155;
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1);
+            display: flex;
+            flex-direction: column;
+        }
+
+        #zoom-container {
+            flex: 1;
+            position: relative;
+            background-color: #0f172a;
+            border-radius: 0.5rem;
+            border: 2px solid #475569;
+            overflow: hidden;
+            min-height: 200px;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+
+        #zoom-canvas {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+        }
+
+        .control-group {
+            margin-bottom: 1rem;
+        }
+
+        label {
+            display: block;
+            margin-bottom: 0.5rem;
+            font-size: 0.875rem;
+            font-weight: 600;
+            color: #94a3b8;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+
+        select, button {
+            width: 100%;
+            padding: 0.75rem;
+            border-radius: 0.5rem;
+            background-color: #334155;
+            color: white;
+            border: 1px solid #475569;
+            font-size: 1rem;
+            outline: none;
+            transition: all 0.2s;
+        }
+
+        select:focus, button:hover {
+            border-color: #3b82f6;
+            background-color: #475569;
+        }
+        
+        button {
+            cursor: pointer;
+            font-weight: 600;
+        }
+        
+        button.active {
+            background-color: #3b82f6;
+            border-color: #2563eb;
+        }
+
+        #reading-display {
+            font-size: 2rem;
+            font-weight: 700;
+            color: #10b981;
+            text-align: center;
+            margin-top: 1rem;
+            font-family: monospace;
+            background: #0f172a;
+            padding: 1rem;
+            border-radius: 0.5rem;
+            border: 1px solid #334155;
+        }
+        
+        .reading-detail {
+            display: flex;
+            justify-content: space-between;
+            font-size: 0.9rem;
+            color: #cbd5e1;
+            margin-top: 0.5rem;
+            font-family: monospace;
+        }
+
+        /* Tooltip style */
+        .tooltip {
+            position: absolute;
+            background: rgba(0, 0, 0, 0.8);
+            color: white;
+            padding: 5px 10px;
+            border-radius: 4px;
+            font-size: 12px;
+            pointer-events: none;
+            opacity: 0;
+            transition: opacity 0.2s;
+            z-index: 100;
+        }
+
+        @media (max-width: 768px) {
+            #main-content {
+                flex-direction: column;
+                overflow-y: auto;
+            }
+            #simulation-area {
+                min-height: 400px;
+                margin: 1rem;
+            }
+            #side-panel {
+                max-width: 100%;
+                padding: 0 1rem 1rem 1rem;
+            }
+        }
+    </style>
+</head>
+<body>
+
+<div id="app-container">
+    <div id="header">
+        <h1 class="text-2xl font-bold text-white tracking-wide">Precision Measurement Simulator</h1>
+        <p class="text-slate-400 text-sm mt-1">Learn to read Vernier Calipers and Micrometer Screw Gauges</p>
+    </div>
+
+    <div id="main-content">
+        <div id="simulation-area">
+            <div id="canvas-container">
+                <canvas id="main-canvas"></canvas>
+                <div id="interaction-tooltip" class="tooltip">Drag to move</div>
+            </div>
+            <div class="absolute bottom-4 left-4 bg-slate-800/80 p-3 rounded-lg border border-slate-600 backdrop-blur-sm pointer-events-none">
+                <p class="text-sm text-slate-300 font-medium">Instructions:</p>
+                <p class="text-xs text-slate-400 mt-1" id="instruction-text">Drag the sliding jaw to measure.</p>
+            </div>
+        </div>
+
+        <div id="side-panel">
+            <div class="panel-box">
+                <div class="control-group">
+                    <label>Instrument</label>
+                    <div class="flex gap-2">
+                        <button id="btn-vernier" class="active" onclick="switchInstrument('vernier')">Vernier Caliper</button>
+                        <button id="btn-micrometer" onclick="switchInstrument('micrometer')">Micrometer</button>
+                    </div>
+                </div>
+
+                <div class="control-group">
+                    <label>Sample Object</label>
+                    <button onclick="generateRandomObject()" class="bg-indigo-600 hover:bg-indigo-500 border-indigo-500 mb-2">
+                        + Add Random Object
+                    </button>
+                </div>
+                
+                <div class="control-group mt-2 p-3 bg-slate-800 rounded-lg border border-slate-600">
+                    <label class="text-xs mb-1 text-slate-300">Test Your Reading</label>
+                    <div class="flex gap-2">
+                        <input type="number" id="user-reading-input" step="0.01" placeholder="e.g. 12.45" 
+                               class="w-full p-2 rounded bg-slate-900 border border-slate-700 text-white focus:border-blue-500 focus:outline-none">
+                        <span class="text-slate-400 self-center">mm</span>
+                    </div>
+                    <button onclick="checkReading()" class="mt-2 bg-emerald-600 hover:bg-emerald-500 border-emerald-500 py-1 text-sm">
+                        Check Answer
+                    </button>
+                    <div id="feedback-message" class="text-sm mt-2 text-center hidden font-bold"></div>
+                </div>
+            </div>
+
+            <div class="panel-box flex-1 flex flex-col">
+                <label class="text-center mb-2">Magnified Scale View</label>
+                <div id="zoom-container">
+                    <canvas id="zoom-canvas"></canvas>
+                </div>
+                
+                <div class="mt-4 flex-1 flex flex-col justify-end">
+                    <label class="text-center">Current Reading</label>
+                    <div id="reading-details-container">
+                        <div class="reading-detail">
+                            <span id="main-scale-label">Main Scale:</span>
+                            <span id="main-scale-val">0.00 mm</span>
+                        </div>
+                        <div class="reading-detail">
+                            <span id="sub-scale-label">Vernier Scale:</span>
+                            <span id="sub-scale-val">0.00 mm</span>
+                        </div>
+                    </div>
+                    <div id="reading-display">0.00 mm</div>
+                    
+                    <div class="mt-4 flex items-center justify-between">
+                        <span class="text-xs text-slate-400">Cheat Mode (Show exact):</span>
+                        <label class="relative inline-flex items-center cursor-pointer">
+                          <input type="checkbox" id="show-reading-toggle" class="sr-only peer" onchange="toggleReading()">
+                          <div class="w-11 h-6 bg-slate-600 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-500"></div>
+                        </label>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    const mainCanvas = document.getElementById('main-canvas');
+    const mainCtx = mainCanvas.getContext('2d', { alpha: false });
+    const zoomCanvas = document.getElementById('zoom-canvas');
+    const zoomCtx = zoomCanvas.getContext('2d', { alpha: false });
+    
+    // UI Elements
+    const readingDisplay = document.getElementById('reading-display');
+    const mainScaleValDisplay = document.getElementById('main-scale-val');
+    const subScaleValDisplay = document.getElementById('sub-scale-val');
+    const mainScaleLabel = document.getElementById('main-scale-label');
+    const subScaleLabel = document.getElementById('sub-scale-label');
+    const readingDetailsContainer = document.getElementById('reading-details-container');
+    const instructionText = document.getElementById('instruction-text');
+    
+    // State variables
+    let currentInstrument = 'vernier'; 
+    let showReading = true;
+    let width = 0, height = 0;
+    
+    let measurementValue = 0; 
+    let targetMeasurementValue = 0; 
+    
+    let isDragging = false;
+    let dragStartX = 0;
+    let initialMeasurement = 0;
+    
+    let interactableArea = { x: 0, y: 0, w: 0, h: 0 };
+
+    // Warna yang diperbarui untuk kontras yang lebih tinggi
+    const COLORS = {
+        bg: '#1e293b',
+        metalLight: '#f8fafc',
+        metalMedium: '#e2e8f0',
+        metalDark: '#64748b',  
+        metalEdge: '#475569',
+        scaleMark: '#000000',
+        scaleText: '#000000',
+        objectBlock: '#0ea5e9',
+        objectSphere: '#f59e0b',
+        objectPipe: '#d97706',
+        objectRandom: '#ef4444', 
+        highlight: 'rgba(59, 130, 246, 0.4)'
+    };
+
+    let currentObject = { type: 'none', value: null };
+
+    // Konstanta Skala Realistis
+    const VERNIER = {
+        maxMeasurement: 40,
+        pxPerMm: 12,
+    };
+
+    const MICROMETER = {
+        maxMeasurement: 25,
+        pxPerMm: 15,
+        pitch: 0.5, 
+        thimbleDivisions: 50,
+    };
+
+    function resizeCanvas() {
+        const container = document.getElementById('canvas-container');
+        width = container.clientWidth;
+        height = container.clientHeight;
+        
+        const dpr = window.devicePixelRatio || 1;
+        
+        mainCanvas.width = width * dpr;
+        mainCanvas.height = height * dpr;
+        mainCtx.scale(dpr, dpr);
+        
+        const zoomContainer = document.getElementById('zoom-container');
+        zoomCanvas.width = zoomContainer.clientWidth * dpr;
+        zoomCanvas.height = zoomContainer.clientHeight * dpr;
+        zoomCtx.scale(dpr, dpr);
+        
+        render();
+    }
+
+    window.addEventListener('resize', resizeCanvas);
+
+    mainCanvas.addEventListener('pointerdown', handlePointerDown);
+    mainCanvas.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
+
+    function getMousePos(e) {
+        const rect = mainCanvas.getBoundingClientRect();
+        return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    }
+
+    function isInsideArea(pos, area) {
+        return pos.x >= area.x && pos.x <= area.x + area.w &&
+               pos.y >= area.y && pos.y <= area.y + area.h;
+    }
+
+    function handlePointerDown(e) {
+        e.preventDefault(); 
+        
+        const pos = getMousePos(e);
+        if (isInsideArea(pos, interactableArea)) {
+            isDragging = true;
+            dragStartX = pos.x;
+            initialMeasurement = measurementValue;
+            document.getElementById('feedback-message').classList.add('hidden');
+            
+            if (e.pointerId) {
+                mainCanvas.setPointerCapture(e.pointerId);
+            }
+        }
+    }
+
+    function handlePointerMove(e) {
+        const pos = getMousePos(e);
+        
+        const tooltip = document.getElementById('interaction-tooltip');
+        if (!isDragging && isInsideArea(pos, interactableArea)) {
+            tooltip.style.opacity = 1;
+            tooltip.style.left = (pos.x + 10) + 'px';
+            tooltip.style.top = (pos.y + 10) + 'px';
+            mainCanvas.style.cursor = 'grab';
+        } else {
+            tooltip.style.opacity = 0;
+            mainCanvas.style.cursor = isDragging ? 'grabbing' : 'default';
+        }
+
+        if (!isDragging) return;
+
+        const dx = pos.x - dragStartX;
+        let sensitivity = currentInstrument === 'vernier' ? (1 / VERNIER.pxPerMm) : (1 / (MICROMETER.pxPerMm * 4)); 
+        let newMeasurement = initialMeasurement + (dx * sensitivity);
+
+        const maxVal = currentInstrument === 'vernier' ? VERNIER.maxMeasurement : MICROMETER.maxMeasurement;
+        const minVal = currentObject.type !== 'none' ? currentObject.value : 0;
+        
+        if (newMeasurement < minVal) newMeasurement = minVal;
+        else if (newMeasurement > maxVal) newMeasurement = maxVal;
+
+        targetMeasurementValue = newMeasurement;
+        measurementValue = newMeasurement; 
+        
+        updateReadingDisplay();
+        render();
+    }
+
+    function handlePointerUp(e) {
+        if(isDragging) {
+            isDragging = false;
+            
+            try {
+                if (e && e.pointerId) mainCanvas.releasePointerCapture(e.pointerId);
+            } catch(err) {}
+
+            if (currentObject.type !== 'none') {
+                const snapThreshold = currentInstrument === 'vernier' ? 2 : 1;
+                if (measurementValue > currentObject.value && measurementValue < currentObject.value + snapThreshold) {
+                    targetMeasurementValue = currentObject.value;
+                    animateSnapping();
+                }
+            }
+        }
+    }
+
+    let animationId = null;
+    function animateSnapping() {
+        if (animationId) cancelAnimationFrame(animationId);
+        const loop = () => {
+            const diff = targetMeasurementValue - measurementValue;
+            if (Math.abs(diff) < 0.01) {
+                measurementValue = targetMeasurementValue;
+                updateReadingDisplay();
+                render();
+                return;
+            }
+            measurementValue += diff * 0.2; 
+            updateReadingDisplay();
+            render();
+            animationId = requestAnimationFrame(loop);
+        };
+        loop();
+    }
+
+    function switchInstrument(type) {
+        currentInstrument = type;
+        
+        document.getElementById('btn-vernier').classList.remove('active');
+        document.getElementById('btn-micrometer').classList.remove('active');
+        document.getElementById(`btn-${type}`).classList.add('active');
+        
+        measurementValue = 0;
+        targetMeasurementValue = 0;
+        currentObject = { type: 'none', value: null };
+        document.getElementById('feedback-message').classList.add('hidden');
+        document.getElementById('user-reading-input').value = '';
+
+        if (type === 'micrometer') {
+            instructionText.innerText = "Drag the thimble left/right to rotate and measure.";
+            mainScaleLabel.innerText = "Sleeve Scale:";
+            subScaleLabel.innerText = "Thimble Scale:";
+        } else {
+            instructionText.innerText = "Drag the sliding jaw horizontally to measure.";
+            mainScaleLabel.innerText = "Main Scale:";
+            subScaleLabel.innerText = "Vernier Scale:";
+        }
+        
+        updateReadingDisplay();
+        render();
+    }
+
+    function generateRandomObject() {
+        const types = ['block', 'sphere'];
+        const type = types[Math.floor(Math.random() * types.length)];
+        const max = currentInstrument === 'vernier' ? 35 : 20; 
+        const min = 5;
+        
+        let val = min + Math.random() * (max - min);
+        
+        if (currentInstrument === 'vernier') {
+            val = Math.round(val * 20) / 20;
+        } else {
+            val = Math.round(val * 100) / 100;
+        }
+
+        currentObject = { type: type, value: val, color: COLORS.objectRandom };
+        targetMeasurementValue = val;
+        
+        document.getElementById('feedback-message').classList.add('hidden');
+        document.getElementById('user-reading-input').value = '';
+        animateSnapping();
+    }
+    
+    function checkReading() {
+        const input = document.getElementById('user-reading-input');
+        const feedback = document.getElementById('feedback-message');
+        const userVal = parseFloat(input.value);
+        
+        feedback.classList.remove('hidden', 'text-emerald-400', 'text-red-400');
+        
+        if (isNaN(userVal)) {
+            feedback.innerText = "Please enter a number.";
+            feedback.classList.add('text-red-400');
+            return;
+        }
+        
+        let actualVal = 0;
+        if (currentInstrument === 'vernier') {
+            const mainReading = Math.floor(measurementValue);
+            let vernierIndex = Math.round((measurementValue - mainReading) / 0.05);
+            if(vernierIndex === 20) vernierIndex = 0;
+            actualVal = mainReading + (vernierIndex * 0.05);
+        } else {
+            const mainReading = Math.floor(measurementValue * 2) / 2;
+            const thimbleReading = Math.round((measurementValue - mainReading) * 100) / 100;
+            actualVal = mainReading + thimbleReading;
+        }
+        
+        if (Math.abs(userVal - actualVal) < 0.001) {
+            feedback.innerText = "Correct! Great job.";
+            feedback.classList.add('text-emerald-400');
+        } else {
+            feedback.innerText = `Incorrect. Try again!`;
+            feedback.classList.add('text-red-400');
+        }
+    }
+
+    function toggleReading() {
+        showReading = document.getElementById('show-reading-toggle').checked;
+        updateReadingDisplay();
+        render(); 
+    }
+    
+    function updateReadingDisplay() {
+        if (!showReading) {
+            readingDisplay.innerText = "? mm";
+            mainScaleValDisplay.innerText = "?";
+            subScaleValDisplay.innerText = "?";
+            return;
+        }
+
+        if (currentInstrument === 'vernier') {
+            const mainReading = Math.floor(measurementValue);
+            let vernierIndex = Math.round((measurementValue - mainReading) / 0.05);
+            if(vernierIndex === 20) vernierIndex = 0;
+            const vernierReading = vernierIndex * 0.05;
+            
+            readingDisplay.innerText = `${(mainReading + vernierReading).toFixed(2)} mm`;
+            mainScaleValDisplay.innerText = `${mainReading.toFixed(2)} mm`;
+            subScaleValDisplay.innerText = `+ ${vernierReading.toFixed(2)} mm`;
+        } else {
+            const mainReading = Math.floor(measurementValue * 2) / 2;
+            const thimbleReading = Math.round((measurementValue - mainReading) * 100) / 100;
+            
+            readingDisplay.innerText = `${(mainReading + thimbleReading).toFixed(2)} mm`;
+            mainScaleValDisplay.innerText = `${mainReading.toFixed(2)} mm`;
+            subScaleValDisplay.innerText = `+ ${thimbleReading.toFixed(2)} mm`;
+        }
+    }
+
+    function drawRect(ctx, x, y, w, h, fill, stroke, strokeWidth=1) {
+        ctx.fillStyle = fill;
+        ctx.fillRect(x, y, w, h);
+        if (stroke) {
+            ctx.strokeStyle = stroke;
+            ctx.lineWidth = strokeWidth;
+            ctx.strokeRect(x, y, w, h);
+        }
+    }
+    
+    function drawLine(ctx, x1, y1, x2, y2, color, width=1) {
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = width;
+        ctx.stroke();
+    }
+    
+    function drawSampleObject(ctx, x, y, obj, sc) {
+        if(obj.type === 'none') return;
+        ctx.save();
+        ctx.translate(x, y);
+        const objWidth = obj.value * sc;
+        
+        ctx.fillStyle = obj.color;
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 1;
+
+        if (obj.type === 'block') {
+            const h = 40;
+            ctx.fillRect(0, -h/2, objWidth, h);
+            ctx.strokeRect(0, -h/2, objWidth, h);
+            ctx.fillStyle = 'rgba(255,255,255,0.2)';
+            ctx.fillRect(0, -h/2, objWidth, 5);
+        } else if (obj.type === 'sphere') {
+            const r = objWidth / 2;
+            ctx.beginPath();
+            ctx.arc(r, 0, r, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+            const grad = ctx.createRadialGradient(r - r*0.3, -r*0.3, r*0.1, r, 0, r);
+            grad.addColorStop(0, 'rgba(255,255,255,0.6)');
+            grad.addColorStop(1, 'rgba(255,255,255,0)');
+            ctx.fillStyle = grad;
+            ctx.fill();
+        }
+        ctx.restore();
+    }
+
+    function renderVernierMain(ctx) {
+        const sc = VERNIER.pxPerMm;
+        const offsetX = 100;
+        const centerY = height / 2;
+
+        ctx.save();
+        ctx.translate(offsetX, centerY);
+
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(-20, 0);
+        ctx.lineTo(-20, 90);
+        ctx.lineTo(-5, 100);
+        ctx.lineTo(0, 100);
+        ctx.fillStyle = COLORS.metalMedium;
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(0, -25);
+        ctx.lineTo(-15, -25);
+        ctx.lineTo(-15, -50);
+        ctx.lineTo(-5, -60);
+        ctx.lineTo(0, -60);
+        ctx.fill();
+        ctx.stroke();
+
+        drawRect(ctx, 0, -25, (VERNIER.maxMeasurement + 20) * sc, 25, COLORS.metalLight, COLORS.metalEdge);
+        
+        ctx.fillStyle = COLORS.scaleText;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.font = '10px Arial';
+
+        for (let i = 0; i <= VERNIER.maxMeasurement; i++) {
+            const x = i * sc;
+            let markLen = 8;
+            if (i % 10 === 0) {
+                markLen = 15;
+                ctx.fillText(i/10, x, 2);
+            } else if (i % 5 === 0) {
+                markLen = 12;
+            }
+            drawLine(ctx, x, 0, x, -markLen, COLORS.scaleMark, 1);
+        }
+
+        if (measurementValue > 0) {
+            drawSampleObject(ctx, 0, 50, currentObject, sc);
+        }
+
+        const moveX = measurementValue * sc;
+        ctx.translate(moveX, 0);
+
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(20, 0);
+        ctx.lineTo(20, 90);
+        ctx.lineTo(5, 100);
+        ctx.lineTo(0, 100);
+        ctx.fillStyle = COLORS.metalMedium;
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(0, -25);
+        ctx.lineTo(15, -25);
+        ctx.lineTo(15, -50);
+        ctx.lineTo(5, -60);
+        ctx.lineTo(0, -60);
+        ctx.fill();
+        ctx.stroke();
+
+        const sliderWidth = 22 * sc;
+        drawRect(ctx, 0, -25, sliderWidth, 40, COLORS.metalLight, COLORS.metalEdge);
+        
+        drawRect(ctx, 0, 0, sliderWidth - 10, 15, COLORS.metalMedium, COLORS.metalEdge);
+
+        const vDivW = (19 * sc) / 20; 
+        ctx.fillStyle = COLORS.scaleText;
+        for (let i = 0; i <= 20; i++) {
+            const x = i * vDivW;
+            let markLen = 6;
+            if (i % 10 === 0) {
+                markLen = 12;
+                ctx.fillText(i/2, x, 2);
+            } else if (i % 2 === 0) {
+                markLen = 9;
+            }
+            drawLine(ctx, x, 0, x, markLen, COLORS.scaleMark, 1);
+        }
+
+        const thumbX = sliderWidth - 20;
+        drawRect(ctx, thumbX, 0, 15, 15, COLORS.metalDark, '#000');
+        
+        const mat = ctx.getTransform();
+        interactableArea = { x: mat.e - 20, y: mat.f - 45, w: sliderWidth + 40, h: 80 };
+
+        if(document.getElementById('interaction-tooltip').style.opacity == 1 || isDragging) {
+            drawRect(ctx, 0, -25, sliderWidth, 40, COLORS.highlight, '#3b82f6', 2);
+        }
+
+        ctx.restore();
+    }
+
+    function renderMicrometerMain(ctx) {
+        const sc = MICROMETER.pxPerMm; 
+        const offsetX = 50; 
+        const centerY = height / 2;
+
+        ctx.save();
+        ctx.translate(offsetX, centerY);
+
+        const ANVIL_FACE_X = 100; 
+        const MAX_GAP = MICROMETER.maxMeasurement * sc; 
+        const SLEEVE_START_X = ANVIL_FACE_X + MAX_GAP; 
+        
+        const SPINDLE_FACE_X = ANVIL_FACE_X + (measurementValue * sc); 
+        const THIMBLE_START_X = SLEEVE_START_X + (measurementValue * sc); 
+        
+        ctx.beginPath();
+        ctx.moveTo(ANVIL_FACE_X - 20, 0);
+        ctx.bezierCurveTo(ANVIL_FACE_X - 20, 180, SLEEVE_START_X + 20, 180, SLEEVE_START_X + 20, 0);
+        ctx.lineWidth = 24;
+        ctx.strokeStyle = COLORS.metalDark;
+        ctx.lineCap = 'round';
+        ctx.stroke();
+
+        ctx.lineWidth = 1;
+        drawRect(ctx, ANVIL_FACE_X - 26, -14, 26, 28, COLORS.metalLight, COLORS.metalEdge);
+        drawRect(ctx, SLEEVE_START_X - 10, -18, 20, 36, COLORS.metalLight, COLORS.metalEdge);
+
+        drawRect(ctx, ANVIL_FACE_X - 2, -8, 2, 16, '#333', null);
+
+        drawRect(ctx, SLEEVE_START_X, -12, MAX_GAP + 20, 24, COLORS.metalLight, COLORS.metalEdge);
+        drawLine(ctx, SLEEVE_START_X, 0, SLEEVE_START_X + MAX_GAP + 20, 0, COLORS.scaleMark, 1); 
+
+        ctx.fillStyle = COLORS.scaleText;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        ctx.font = '10px Arial';
+        
+        for (let i = 0; i <= MICROMETER.maxMeasurement * 2; i++) {
+            const val = i * 0.5;
+            const x = SLEEVE_START_X + val * sc;
+            
+            if (x > THIMBLE_START_X) break; 
+            
+            const isFullMm = (i % 2 === 0);
+            const markLen = isFullMm ? -8 : 6; 
+            
+            drawLine(ctx, x, 0, x, markLen, COLORS.scaleMark, 1);
+            if (isFullMm && i % 10 === 0) { 
+                 ctx.fillText(val, x, -10);
+            }
+        }
+
+        if (measurementValue > 0) {
+            drawSampleObject(ctx, ANVIL_FACE_X, 0, currentObject, sc);
+        }
+
+        drawRect(ctx, SPINDLE_FACE_X, -8, THIMBLE_START_X - SPINDLE_FACE_X, 16, COLORS.metalLight, COLORS.metalEdge);
+        drawRect(ctx, SPINDLE_FACE_X, -8, 2, 16, '#333', null); 
+
+        const thimbleW = 140;
+        const thimbleH = 36;
+        
+        drawRect(ctx, THIMBLE_START_X, -thimbleH/2, thimbleW, thimbleH, COLORS.metalMedium, COLORS.metalEdge);
+        
+        ctx.beginPath();
+        ctx.moveTo(THIMBLE_START_X, -12); 
+        ctx.lineTo(THIMBLE_START_X + 15, -thimbleH/2);
+        ctx.lineTo(THIMBLE_START_X + 15, thimbleH/2);
+        ctx.lineTo(THIMBLE_START_X, 12);
+        ctx.fillStyle = COLORS.metalMedium;
+        ctx.fill();
+        ctx.stroke();
+
+        const rotFraction = (measurementValue / MICROMETER.pitch) % 1;
+        const currentDiv = rotFraction * MICROMETER.thimbleDivisions;
+        
+        ctx.fillStyle = COLORS.scaleText;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.font = '10px Arial';
+        
+        ctx.save();
+        ctx.translate(THIMBLE_START_X, 0);
+        
+        for (let i = 0; i < MICROMETER.thimbleDivisions; i++) {
+            let diff = i - currentDiv;
+            if (diff > 25) diff -= 50;
+            if (diff < -25) diff += 50;
+            
+            if (Math.abs(diff) <= 12) { 
+                const angle = (diff / 12) * (Math.PI / 2.2);
+                const yPos = (thimbleH/2 - 2) * Math.sin(angle); 
+                const isMajor = (i % 5 === 0);
+                const markW = isMajor ? 12 : 6;
+                
+                drawLine(ctx, 0, yPos, markW, yPos, COLORS.scaleMark, 1);
+                
+                if (isMajor) {
+                     ctx.fillText(i, markW + 2, yPos);
+                }
+            }
+        }
+        
+        drawRect(ctx, 35, -thimbleH/2, thimbleW - 35, thimbleH, COLORS.metalDark, '#000');
+        ctx.restore();
+
+        const mat = ctx.getTransform();
+        interactableArea = { x: mat.e + THIMBLE_START_X - 20, y: mat.f - thimbleH/2 - 20, w: thimbleW + 40, h: thimbleH + 40 };
+        
+        if(document.getElementById('interaction-tooltip').style.opacity == 1 || isDragging) {
+            drawRect(ctx, THIMBLE_START_X, -thimbleH/2, thimbleW, thimbleH, COLORS.highlight, '#3b82f6', 2);
+        }
+
+        ctx.restore();
+    }
+
+    function renderZoom() {
+        const cw = zoomCanvas.width;
+        const ch = zoomCanvas.height;
+        zoomCtx.clearRect(0, 0, cw, ch);
+        
+        zoomCtx.fillStyle = '#ffffff'; 
+        zoomCtx.fillRect(0, 0, cw, ch);
+
+        if (currentInstrument === 'vernier') {
+            renderVernierZoom(cw, ch);
+        } else {
+            renderMicrometerZoom(cw, ch);
+        }
+
+        zoomCtx.strokeStyle = '#475569';
+        zoomCtx.lineWidth = 4;
+        zoomCtx.strokeRect(0, 0, cw, ch);
+    }
+
+    function renderVernierZoom(cw, ch) {
+        const mmToFit = 25; 
+        const zoomSc = cw / mmToFit; 
+        
+        const mainReading = Math.floor(measurementValue);
+        let matchIndex = Math.round((measurementValue - mainReading) / 0.05);
+        if(matchIndex === 20) matchIndex = 0;
+
+        const centerY = ch / 2;
+        
+        const noniusWidthPx = 19 * zoomSc;
+        const vernierZeroScreenX = (cw / 2) - (noniusWidthPx / 2);
+        
+        const originX = vernierZeroScreenX - (measurementValue * zoomSc);
+
+        zoomCtx.save();
+        
+        zoomCtx.fillStyle = COLORS.metalLight;
+        zoomCtx.fillRect(0, 0, cw, centerY);
+        zoomCtx.fillStyle = COLORS.metalMedium; 
+        zoomCtx.fillRect(0, centerY, cw, ch);
+        drawLine(zoomCtx, 0, centerY, cw, centerY, '#000', 3); 
+
+        zoomCtx.fillStyle = '#000';
+        zoomCtx.textAlign = 'center';
+        zoomCtx.textBaseline = 'bottom';
+        zoomCtx.font = 'bold 20px Arial'; 
+
+        const startMm = Math.floor(-originX / zoomSc) - 2;
+        const endMm = Math.ceil((cw - originX) / zoomSc) + 2;
+
+        for (let i = Math.max(0, startMm); i <= VERNIER.maxMeasurement + 5; i++) {
+            const x = originX + i * zoomSc;
+            if(x < -50 || x > cw + 50) continue; 
+
+            let markH = 15;
+            if (i % 10 === 0) markH = 35;
+            else if (i % 5 === 0) markH = 25;
+
+            drawLine(zoomCtx, x, centerY, x, centerY - markH, '#000', 2);
+            if (i % 10 === 0) {
+                zoomCtx.fillText(i / 10, x, centerY - markH - 5);
+            }
+        }
+
+        const vDivW = noniusWidthPx / 20; 
+        zoomCtx.textBaseline = 'top';
+
+        for (let i = 0; i <= 20; i++) {
+            const x = vernierZeroScreenX + (i * vDivW);
+            
+            let markH = 15;
+            if (i % 10 === 0) markH = 30;
+            else if (i % 2 === 0) markH = 20;
+
+            let color = '#000';
+            let lw = 2;
+
+            if (i === matchIndex && showReading) {
+                color = '#ef4444'; 
+                lw = 4;
+            }
+
+            drawLine(zoomCtx, x, centerY, x, centerY + markH, color, lw);
+            
+            if (i % 2 === 0) {
+                zoomCtx.fillStyle = (i === matchIndex && showReading) ? '#ef4444' : '#000';
+                zoomCtx.fillText(i / 2, x, centerY + markH + 5);
+            }
+        }
+
+        zoomCtx.restore();
+    }
+
+    function renderMicrometerZoom(cw, ch) {
+        const zoomSc = 60; 
+        const centerY = ch / 2;
+        
+        const splitX = cw / 2; 
+
+        zoomCtx.save();
+
+        zoomCtx.fillStyle = COLORS.metalLight;
+        zoomCtx.fillRect(0, 0, splitX, ch);
+        zoomCtx.fillStyle = COLORS.metalMedium;
+        zoomCtx.fillRect(splitX, 0, cw, ch);
+        drawLine(zoomCtx, splitX, 0, splitX, ch, '#000', 2); 
+
+        drawLine(zoomCtx, 0, centerY, splitX, centerY, '#000', 3);
+
+        zoomCtx.fillStyle = '#000';
+        zoomCtx.textAlign = 'center';
+        zoomCtx.font = 'bold 24px Arial'; 
+
+        const originX = splitX - (measurementValue * zoomSc);
+        
+        const startHalfMm = Math.floor(-originX / (zoomSc * 0.5)) - 2;
+        const endHalfMm = Math.ceil((splitX - originX) / (zoomSc * 0.5)) + 2;
+
+        for (let i = Math.max(0, startHalfMm); i <= (MICROMETER.maxMeasurement * 2) + 2; i++) {
+            const val = i * 0.5;
+            const x = originX + (val * zoomSc);
+            
+            if(x < -50 || x > splitX) continue; 
+            
+            const isFullMm = (i % 2 === 0);
+            const markH = isFullMm ? 25 : 15;
+            const yDir = isFullMm ? -1 : 1; 
+
+            drawLine(zoomCtx, x, centerY, x, centerY + (yDir * markH), '#000', 2);
+            
+            if (isFullMm) {
+                zoomCtx.textBaseline = 'bottom';
+                zoomCtx.fillText(val, x, centerY - markH - 5);
+            }
+        }
+
+        const rotFraction = (measurementValue / MICROMETER.pitch) % 1;
+        const currentDiv = rotFraction * MICROMETER.thimbleDivisions;
+        
+        zoomCtx.textAlign = 'left';
+        zoomCtx.textBaseline = 'middle';
+        
+        const tickSpacingY = 15; 
+        
+        for (let i = 0; i < MICROMETER.thimbleDivisions; i++) {
+            let diff = i - currentDiv;
+            if (diff > 25) diff -= 50;
+            if (diff < -25) diff += 50;
+            
+            if (Math.abs(diff) < (ch/2 / tickSpacingY) + 2) { 
+                const y = centerY - (diff * tickSpacingY);
+                
+                const isMajor = (i % 5 === 0);
+                const markW = isMajor ? 35 : 20;
+
+                let color = '#000';
+                let lw = 2;
+
+                if (Math.abs(diff) < 0.2 && showReading) {
+                    color = '#ef4444';
+                    lw = 4;
+                }
+
+                drawLine(zoomCtx, splitX, y, splitX + markW, y, color, lw);
+
+                if (isMajor) {
+                    zoomCtx.fillStyle = (Math.abs(diff) < 0.2 && showReading) ? '#ef4444' : '#000';
+                    zoomCtx.fillText(i, splitX + markW + 8, y);
+                }
+            }
+        }
+
+        zoomCtx.restore();
+    }
+
+    function render() {
+        mainCtx.fillStyle = COLORS.bg;
+        mainCtx.fillRect(0, 0, width, height);
+        
+        if (currentInstrument === 'vernier') {
+            renderVernierMain(mainCtx);
+        } else {
+            renderMicrometerMain(mainCtx);
+        }
+        
+        renderZoom();
+    }
+
+    resizeCanvas();
+    switchInstrument('vernier');
+
+</script>
+</body>
+</html>

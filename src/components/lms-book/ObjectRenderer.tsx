@@ -1,0 +1,245 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Volume2, ExternalLink, Sparkles, RotateCcw, Image as ImageIcon, Film } from 'lucide-react';
+import { InteractiveObject } from './types';
+import { getSimulationFactory, SimulationInstance } from './simulations';
+
+interface ObjectRendererProps {
+  obj: InteractiveObject;
+  mode: 'reader' | 'editor';
+  onOpenPopup?: (title: string, content: string) => void;
+  onJumpPage?: (page: number) => void;
+}
+
+const CanvasSimulationWidget: React.FC<{ obj: InteractiveObject; interactive: boolean }> = ({
+  obj,
+  interactive,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const simRef = useRef<SimulationInstance | null>(null);
+  const [amp, setAmp] = useState<number>(Number(obj.config?.amplitude ?? 60));
+  const [grav, setGrav] = useState<number>(Number(obj.config?.gravity ?? 0.45));
+
+  useEffect(() => {
+    const factory = getSimulationFactory(obj.component);
+    if (!factory || !canvasRef.current) return;
+    const sim = factory();
+    simRef.current = sim;
+    sim.mount(canvasRef.current, {
+      width: 800,
+      height: 460,
+      config: { ...(obj.config || {}), amplitude: amp, gravity: grav },
+    });
+    return () => {
+      sim.unmount();
+      simRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [obj.component]);
+
+  useEffect(() => {
+    simRef.current?.updateProps({
+      width: 800,
+      height: 460,
+      config: { ...(obj.config || {}), amplitude: amp, gravity: grav },
+    });
+  }, [amp, grav, obj.config]);
+
+  return (
+    <div className="w-full h-full flex flex-col bg-white rounded-xl border border-indigo-200 shadow-sm overflow-hidden">
+      <div className="px-2.5 py-1.5 bg-indigo-50 border-b border-indigo-100 flex items-center justify-between gap-2 shrink-0">
+        <span className="text-[11px] font-bold text-indigo-800 flex items-center gap-1 truncate">
+          <Sparkles className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+          {obj.data?.title || (obj.component === 'physics.wave' ? 'Simulasi Gelombang' : 'Simulasi Fisika Newton')}
+        </span>
+        {interactive && (
+          <div className="flex items-center gap-2 shrink-0">
+            {obj.component === 'physics.wave' && (
+              <label className="flex items-center gap-1 text-[10px] text-indigo-700 font-medium">
+                A:
+                <input
+                  type="range"
+                  min={15}
+                  max={130}
+                  value={amp}
+                  onChange={(e) => setAmp(Number(e.target.value))}
+                  className="w-14 accent-indigo-600"
+                />
+              </label>
+            )}
+            {obj.component === 'physics.newton' && (
+              <label className="flex items-center gap-1 text-[10px] text-indigo-700 font-medium">
+                g:
+                <input
+                  type="range"
+                  min={0.1}
+                  max={1.2}
+                  step={0.05}
+                  value={grav}
+                  onChange={(e) => setGrav(Number(e.target.value))}
+                  className="w-14 accent-indigo-600"
+                />
+              </label>
+            )}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                simRef.current?.reset?.();
+              }}
+              className="p-1 rounded bg-white hover:bg-indigo-100 text-indigo-700 border border-indigo-200"
+              title="Reset Simulasi"
+            >
+              <RotateCcw className="w-3 h-3" />
+            </button>
+          </div>
+        )}
+      </div>
+      <div className="flex-1 relative min-h-0">
+        <canvas
+          ref={canvasRef}
+          className={`w-full h-full block ${interactive ? 'cursor-grab active:cursor-grabbing' : 'pointer-events-none'}`}
+        />
+      </div>
+    </div>
+  );
+};
+
+export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
+  obj,
+  mode,
+  onOpenPopup,
+  onJumpPage,
+}) => {
+  if (!obj.visible && mode === 'reader') return null;
+
+  const isReader = mode === 'reader';
+
+  if (obj.type === 'text') {
+    return (
+      <div
+        className="w-full h-full rounded-lg p-2.5 overflow-auto border border-black/10 shadow-xs leading-snug"
+        style={{
+          backgroundColor: obj.data?.bgColor || '#eef2ff',
+          color: obj.data?.textColor || '#1e1b4b',
+          fontSize: `${obj.data?.fontSize || 13}px`,
+        }}
+      >
+        <p className="whitespace-pre-wrap font-medium">{obj.data?.text || 'Teks catatan...'}</p>
+      </div>
+    );
+  }
+
+  if (obj.type === 'button') {
+    const handleClick = (e: React.MouseEvent) => {
+      if (!isReader) return;
+      e.stopPropagation();
+      const act = obj.data?.actionType || 'popup';
+      if (act === 'popup') {
+        onOpenPopup?.(
+          obj.data?.popupTitle || obj.data?.label || 'Informasi',
+          obj.data?.popupContent || 'Belum ada keterangan tambahan.'
+        );
+      } else if (act === 'link' && obj.data?.targetUrl) {
+        const url = String(obj.data.targetUrl).trim();
+        if (/^https?:\/\//i.test(url)) {
+          window.open(url, '_blank', 'noopener,noreferrer');
+        }
+      } else if (act === 'jump_page' && obj.data?.targetPage) {
+        onJumpPage?.(Number(obj.data.targetPage));
+      }
+    };
+
+    return (
+      <button
+        type="button"
+        onClick={handleClick}
+        className={`w-full h-full rounded-xl px-3 py-1.5 text-white font-semibold text-xs sm:text-sm shadow-sm flex items-center justify-center gap-1.5 transition ${
+          isReader ? 'hover:opacity-95 active:scale-[0.98] cursor-pointer' : 'pointer-events-none'
+        }`}
+        style={{ backgroundColor: obj.data?.color || '#4f46e5' }}
+      >
+        <span className="truncate">{obj.data?.label || 'Tombol Interaktif'}</span>
+        {obj.data?.actionType === 'link' && <ExternalLink className="w-3.5 h-3.5 shrink-0" />}
+      </button>
+    );
+  }
+
+  if (obj.type === 'image') {
+    return obj.data?.url ? (
+      <img
+        src={obj.data.url}
+        alt={obj.data.alt || 'Gambar'}
+        className="w-full h-full object-contain rounded-lg border border-gray-200 bg-white/80"
+        draggable={false}
+      />
+    ) : (
+      <div className="w-full h-full rounded-lg border-2 border-dashed border-gray-300 bg-gray-50 flex flex-col items-center justify-center text-gray-400 text-xs gap-1">
+        <ImageIcon className="w-5 h-5" />
+        <span>Pilih Gambar</span>
+      </div>
+    );
+  }
+
+  if (obj.type === 'video') {
+    return obj.data?.url ? (
+      <video
+        src={obj.data.url}
+        controls={isReader}
+        className={`w-full h-full rounded-lg bg-black object-contain ${isReader ? '' : 'pointer-events-none'}`}
+      />
+    ) : (
+      <div className="w-full h-full rounded-lg border-2 border-dashed border-gray-300 bg-gray-900/5 flex flex-col items-center justify-center text-gray-500 text-xs gap-1">
+        <Film className="w-5 h-5" />
+        <span>Unggah / Pilih Video</span>
+      </div>
+    );
+  }
+
+  if (obj.type === 'audio') {
+    return (
+      <div className="w-full h-full rounded-xl bg-amber-50 border border-amber-200 px-3 py-1.5 flex items-center gap-2 shadow-xs">
+        <Volume2 className="w-4 h-4 text-amber-700 shrink-0" />
+        <div className="min-w-0 flex-1">
+          <p className="text-[11px] font-semibold text-amber-900 truncate">
+            {obj.data?.title || 'Audio Penjelasan'}
+          </p>
+          {obj.data?.url ? (
+            <audio
+              src={obj.data.url}
+              controls={isReader}
+              className={`w-full h-7 mt-0.5 ${isReader ? '' : 'pointer-events-none opacity-60'}`}
+            />
+          ) : (
+            <p className="text-[10px] text-amber-700">Belum ada file audio</p>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (obj.type === 'canvas') {
+    return <CanvasSimulationWidget obj={obj} interactive={isReader} />;
+  }
+
+  if (obj.type === 'simulation_iframe') {
+    const rawSrc = String(obj.data?.src || '/simulations/precision-measurement.html');
+    // Security: ONLY allow local `/simulations/` paths to prevent XSS/arbitrary external embeds
+    const safeSrc = rawSrc.startsWith('/simulations/') ? rawSrc : '/simulations/precision-measurement.html';
+    return (
+      <div className="w-full h-full flex flex-col rounded-xl border border-emerald-200 bg-white shadow-sm overflow-hidden">
+        <div className="px-2.5 py-1 bg-emerald-50 border-b border-emerald-100 text-[11px] font-bold text-emerald-800 flex items-center gap-1.5 shrink-0">
+          <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
+          <span className="truncate">{obj.data?.title || 'Lab Virtual Interaktif'}</span>
+        </div>
+        <iframe
+          src={safeSrc}
+          title={obj.data?.title || 'Simulasi Interaktif'}
+          sandbox="allow-scripts allow-same-origin"
+          className={`w-full flex-1 border-0 ${isReader ? '' : 'pointer-events-none'}`}
+        />
+      </div>
+    );
+  }
+
+  return null;
+};

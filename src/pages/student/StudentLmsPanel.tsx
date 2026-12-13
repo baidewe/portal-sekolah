@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import {
   BookOpen,
   ClipboardList,
@@ -11,8 +11,14 @@ import {
   X,
   Upload,
   RefreshCw,
+  Sparkles,
 } from 'lucide-react';
 import { useTenant } from '../../foundation/tenant/TenantContext';
+import type { BookSummary } from '../../components/lms-book/types';
+
+const FlipbookReaderModal = React.lazy(
+  () => import('../../components/lms-book/FlipbookReaderModal')
+);
 
 interface StudentLmsPanelProps {
   profile: any;
@@ -26,7 +32,9 @@ export default function StudentLmsPanel({ profile }: StudentLmsPanelProps) {
   const [overview, setOverview] = useState<any>(null);
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
   const [roomDetail, setRoomDetail] = useState<any>(null);
+  const [roomBooks, setRoomBooks] = useState<BookSummary[]>([]);
   const [loadingRoom, setLoadingRoom] = useState(false);
+  const [activeBookId, setActiveBookId] = useState<string | null>(null);
 
   // Assignment runner modal
   const [activeAssId, setActiveAssId] = useState<string | null>(null);
@@ -58,14 +66,34 @@ export default function StudentLmsPanel({ profile }: StudentLmsPanelProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profile?.uid, profile?.className, tenantId]);
 
+  const loadRoomBooks = async (roomId: string) => {
+    try {
+      const res = await fetch(
+        `/api/lms/books/room/${encodeURIComponent(roomId)}?tenantId=${encodeURIComponent(tenantId)}&viewAs=student`,
+        { credentials: 'include' }
+      );
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
+        setRoomBooks(json.books || []);
+      } else {
+        setRoomBooks([]);
+      }
+    } catch {
+      setRoomBooks([]);
+    }
+  };
+
   const openRoom = async (roomId: string) => {
     setActiveRoomId(roomId);
     setLoadingRoom(true);
     try {
-      const res = await fetch(
-        `/api/lms/rooms/${encodeURIComponent(roomId)}/detail?tenantId=${encodeURIComponent(tenantId)}&viewAs=student`,
-        { credentials: 'include' }
-      );
+      const [res] = await Promise.all([
+        fetch(
+          `/api/lms/rooms/${encodeURIComponent(roomId)}/detail?tenantId=${encodeURIComponent(tenantId)}&viewAs=student`,
+          { credentials: 'include' }
+        ),
+        loadRoomBooks(roomId),
+      ]);
       const json = await res.json().catch(() => null);
       if (res.ok && json?.success) {
         setRoomDetail(json);
@@ -336,7 +364,54 @@ export default function StudentLmsPanel({ profile }: StudentLmsPanelProps) {
           {loadingRoom || !roomDetail ? (
             <div className="py-10 text-center text-sm text-gray-500">Memuat materi &amp; tugas...</div>
           ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="space-y-6">
+              {/* BUKU DIGITAL INTERAKTIF (PHASE 2) */}
+              {roomBooks.length > 0 && (
+                <div className="space-y-3">
+                  <h4 className="font-bold text-gray-900 text-sm flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-violet-600" />
+                    Buku Digital Interaktif &amp; Simulasi ({roomBooks.length})
+                  </h4>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {roomBooks.map((b) => (
+                      <div
+                        key={b.id}
+                        className="border border-violet-200 bg-gradient-to-br from-violet-50/70 to-indigo-50/40 rounded-xl p-4 flex flex-col justify-between gap-3"
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-2 mb-1">
+                            <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-violet-100 text-violet-700">
+                              Flipbook Interaktif • {b.pageCount} Hal
+                            </span>
+                            {(b.myProgressPercent || 0) > 0 && (
+                              <span className="text-[11px] font-bold text-emerald-700">
+                                {b.myProgressPercent}% dibaca
+                              </span>
+                            )}
+                          </div>
+                          <h5 className="font-bold text-gray-900 text-sm">{b.title}</h5>
+                          {b.description && <p className="text-xs text-gray-600 mt-0.5 line-clamp-2">{b.description}</p>}
+                          <div className="w-full h-1.5 bg-white/80 rounded-full overflow-hidden mt-2.5 border border-violet-100">
+                            <div
+                              className="h-full bg-violet-600 rounded-full transition-all"
+                              style={{ width: `${Math.min(100, b.myProgressPercent || 0)}%` }}
+                            />
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setActiveBookId(b.id)}
+                          className="w-full py-2 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+                        >
+                          <BookOpen className="w-3.5 h-3.5" /> Buka Buku Interaktif
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               {/* Materi */}
               <div className="space-y-3">
                 <h4 className="font-bold text-gray-900 text-sm flex items-center gap-2">
@@ -360,6 +435,15 @@ export default function StudentLmsPanel({ profile }: StudentLmsPanelProps) {
                         )}
                       </div>
                       <div className="flex flex-wrap items-center gap-2 pt-1">
+                        {m.sourceType === 'interactive_book' && m.sourceRefId && (
+                          <button
+                            type="button"
+                            onClick={() => setActiveBookId(m.sourceRefId)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold"
+                          >
+                            <Sparkles className="w-3.5 h-3.5" /> Buka Flipbook Interaktif
+                          </button>
+                        )}
                         {m.fileUrl && (
                           <a
                             href={m.fileUrl}
@@ -432,6 +516,7 @@ export default function StudentLmsPanel({ profile }: StudentLmsPanelProps) {
                   ))
                 )}
               </div>
+            </div>
             </div>
           )}
         </div>
@@ -613,6 +698,36 @@ export default function StudentLmsPanel({ profile }: StudentLmsPanelProps) {
           </div>
         </div>
       )}
+
+      {/* LAZY-LOADED FLIPBOOK READER MODAL */}
+      <Suspense
+        fallback={
+          activeBookId ? (
+            <div className="fixed inset-0 z-50 bg-slate-900/80 flex items-center justify-center text-white text-sm">
+              Membuka Flipbook Interaktif...
+            </div>
+          ) : null
+        }
+      >
+        {activeBookId && (
+          <FlipbookReaderModal
+            bookId={activeBookId}
+            tenantId={tenantId}
+            viewAs="student"
+            onClose={() => {
+              setActiveBookId(null);
+              if (activeRoomId) {
+                loadRoomBooks(activeRoomId);
+                openRoom(activeRoomId);
+              }
+              loadOverview();
+            }}
+            onProgressUpdated={() => {
+              if (activeRoomId) loadRoomBooks(activeRoomId);
+            }}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }

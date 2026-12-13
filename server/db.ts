@@ -129,7 +129,7 @@ export async function initDatabase(): Promise<void> {
     CREATE TABLE IF NOT EXISTS lms_materials (
       id VARCHAR(120) NOT NULL PRIMARY KEY,
       tenant_id VARCHAR(191) NOT NULL,
-      room_id VARCHAR(120) NOT NULL,
+      room_id VARCHAR(120) NOT NULL DEFAULT '',
       teacher_id VARCHAR(191) NOT NULL,
       source_type VARCHAR(40) NOT NULL DEFAULT 'link',
       source_ref_id VARCHAR(191) NULL,
@@ -148,7 +148,7 @@ export async function initDatabase(): Promise<void> {
     CREATE TABLE IF NOT EXISTS lms_assignments (
       id VARCHAR(120) NOT NULL PRIMARY KEY,
       tenant_id VARCHAR(191) NOT NULL,
-      room_id VARCHAR(120) NOT NULL,
+      room_id VARCHAR(120) NOT NULL DEFAULT '',
       teacher_id VARCHAR(191) NOT NULL,
       title VARCHAR(255) NOT NULL,
       description TEXT NULL,
@@ -183,7 +183,7 @@ export async function initDatabase(): Promise<void> {
       id VARCHAR(120) NOT NULL PRIMARY KEY,
       tenant_id VARCHAR(191) NOT NULL,
       assignment_id VARCHAR(120) NOT NULL,
-      room_id VARCHAR(120) NOT NULL,
+      room_id VARCHAR(120) NOT NULL DEFAULT '',
       student_id VARCHAR(191) NOT NULL,
       student_name VARCHAR(255) NULL,
       status VARCHAR(32) NOT NULL DEFAULT 'submitted',
@@ -220,7 +220,7 @@ export async function initDatabase(): Promise<void> {
     CREATE TABLE IF NOT EXISTS lms_student_progress (
       id VARCHAR(120) NOT NULL PRIMARY KEY,
       tenant_id VARCHAR(191) NOT NULL,
-      room_id VARCHAR(120) NOT NULL,
+      room_id VARCHAR(120) NOT NULL DEFAULT '',
       material_id VARCHAR(120) NOT NULL,
       student_id VARCHAR(191) NOT NULL,
       status VARCHAR(32) NOT NULL DEFAULT 'completed',
@@ -228,6 +228,57 @@ export async function initDatabase(): Promise<void> {
       updated_at BIGINT NOT NULL,
       UNIQUE KEY uq_lms_progress (material_id, student_id),
       INDEX idx_lms_progress_room_student (tenant_id, room_id, student_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  // Phase 2 Interactive Book Engine Tables (Additive, Multi-Tenant Isolated)
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS lms_books (
+      id VARCHAR(120) NOT NULL PRIMARY KEY,
+      tenant_id VARCHAR(191) NOT NULL,
+      room_id VARCHAR(120) NOT NULL DEFAULT '',
+      teacher_id VARCHAR(191) NOT NULL,
+      title VARCHAR(255) NOT NULL,
+      description TEXT NULL,
+      pdf_url TEXT NULL,
+      page_count INT NOT NULL DEFAULT 1,
+      status VARCHAR(32) NOT NULL DEFAULT 'draft',
+      version INT NOT NULL DEFAULT 1,
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL,
+      INDEX idx_lms_books_room (tenant_id, room_id, status),
+      INDEX idx_lms_books_teacher (tenant_id, teacher_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS lms_book_pages (
+      id VARCHAR(120) NOT NULL PRIMARY KEY,
+      tenant_id VARCHAR(191) NOT NULL,
+      book_id VARCHAR(120) NOT NULL,
+      page_number INT NOT NULL,
+      width INT NOT NULL DEFAULT 800,
+      height INT NOT NULL DEFAULT 1131,
+      objects_json LONGTEXT NOT NULL,
+      updated_at BIGINT NOT NULL,
+      UNIQUE KEY uq_lms_book_page (book_id, page_number),
+      INDEX idx_lms_book_pages_book (tenant_id, book_id, page_number)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS lms_book_assets (
+      id VARCHAR(120) NOT NULL PRIMARY KEY,
+      tenant_id VARCHAR(191) NOT NULL,
+      book_id VARCHAR(120) NOT NULL,
+      owner_id VARCHAR(191) NOT NULL,
+      asset_type VARCHAR(32) NOT NULL,
+      file_name VARCHAR(255) NOT NULL,
+      file_url TEXT NOT NULL,
+      mime_type VARCHAR(120) NOT NULL,
+      file_size BIGINT NOT NULL DEFAULT 0,
+      created_at BIGINT NOT NULL,
+      INDEX idx_lms_book_assets_book (tenant_id, book_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 }

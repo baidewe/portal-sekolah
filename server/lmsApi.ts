@@ -406,6 +406,7 @@ export function createLmsRouter(): Router {
           subject: roomMap.get(m.room_id)?.subject || '',
           title: m.title,
           sourceType: m.source_type,
+          sourceRefId: m.source_ref_id || null,
           fileUrl: m.file_url,
           pertemuan: m.pertemuan,
           isRead: readSet.has(m.id),
@@ -558,6 +559,7 @@ export function createLmsRouter(): Router {
         materials: matRows.map((m) => ({
           id: m.id,
           sourceType: m.source_type,
+          sourceRefId: m.source_ref_id || null,
           title: m.title,
           description: m.description,
           fileUrl: m.file_url,

@@ -13,6 +13,7 @@ import { createTenantIntegrationsRouter } from './server/tenantIntegrationsApi';
 import { createTeacherAiRouter } from './server/teacherAiApi';
 import { createCurriculumKbRouter } from './server/curriculumKbApi';
 import { createLmsRouter } from './server/lmsApi';
+import { createLmsBookRouter } from './server/lmsBookApi';
 import { callTenantAI, sendTenantWhatsApp } from './server/aiGateway';
 import { startMonthlyParentWaScheduler } from './server/parentMonthlyWaJob';
 
@@ -59,6 +60,7 @@ async function startServer() {
   app.use('/api/tenant-integrations', createTenantIntegrationsRouter());
   app.use('/api/curriculum-kb', createCurriculumKbRouter());
   app.use('/api/ai/teacher', createTeacherAiRouter());
+  app.use('/api/lms/books', createLmsBookRouter());
   app.use('/api/lms', createLmsRouter());
 
   app.post('/api/analyze-calendar', async (req, res) => {

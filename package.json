@@ -33,6 +33,7 @@
     "multer": "^2.5.0",
     "mysql2": "^3.24.6",
     "papaparse": "^5.5.4",
+    "pdfjs-dist": "^6.5.438",
     "qrcode.react": "^4.2.0",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
