@@ -12,12 +12,13 @@ import {
 } from "../../domains/student/services";
 import SchoolNotReadyBanner from '../../components/onboarding/SchoolNotReadyBanner';
 import StudentCardPreview from '../../components/student/StudentCardPreview';
+import StudentLmsPanel from './StudentLmsPanel';
 import { StudentCardTemplateConfig, createDefaultStudentCardConfig } from '../../lib/studentCardRenderer';
 
 export default function StudentDashboard() {
   const { profile, refreshProfile } = useAuth();
   const { activeTenant } = useTenant();
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'schedule' | 'payment' | 'profile'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'schedule' | 'lms' | 'payment' | 'profile'>('dashboard');
   const [showIdCard, setShowIdCard] = useState(false);
   const [cardConfig, setCardConfig] = useState<StudentCardTemplateConfig | null>(null);
 
@@ -85,14 +86,14 @@ export default function StudentDashboard() {
             </div>
           </div>
         </div>
-        <div className="flex border-t border-gray-100">
-          {['dashboard', 'schedule', 'payment', 'profile'].map(tab => (
+        <div className="flex border-t border-gray-100 overflow-x-auto">
+          {['dashboard', 'schedule', 'lms', 'payment', 'profile'].map(tab => (
             <button 
               key={tab}
               onClick={() => setActiveTab(tab as any)}
-              className={`flex-1 py-4 text-center font-bold text-sm capitalize ${activeTab === tab ? 'text-blue-600 border-b-2 border-blue-600 bg-blue-50/50' : 'text-gray-500 hover:bg-gray-50'}`}
+              className={`flex-1 whitespace-nowrap px-4 py-4 text-center font-bold text-sm capitalize ${activeTab === tab ? 'text-blue-600 border-b-2 border-blue-600 bg-blue-50/50' : 'text-gray-500 hover:bg-gray-50'}`}
             >
-              {tab === 'dashboard' ? 'Dashboard' : tab === 'schedule' ? 'Jadwal' : tab === 'payment' ? 'Pembayaran' : 'Profil'}
+              {tab === 'dashboard' ? 'Dashboard' : tab === 'schedule' ? 'Jadwal' : tab === 'lms' ? 'Kelas Digital' : tab === 'payment' ? 'Pembayaran' : 'Profil'}
             </button>
           ))}
         </div>
@@ -100,6 +101,7 @@ export default function StudentDashboard() {
 
       {activeTab === 'dashboard' && <DashboardTab />}
       {activeTab === 'schedule' && <ScheduleTab profile={profile} />}
+      {activeTab === 'lms' && <StudentLmsPanel profile={profile} />}
       {activeTab === 'payment' && <PaymentTab profile={profile} />}
       {activeTab === 'profile' && <ProfileTab profile={profile} refreshProfile={refreshProfile} />}
 

@@ -17,6 +17,7 @@ import WaliKelasPanel from './WaliKelasPanel';
 import SupervisiAdministrasiPanel from './SupervisiAdministrasiPanel';
 import TeacherTodaySummary from './TeacherTodaySummary';
 import TeacherJournalHistoryPanel from './TeacherJournalHistoryPanel';
+import TeacherLmsPanel from './TeacherLmsPanel';
 import { exportToCSV } from '../../lib/exportUtils';
 import { getAcademicCalendar, getExamSchedules, getAssessments, saveAssessment, saveGrade } from '../../domains/academic/services';
 import { isAcademicFrozen } from '../../domains/academic/freezeService';
@@ -50,6 +51,7 @@ export default function TeacherDashboard() {
     ...(homeroomClass ? [{ id: 'walikelas', label: 'Wali Kelas', icon: <Users className="w-5 h-5 text-indigo-500" /> }] : []),
     { id: 'promes', label: 'Prota & Promes', icon: <BookOpen className="w-5 h-5" /> },
     { id: 'materi', label: 'RPP & LKPD', icon: <FileText className="w-5 h-5" /> },
+    { id: 'lms', label: 'Kelas Digital (LMS)', icon: <CheckSquare className="w-5 h-5" /> },
     { id: 'nilai', label: 'Input Nilai', icon: <Award className="w-5 h-5" /> },
     { id: 'supervisi', label: 'Supervisi Admin', icon: <CheckCircle className="w-5 h-5" /> },
     { id: 'catatan', label: 'Catatan Khusus', icon: <MessageSquare className="w-5 h-5" /> },
@@ -94,6 +96,7 @@ export default function TeacherDashboard() {
           {activeTab === 'walikelas' && homeroomClass && <WaliKelasPanel profile={profile} className={homeroomClass} frozen={frozen} />}
           {activeTab === 'promes' && <ProtaPromesPanel />}
           {activeTab === 'materi' && <MateriPanel profile={profile} frozen={frozen} />}
+          {activeTab === 'lms' && <TeacherLmsPanel profile={profile} frozen={frozen} />}
           {activeTab === 'nilai' && <NilaiPanel profile={profile} frozen={frozen} />}
           {activeTab === 'supervisi' && <SupervisiAdministrasiPanel />}
           {activeTab === 'catatan' && <CatatanPanel profile={profile} frozen={frozen} />}

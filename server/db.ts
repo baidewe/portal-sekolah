@@ -104,4 +104,130 @@ export async function initDatabase(): Promise<void> {
       INDEX idx_ai_usage_created (created_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+
+  // Phase 1 LMS Core Tables (Additive, Multi-Tenant Isolated, Zero impact on existing tables)
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS lms_rooms (
+      id VARCHAR(120) NOT NULL PRIMARY KEY,
+      tenant_id VARCHAR(191) NOT NULL,
+      teacher_id VARCHAR(191) NOT NULL,
+      teacher_name VARCHAR(255) NULL,
+      class_name VARCHAR(120) NOT NULL,
+      subject VARCHAR(191) NOT NULL,
+      title VARCHAR(255) NOT NULL,
+      description TEXT NULL,
+      status VARCHAR(32) NOT NULL DEFAULT 'active',
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL,
+      UNIQUE KEY uq_lms_room_scope (tenant_id(100), teacher_id(100), class_name(80), subject(120)),
+      INDEX idx_lms_rooms_tenant_class (tenant_id, class_name),
+      INDEX idx_lms_rooms_tenant_teacher (tenant_id, teacher_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS lms_materials (
+      id VARCHAR(120) NOT NULL PRIMARY KEY,
+      tenant_id VARCHAR(191) NOT NULL,
+      room_id VARCHAR(120) NOT NULL,
+      teacher_id VARCHAR(191) NOT NULL,
+      source_type VARCHAR(40) NOT NULL DEFAULT 'link',
+      source_ref_id VARCHAR(191) NULL,
+      title VARCHAR(255) NOT NULL,
+      description TEXT NULL,
+      file_url TEXT NULL,
+      pertemuan VARCHAR(40) NULL,
+      is_published TINYINT(1) NOT NULL DEFAULT 1,
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL,
+      INDEX idx_lms_materials_room (tenant_id, room_id, created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS lms_assignments (
+      id VARCHAR(120) NOT NULL PRIMARY KEY,
+      tenant_id VARCHAR(191) NOT NULL,
+      room_id VARCHAR(120) NOT NULL,
+      teacher_id VARCHAR(191) NOT NULL,
+      title VARCHAR(255) NOT NULL,
+      description TEXT NULL,
+      assignment_type VARCHAR(32) NOT NULL DEFAULT 'task',
+      due_date BIGINT NULL,
+      max_score INT NOT NULL DEFAULT 100,
+      is_published TINYINT(1) NOT NULL DEFAULT 1,
+      synced_assessment_id VARCHAR(191) NULL,
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL,
+      INDEX idx_lms_assignments_room (tenant_id, room_id, created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS lms_assignment_questions (
+      id VARCHAR(120) NOT NULL PRIMARY KEY,
+      tenant_id VARCHAR(191) NOT NULL,
+      assignment_id VARCHAR(120) NOT NULL,
+      order_index INT NOT NULL DEFAULT 0,
+      question_type VARCHAR(32) NOT NULL DEFAULT 'multiple_choice',
+      prompt TEXT NOT NULL,
+      options_json LONGTEXT NULL,
+      correct_answer TEXT NULL,
+      points INT NOT NULL DEFAULT 10,
+      INDEX idx_lms_questions_assignment (tenant_id, assignment_id, order_index)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS lms_submissions (
+      id VARCHAR(120) NOT NULL PRIMARY KEY,
+      tenant_id VARCHAR(191) NOT NULL,
+      assignment_id VARCHAR(120) NOT NULL,
+      room_id VARCHAR(120) NOT NULL,
+      student_id VARCHAR(191) NOT NULL,
+      student_name VARCHAR(255) NULL,
+      status VARCHAR(32) NOT NULL DEFAULT 'submitted',
+      text_response LONGTEXT NULL,
+      attachment_url TEXT NULL,
+      auto_score DECIMAL(6,2) NOT NULL DEFAULT 0,
+      manual_score DECIMAL(6,2) NULL,
+      final_score DECIMAL(6,2) NULL,
+      max_score DECIMAL(6,2) NOT NULL DEFAULT 100,
+      teacher_feedback TEXT NULL,
+      submitted_at BIGINT NOT NULL,
+      graded_at BIGINT NULL,
+      graded_by VARCHAR(191) NULL,
+      UNIQUE KEY uq_lms_submission (assignment_id, student_id),
+      INDEX idx_lms_submissions_room_student (tenant_id, room_id, student_id),
+      INDEX idx_lms_submissions_tenant_student (tenant_id, student_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS lms_submission_answers (
+      id VARCHAR(120) NOT NULL PRIMARY KEY,
+      tenant_id VARCHAR(191) NOT NULL,
+      submission_id VARCHAR(120) NOT NULL,
+      question_id VARCHAR(120) NOT NULL,
+      answer_text LONGTEXT NULL,
+      is_correct TINYINT(1) NULL,
+      earned_points DECIMAL(6,2) NOT NULL DEFAULT 0,
+      INDEX idx_lms_answers_submission (tenant_id, submission_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS lms_student_progress (
+      id VARCHAR(120) NOT NULL PRIMARY KEY,
+      tenant_id VARCHAR(191) NOT NULL,
+      room_id VARCHAR(120) NOT NULL,
+      material_id VARCHAR(120) NOT NULL,
+      student_id VARCHAR(191) NOT NULL,
+      status VARCHAR(32) NOT NULL DEFAULT 'completed',
+      progress_percent INT NOT NULL DEFAULT 100,
+      updated_at BIGINT NOT NULL,
+      UNIQUE KEY uq_lms_progress (material_id, student_id),
+      INDEX idx_lms_progress_room_student (tenant_id, room_id, student_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
 }

@@ -1,22 +1,36 @@
 import React, { useEffect, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
+import { useTenant } from '../../foundation/tenant/TenantContext';
 import { 
   Users, BookOpen, GraduationCap, FileText, 
   CreditCard, Calendar, Activity, AlertCircle, 
-  CheckCircle, ChevronDown, Bell, Clock, ArrowRight
+  CheckCircle, ChevronDown, Bell, Clock, ArrowRight,
+  ClipboardList, Award
 } from 'lucide-react';
 import { ParentDashboardWorkflow } from '../../workflows/parent/ParentDashboardWorkflow';
 import { ParentDashboardDTO } from '../../domains/parent/dtos/ParentFacadeDTO';
 import SchoolNotReadyBanner from '../../components/onboarding/SchoolNotReadyBanner';
 
+interface ChildLmsSummary {
+  totalAssignments: number;
+  submittedCount: number;
+  pendingCount: number;
+  gradedAverage: number | null;
+  upcomingAssignments: { id: string; title: string; subject: string; dueDate: number | null }[];
+  recentGrades: { id: string; title: string; subject: string; finalScore: number; maxScore: number; teacherFeedback: string; gradedAt: number | null }[];
+}
+
 export default function ParentDashboard() {
   const { profile } = useAuth();
+  const { activeTenant } = useTenant();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   
   const [linkedStudents, setLinkedStudents] = useState<any[]>([]);
   const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
   const [dashboardData, setDashboardData] = useState<ParentDashboardDTO | null>(null);
+  const [lmsSummary, setLmsSummary] = useState<ChildLmsSummary | null>(null);
+  const [loadingLms, setLoadingLms] = useState(false);
   const [showAddStudent, setShowAddStudent] = useState(false);
   useEffect(() => {
     const init = async () => {
@@ -57,6 +71,43 @@ export default function ParentDashboard() {
 
     fetchDashboard();
   }, [selectedStudentId, profile?.uid]);
+
+  useEffect(() => {
+    let active = true;
+    const fetchChildLms = async () => {
+      if (!profile?.uid || !selectedStudentId) {
+        setLmsSummary(null);
+        return;
+      }
+      setLoadingLms(true);
+      try {
+        const tenantId = activeTenant?.id || 'default';
+        const res = await fetch(
+          `/api/lms/parent/child-summary?tenantId=${encodeURIComponent(tenantId)}&studentId=${encodeURIComponent(selectedStudentId)}`,
+          { credentials: 'include' }
+        );
+        const json = await res.json().catch(() => null);
+        if (active && res.ok && json?.success) {
+          setLmsSummary({
+            totalAssignments: Number(json.totalAssignments || 0),
+            submittedCount: Number(json.submittedCount || 0),
+            pendingCount: Number(json.pendingCount || 0),
+            gradedAverage: json.gradedAverage != null ? Number(json.gradedAverage) : null,
+            upcomingAssignments: Array.isArray(json.upcomingAssignments) ? json.upcomingAssignments : [],
+            recentGrades: Array.isArray(json.recentGrades) ? json.recentGrades : [],
+          });
+        } else if (active) {
+          setLmsSummary(null);
+        }
+      } catch {
+        if (active) setLmsSummary(null);
+      } finally {
+        if (active) setLoadingLms(false);
+      }
+    };
+    fetchChildLms();
+    return () => { active = false; };
+  }, [selectedStudentId, profile?.uid, activeTenant?.id]);
 
   if (loading) {
     return (
@@ -314,6 +365,100 @@ export default function ParentDashboard() {
                       Lihat Rapor <ArrowRight className="h-4 w-4" />
                    </button>
                 </div>
+             </div>
+
+             {/* STATUS TUGAS & KELAS DIGITAL ANAK (LMS) */}
+             <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                   <h3 className="font-semibold text-gray-800 flex items-center gap-2">
+                      <ClipboardList className="h-5 w-5 text-indigo-500" />
+                      Status Tugas &amp; Kelas Digital Anak (LMS)
+                   </h3>
+                   {lmsSummary?.gradedAverage != null && (
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                         <Award className="h-3.5 w-3.5" />
+                         Rata-rata Nilai LMS: {lmsSummary.gradedAverage}
+                      </span>
+                   )}
+                </div>
+
+                {loadingLms ? (
+                   <div className="py-8 flex items-center justify-center">
+                      <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-indigo-600"></div>
+                   </div>
+                ) : !lmsSummary || lmsSummary.totalAssignments === 0 ? (
+                   <div className="p-5 rounded-xl bg-gray-50 border border-dashed border-gray-200 text-center text-sm text-gray-500">
+                      Belum ada tugas atau kuis Kelas Digital (LMS) yang diterbitkan untuk kelas anak Anda.
+                   </div>
+                ) : (
+                   <div className="space-y-5">
+                      <div className="grid grid-cols-3 gap-3">
+                         <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-100">
+                            <p className="text-xs text-slate-500">Total Tugas</p>
+                            <p className="text-xl font-bold text-slate-800 mt-0.5">{lmsSummary.totalAssignments}</p>
+                         </div>
+                         <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-100">
+                            <p className="text-xs text-emerald-700">Dikumpulkan</p>
+                            <p className="text-xl font-bold text-emerald-700 mt-0.5">{lmsSummary.submittedCount}</p>
+                         </div>
+                         <div className={`p-3.5 rounded-xl border ${lmsSummary.pendingCount > 0 ? 'bg-amber-50 border-amber-200' : 'bg-gray-50 border-gray-100'}`}>
+                            <p className={`text-xs ${lmsSummary.pendingCount > 0 ? 'text-amber-700' : 'text-gray-500'}`}>Belum Dikerjakan</p>
+                            <p className={`text-xl font-bold mt-0.5 ${lmsSummary.pendingCount > 0 ? 'text-amber-700' : 'text-gray-700'}`}>{lmsSummary.pendingCount}</p>
+                         </div>
+                      </div>
+
+                      {lmsSummary.upcomingAssignments.length > 0 && (
+                         <div>
+                            <p className="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-2">
+                               Tugas Menunggu Dikerjakan
+                            </p>
+                            <div className="space-y-2">
+                               {lmsSummary.upcomingAssignments.map((task) => {
+                                  const isOverdue = task.dueDate != null && task.dueDate < Date.now();
+                                  return (
+                                     <div key={task.id} className="flex items-center justify-between gap-3 p-3 rounded-lg bg-gray-50 border border-gray-100">
+                                        <div className="min-w-0">
+                                           <p className="text-sm font-semibold text-gray-800 truncate">{task.title}</p>
+                                           <p className="text-xs text-gray-500">{task.subject || 'Mata Pelajaran'}</p>
+                                        </div>
+                                        <span className={`shrink-0 text-xs font-medium px-2.5 py-1 rounded-full ${isOverdue ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-800'}`}>
+                                           {task.dueDate
+                                              ? `${isOverdue ? 'Terlambat: ' : 'Batas: '}${new Date(task.dueDate).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' })}`
+                                              : 'Belum dikumpulkan'}
+                                        </span>
+                                     </div>
+                                  );
+                               })}
+                            </div>
+                         </div>
+                      )}
+
+                      {lmsSummary.recentGrades.length > 0 && (
+                         <div>
+                            <p className="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-2">
+                               Hasil Nilai LMS Terbaru
+                            </p>
+                            <div className="space-y-2">
+                               {lmsSummary.recentGrades.map((g) => (
+                                  <div key={g.id} className="flex items-start justify-between gap-3 p-3 rounded-lg bg-emerald-50/40 border border-emerald-100">
+                                     <div className="min-w-0">
+                                        <p className="text-sm font-semibold text-gray-800 truncate">{g.title}</p>
+                                        <p className="text-xs text-gray-500">{g.subject || 'Mata Pelajaran'}</p>
+                                        {g.teacherFeedback && (
+                                           <p className="text-xs text-gray-600 mt-1 italic">&ldquo;{g.teacherFeedback}&rdquo;</p>
+                                        )}
+                                     </div>
+                                     <div className="shrink-0 text-right">
+                                        <span className="text-base font-bold text-emerald-700">{g.finalScore}</span>
+                                        <span className="text-xs text-gray-400">/{g.maxScore}</span>
+                                     </div>
+                                  </div>
+                               ))}
+                            </div>
+                         </div>
+                      )}
+                   </div>
+                )}
              </div>
 
           </div>

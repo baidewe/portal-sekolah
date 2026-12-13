@@ -1,0 +1,618 @@
+import React, { useEffect, useState } from 'react';
+import {
+  BookOpen,
+  ClipboardList,
+  CheckCircle2,
+  Clock,
+  ExternalLink,
+  ArrowLeft,
+  Send,
+  Award,
+  X,
+  Upload,
+  RefreshCw,
+} from 'lucide-react';
+import { useTenant } from '../../foundation/tenant/TenantContext';
+
+interface StudentLmsPanelProps {
+  profile: any;
+}
+
+export default function StudentLmsPanel({ profile }: StudentLmsPanelProps) {
+  const { activeTenant } = useTenant();
+  const tenantId = activeTenant?.id || '';
+
+  const [loading, setLoading] = useState(true);
+  const [overview, setOverview] = useState<any>(null);
+  const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
+  const [roomDetail, setRoomDetail] = useState<any>(null);
+  const [loadingRoom, setLoadingRoom] = useState(false);
+
+  // Assignment runner modal
+  const [activeAssId, setActiveAssId] = useState<string | null>(null);
+  const [assDetail, setAssDetail] = useState<any>(null);
+  const [loadingAss, setLoadingAss] = useState(false);
+  const [answersMap, setAnswersMap] = useState<Record<string, string>>({});
+  const [textResponse, setTextResponse] = useState('');
+  const [attachmentUrl, setAttachmentUrl] = useState('');
+  const [uploadingFile, setUploadingFile] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  const loadOverview = async () => {
+    setLoading(true);
+    try {
+      const qs = new URLSearchParams({ tenantId });
+      if (profile?.className) qs.set('className', profile.className);
+      const res = await fetch(`/api/lms/student/overview?${qs.toString()}`, { credentials: 'include' });
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
+        setOverview(json);
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (profile?.uid) loadOverview();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profile?.uid, profile?.className, tenantId]);
+
+  const openRoom = async (roomId: string) => {
+    setActiveRoomId(roomId);
+    setLoadingRoom(true);
+    try {
+      const res = await fetch(
+        `/api/lms/rooms/${encodeURIComponent(roomId)}/detail?tenantId=${encodeURIComponent(tenantId)}&viewAs=student`,
+        { credentials: 'include' }
+      );
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
+        setRoomDetail(json);
+      } else {
+        alert(json?.error || 'Gagal membuka kelas.');
+        setActiveRoomId(null);
+      }
+    } finally {
+      setLoadingRoom(false);
+    }
+  };
+
+  const handleMarkMaterialRead = async (materialId: string) => {
+    try {
+      await fetch(`/api/lms/materials/${encodeURIComponent(materialId)}/progress`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ tenantId }),
+      });
+      if (activeRoomId) await openRoom(activeRoomId);
+      loadOverview();
+    } catch {
+      // ignore
+    }
+  };
+
+  const openAssignment = async (assId: string) => {
+    setActiveAssId(assId);
+    setLoadingAss(true);
+    try {
+      const res = await fetch(
+        `/api/lms/assignments/${encodeURIComponent(assId)}?tenantId=${encodeURIComponent(tenantId)}&viewAs=student`,
+        { credentials: 'include' }
+      );
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
+        setAssDetail(json);
+        const initAns: Record<string, string> = {};
+        if (json.mySubmission?.answers) {
+          json.mySubmission.answers.forEach((a: any) => {
+            initAns[a.questionId] = a.answerText || '';
+          });
+        }
+        setAnswersMap(initAns);
+        setTextResponse(json.mySubmission?.textResponse || '');
+        setAttachmentUrl(json.mySubmission?.attachmentUrl || '');
+      } else {
+        alert(json?.error || 'Gagal memuat soal tugas.');
+        setActiveAssId(null);
+      }
+    } finally {
+      setLoadingAss(false);
+    }
+  };
+
+  const handleUploadAnswerFile = async (file: File | undefined) => {
+    if (!file || !profile?.uid) return;
+    if (file.size > 5 * 1024 * 1024) {
+      alert('Ukuran file maksimal 5 MB. Untuk file besar, gunakan tautan Google Drive.');
+      return;
+    }
+    setUploadingFile(true);
+    try {
+      const safeName = file.name.replace(/[^a-zA-Z0-9._\-]/g, '_');
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('path', `lms-submissions/${tenantId || 'default'}/${profile.uid}/${Date.now()}_${safeName}`);
+      const res = await fetch('/api/storage/upload', {
+        method: 'POST',
+        credentials: 'include',
+        body: formData,
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success || !json?.url) {
+        throw new Error(json?.error || 'Gagal mengunggah berkas jawaban.');
+      }
+      setAttachmentUrl(json.url);
+    } catch (err: any) {
+      alert(err?.message || 'Gagal mengunggah file.');
+    } finally {
+      setUploadingFile(false);
+    }
+  };
+
+  const handleSubmitAssignment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeAssId) return;
+    setSubmitting(true);
+    try {
+      const answers = Object.entries(answersMap).map(([questionId, answerText]) => ({
+        questionId,
+        answerText,
+      }));
+      const res = await fetch(`/api/lms/assignments/${encodeURIComponent(activeAssId)}/submit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          tenantId,
+          textResponse,
+          attachmentUrl,
+          answers,
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        alert(json?.error || 'Gagal mengumpulkan jawaban.');
+        return;
+      }
+      if (json.status === 'graded') {
+        alert(`Jawaban berhasil dikumpulkan! Skor otomatis Anda: ${json.finalScore} / ${json.maxScore}`);
+      } else {
+        alert('Tugas berhasil dikumpulkan dan menunggu penilaian guru.');
+      }
+      await openAssignment(activeAssId);
+      if (activeRoomId) await openRoom(activeRoomId);
+      loadOverview();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="bg-white rounded-2xl p-12 flex justify-center border border-gray-100">
+        <div className="animate-spin h-8 w-8 border-4 border-blue-500 rounded-full border-t-transparent" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {!activeRoomId ? (
+        <>
+          <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-bold text-gray-900 flex items-center gap-2">
+                  <BookOpen className="w-5 h-5 text-blue-600" />
+                  Kelas Digital — Kelas {overview?.className || profile?.className || '-'}
+                </h3>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Akses materi pelajaran, LKPD, tugas, dan kuis dari guru mata pelajaran kelas Anda.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={loadOverview}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-gray-200 text-xs font-semibold text-gray-600 hover:bg-gray-50"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Segarkan
+              </button>
+            </div>
+
+            {(overview?.rooms || []).length === 0 ? (
+              <div className="bg-gray-50 border border-dashed border-gray-200 rounded-xl p-10 text-center text-sm text-gray-500">
+                Belum ada ruang kelas digital yang dibuka oleh guru untuk kelas Anda.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {overview.rooms.map((r: any) => (
+                  <div
+                    key={r.id}
+                    onClick={() => openRoom(r.id)}
+                    className="cursor-pointer bg-white border border-gray-200 hover:border-blue-400 rounded-xl p-4 shadow-2xs hover:shadow-md transition-all flex flex-col justify-between"
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2 mb-2">
+                        <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-blue-50 text-blue-700">
+                          {r.className}
+                        </span>
+                        {r.pendingAssignmentCount > 0 && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                            {r.pendingAssignmentCount} Tugas Belum
+                          </span>
+                        )}
+                      </div>
+                      <h4 className="font-bold text-gray-900 text-base">{r.subject}</h4>
+                      <p className="text-xs text-gray-500 mt-0.5">{r.teacherName}</p>
+                    </div>
+                    <div className="mt-4 pt-3 border-t border-gray-100 flex items-center justify-between text-xs text-gray-600">
+                      <span>
+                        Materi: <strong>{r.completedMaterialCount}/{r.materialCount}</strong>
+                      </span>
+                      <span>
+                        Tugas: <strong>{r.assignmentCount}</strong>
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Tugas & Kuis Semua Mapel */}
+          {(overview?.upcomingAssignments || []).length > 0 && (
+            <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 space-y-4">
+              <h4 className="font-bold text-gray-900 flex items-center gap-2 text-base">
+                <ClipboardList className="w-5 h-5 text-indigo-600" />
+                Daftar Tugas &amp; Kuis Kelas Anda
+              </h4>
+              <div className="divide-y divide-gray-100">
+                {overview.upcomingAssignments.map((a: any) => (
+                  <div key={a.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-indigo-50 text-indigo-700">
+                          {a.subject}
+                        </span>
+                        {a.dueDate && (
+                          <span className="text-xs text-amber-700 font-medium flex items-center gap-1">
+                            <Clock className="w-3 h-3" /> Tenggat: {new Date(a.dueDate).toLocaleDateString('id-ID')}
+                          </span>
+                        )}
+                      </div>
+                      <p className="font-bold text-gray-900 text-sm mt-1">{a.title}</p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {a.submissionStatus === 'graded' ? (
+                        <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700">
+                          Nilai: {a.finalScore}/{a.maxScore}
+                        </span>
+                      ) : a.submissionStatus === 'submitted' ? (
+                        <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-blue-100 text-blue-700">
+                          Sudah Dikumpulkan
+                        </span>
+                      ) : (
+                        <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-amber-100 text-amber-800">
+                          Belum Dikerjakan
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => openAssignment(a.id)}
+                        className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold"
+                      >
+                        {a.submissionStatus === 'pending' ? 'Kerjakan' : 'Lihat Detail'}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </>
+      ) : (
+        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 space-y-6">
+          <div className="flex items-center gap-3 border-b border-gray-100 pb-4">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveRoomId(null);
+                setRoomDetail(null);
+              }}
+              className="p-2 rounded-lg border border-gray-200 hover:bg-gray-50 text-gray-600"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+            <div>
+              <h3 className="text-lg font-bold text-gray-900">
+                {roomDetail?.room?.subject || 'Memuat...'} — Kelas {roomDetail?.room?.className || '-'}
+              </h3>
+              <p className="text-xs text-gray-500">Pengajar: {roomDetail?.room?.teacherName || '-'}</p>
+            </div>
+          </div>
+
+          {loadingRoom || !roomDetail ? (
+            <div className="py-10 text-center text-sm text-gray-500">Memuat materi &amp; tugas...</div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {/* Materi */}
+              <div className="space-y-3">
+                <h4 className="font-bold text-gray-900 text-sm flex items-center gap-2">
+                  <BookOpen className="w-4 h-4 text-blue-600" />
+                  Materi &amp; LKPD ({roomDetail.materials?.length || 0})
+                </h4>
+                {(roomDetail.materials || []).length === 0 ? (
+                  <p className="text-xs text-gray-500 bg-gray-50 p-4 rounded-xl">Belum ada materi diunggah.</p>
+                ) : (
+                  roomDetail.materials.map((m: any) => (
+                    <div key={m.id} className="border border-gray-200 rounded-xl p-4 space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="font-bold text-gray-900 text-sm">{m.title}</div>
+                          {m.description && <p className="text-xs text-gray-600 mt-0.5">{m.description}</p>}
+                        </div>
+                        {m.isRead && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 shrink-0">
+                            ✓ Dibaca
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        {m.fileUrl && (
+                          <a
+                            href={m.fileUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={() => handleMarkMaterialRead(m.id)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" /> Buka Materi
+                          </a>
+                        )}
+                        {!m.isRead && (
+                          <button
+                            type="button"
+                            onClick={() => handleMarkMaterialRead(m.id)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-xs font-semibold"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" /> Tandai Selesai Baca
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {/* Tugas & Kuis */}
+              <div className="space-y-3">
+                <h4 className="font-bold text-gray-900 text-sm flex items-center gap-2">
+                  <ClipboardList className="w-4 h-4 text-indigo-600" />
+                  Tugas &amp; Kuis ({roomDetail.assignments?.length || 0})
+                </h4>
+                {(roomDetail.assignments || []).length === 0 ? (
+                  <p className="text-xs text-gray-500 bg-gray-50 p-4 rounded-xl">Belum ada tugas/kuis.</p>
+                ) : (
+                  roomDetail.assignments.map((a: any) => (
+                    <div key={a.id} className="border border-gray-200 rounded-xl p-4 space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="font-bold text-gray-900 text-sm">{a.title}</div>
+                          {a.description && <p className="text-xs text-gray-600 mt-0.5">{a.description}</p>}
+                          {a.dueDate && (
+                            <p className="text-[11px] text-amber-700 font-semibold mt-1">
+                              Tenggat: {new Date(a.dueDate).toLocaleDateString('id-ID')}
+                            </p>
+                          )}
+                        </div>
+                        {a.mySubmission?.status === 'graded' ? (
+                          <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 shrink-0">
+                            {a.mySubmission.finalScore}/{a.maxScore}
+                          </span>
+                        ) : a.mySubmission ? (
+                          <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 shrink-0">
+                            Terkumpul
+                          </span>
+                        ) : (
+                          <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 shrink-0">
+                            Belum
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openAssignment(a.id)}
+                        className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold"
+                      >
+                        {a.mySubmission ? 'Lihat Jawaban & Nilai' : 'Kerjakan Sekarang'}
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* MODAL PENGERJAAN / HASIL TUGAS & KUIS */}
+      {activeAssId && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between">
+              <div>
+                <h4 className="font-bold text-gray-900">{assDetail?.assignment?.title || 'Memuat...'}</h4>
+                <p className="text-xs text-gray-500">
+                  {assDetail?.assignment?.subject} • Skor Maks: {assDetail?.assignment?.maxScore || 100}
+                </p>
+              </div>
+              <button onClick={() => setActiveAssId(null)} className="text-gray-400 hover:text-gray-600 p-1">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-5">
+              {loadingAss || !assDetail ? (
+                <div className="py-10 text-center text-sm text-gray-500">Memuat soal &amp; instruksi...</div>
+              ) : (
+                <form onSubmit={handleSubmitAssignment} className="space-y-5">
+                  {assDetail.assignment.description && (
+                    <div className="bg-blue-50 border border-blue-200 rounded-xl p-3.5 text-xs text-blue-900">
+                      {assDetail.assignment.description}
+                    </div>
+                  )}
+
+                  {assDetail.mySubmission?.status === 'graded' && (
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        <Award className="w-7 h-7 text-emerald-600 shrink-0" />
+                        <div>
+                          <p className="font-bold text-emerald-950 text-sm">
+                            Nilai Akhir: {assDetail.mySubmission.finalScore} / {assDetail.mySubmission.maxScore}
+                          </p>
+                          {assDetail.mySubmission.teacherFeedback && (
+                            <p className="text-xs text-emerald-800 mt-0.5">
+                              Catatan Guru: "{assDetail.mySubmission.teacherFeedback}"
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Questions list */}
+                  {(assDetail.questions || []).length > 0 && (
+                    <div className="space-y-4">
+                      {assDetail.questions.map((q: any, idx: number) => {
+                        const isGraded = assDetail.mySubmission?.status === 'graded';
+                        const prevAns = assDetail.mySubmission?.answers?.find((a: any) => a.questionId === q.id);
+                        return (
+                          <div key={q.id} className="border border-gray-200 rounded-xl p-4 space-y-2.5 bg-gray-50/50">
+                            <div className="flex items-start justify-between gap-2">
+                              <p className="font-semibold text-sm text-gray-900">
+                                {idx + 1}. {q.prompt}
+                              </p>
+                              <span className="text-[11px] font-bold text-gray-500 shrink-0">{q.points} poin</span>
+                            </div>
+
+                            {q.questionType === 'multiple_choice' && Array.isArray(q.options) ? (
+                              <div className="space-y-1.5">
+                                {q.options.map((opt: string, oIdx: number) => (
+                                  <label
+                                    key={oIdx}
+                                    className={`flex items-center gap-2.5 p-2.5 rounded-lg border text-sm cursor-pointer ${
+                                      answersMap[q.id] === opt
+                                        ? 'bg-blue-50 border-blue-400 text-blue-950 font-medium'
+                                        : 'bg-white border-gray-200 hover:bg-gray-50'
+                                    }`}
+                                  >
+                                    <input
+                                      type="radio"
+                                      name={`q_${q.id}`}
+                                      disabled={isGraded}
+                                      checked={answersMap[q.id] === opt}
+                                      onChange={() => setAnswersMap((p) => ({ ...p, [q.id]: opt }))}
+                                    />
+                                    <span>{opt}</span>
+                                  </label>
+                                ))}
+                              </div>
+                            ) : (
+                              <textarea
+                                rows={3}
+                                disabled={isGraded}
+                                value={answersMap[q.id] || ''}
+                                onChange={(e) => setAnswersMap((p) => ({ ...p, [q.id]: e.target.value }))}
+                                placeholder="Tulis jawaban Anda di sini..."
+                                className="w-full border border-gray-300 rounded-lg p-2.5 text-sm bg-white disabled:bg-gray-100"
+                              />
+                            )}
+
+                            {isGraded && prevAns && (
+                              <div className="text-xs pt-1 flex items-center justify-between">
+                                {prevAns.isCorrect !== null && (
+                                  <span className={prevAns.isCorrect ? 'text-emerald-700 font-bold' : 'text-rose-700 font-bold'}>
+                                    {prevAns.isCorrect ? '✓ Benar' : `✗ Kurang Tepat (Kunci: ${q.correctAnswer || '-'})`}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Free-text & File attachment for Task type */}
+                  {((assDetail.questions || []).length === 0 || assDetail.assignment.assignmentType === 'task') && (
+                    <div className="space-y-3">
+                      <div>
+                        <label className="block text-xs font-bold text-gray-700 mb-1">Jawaban Tertulis</label>
+                        <textarea
+                          rows={4}
+                          disabled={assDetail.mySubmission?.status === 'graded'}
+                          value={textResponse}
+                          onChange={(e) => setTextResponse(e.target.value)}
+                          placeholder="Tulis jawaban atau ringkasan tugas Anda di sini..."
+                          className="w-full border border-gray-300 rounded-xl p-3 text-sm disabled:bg-gray-100"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="block text-xs font-bold text-gray-700">
+                          Lampiran Berkas / Tautan Google Drive (Opsional, maks 5 MB)
+                        </label>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 text-xs font-bold cursor-pointer">
+                            <Upload className="w-3.5 h-3.5" />
+                            {uploadingFile ? 'Mengunggah...' : 'Upload Foto/PDF'}
+                            <input
+                              type="file"
+                              accept=".pdf,.jpg,.jpeg,.png,.doc,.docx"
+                              disabled={uploadingFile || assDetail.mySubmission?.status === 'graded'}
+                              onChange={(e) => handleUploadAnswerFile(e.target.files?.[0])}
+                              className="hidden"
+                            />
+                          </label>
+                          <input
+                            type="text"
+                            disabled={assDetail.mySubmission?.status === 'graded'}
+                            value={attachmentUrl}
+                            onChange={(e) => setAttachmentUrl(e.target.value)}
+                            placeholder="Atau tempel tautan Google Drive / dokumen..."
+                            className="flex-1 min-w-[200px] border border-gray-300 rounded-lg px-3 py-2 text-xs"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="pt-3 border-t border-gray-100 flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setActiveAssId(null)}
+                      className="px-4 py-2 rounded-xl border border-gray-300 text-xs font-semibold text-gray-700"
+                    >
+                      Tutup
+                    </button>
+                    {assDetail.mySubmission?.status !== 'graded' && (
+                      <button
+                        type="submit"
+                        disabled={submitting || uploadingFile}
+                        className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold disabled:opacity-50"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        {submitting ? 'Mengirim...' : assDetail.mySubmission ? 'Perbarui Jawaban' : 'Kumpulkan Tugas'}
+                      </button>
+                    )}
+                  </div>
+                </form>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
