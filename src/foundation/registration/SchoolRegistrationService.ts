@@ -388,7 +388,7 @@ class SchoolRegistrationService {
       tenantId: slug,
       schoolName: req.schoolName,
       officialName: req.schoolName,
-      shortName: req.schoolName.slice(0, 24),
+      shortName: req.schoolName.trim(),
       logoUrl: '/logo.png',
       faviconUrl: '/logo.png',
       themeTemplate: req.schoolLevel === 'SD' ? 'bright-elementary' : 'prestige-academy',

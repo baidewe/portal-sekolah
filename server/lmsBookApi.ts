@@ -27,14 +27,12 @@ const bookUpload = multer({
   },
 });
 
-const ALLOWED_MIMES: Record<string, { type: 'pdf' | 'image' | 'video' | 'audio'; maxBytes: number }> = {
+const ALLOWED_MIMES: Record<string, { type: 'pdf' | 'image' | 'audio'; maxBytes: number }> = {
   'application/pdf': { type: 'pdf', maxBytes: 25 * 1024 * 1024 },
   'image/png': { type: 'image', maxBytes: 10 * 1024 * 1024 },
   'image/jpeg': { type: 'image', maxBytes: 10 * 1024 * 1024 },
   'image/webp': { type: 'image', maxBytes: 10 * 1024 * 1024 },
   'image/gif': { type: 'image', maxBytes: 10 * 1024 * 1024 },
-  'video/mp4': { type: 'video', maxBytes: 25 * 1024 * 1024 },
-  'video/webm': { type: 'video', maxBytes: 25 * 1024 * 1024 },
   'audio/mpeg': { type: 'audio', maxBytes: 15 * 1024 * 1024 },
   'audio/mp3': { type: 'audio', maxBytes: 15 * 1024 * 1024 },
   'audio/wav': { type: 'audio', maxBytes: 15 * 1024 * 1024 },
@@ -771,9 +769,12 @@ export function createLmsBookRouter(): Router {
 
       const mimeSpec = ALLOWED_MIMES[String(file.mimetype || '').toLowerCase()];
       if (!mimeSpec) {
+        const isVideo = String(file.mimetype || '').toLowerCase().startsWith('video/');
         return res.status(400).json({
           success: false,
-          error: 'Format berkas tidak didukung. Gunakan PDF, PNG/JPG/WebP/GIF, MP4/WebM, atau MP3/WAV/OGG.',
+          error: isVideo
+            ? 'Demi efisiensi ruang server sekolah, unggah file video langsung dinonaktifkan. Gunakan fitur Video Embed (YouTube / Google Drive / Vimeo).'
+            : 'Format berkas tidak didukung. Gunakan PDF, PNG/JPG/WebP/GIF, atau MP3/WAV/OGG.',
         });
       }
       if (file.size > mimeSpec.maxBytes) {
@@ -958,7 +959,14 @@ Tipe objek yang didukung engine kami:
 - "text": kotak catatan penting / rumus / rangkuman singkat (data: { text, bgColor, textColor })
 - "button": tombol interaktif yang membuka popup penjelasan konsep atau mini-kuis (data: { label, actionType: "popup", popupTitle, popupContent, color })
 - "canvas": simulasi fisika bawaan jika relevan, component: "physics.newton" (gravitasi & tumbukan) atau "physics.wave" (gelombang sinus)
-- "simulation_iframe": simulasi alat ukur presisi jika relevan (data: { title: "Simulasi Jangka Sorong & Mikrometer", src: "/simulations/precision-measurement.html" })
+- "simulation_iframe": lab virtual interaktif jika relevan, pilih salah satu src resmi:
+  * "/simulations/precision-measurement.html" (Jangka Sorong & Mikrometer)
+  * "https://phet.colorado.edu/sims/html/circuit-construction-kit-dc-virtual-lab/latest/circuit-construction-kit-dc-virtual-lab_all.html?locale=in" (Rangkaian Listrik DC)
+  * "https://phet.colorado.edu/sims/html/projectile-motion/latest/projectile-motion_all.html?locale=in" (Gerak Parabola)
+  * "https://phet.colorado.edu/sims/html/ph-scale/latest/ph-scale_all.html?locale=in" (Skala pH Kimia)
+  * "https://phet.colorado.edu/sims/html/build-an-atom/latest/build-an-atom_all.html?locale=in" (Struktur Atom Kimia)
+  * "https://www.desmos.com/calculator?embed" (Grafik Fungsi Matematika)
+  * "https://www.geogebra.org/graphing?embed" (Geometri & Grafik Matematika)
 
 Kembalikan JSON MURNI (tanpa markdown) dengan struktur:
 {

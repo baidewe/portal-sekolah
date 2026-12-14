@@ -37,6 +37,7 @@ import {
 } from './types';
 import { extractPdfPageText, getPdfPageCountFromFile, loadPdfDocument } from './pdfEngine';
 import { AVAILABLE_SIMULATIONS } from './simulations';
+import { resolveSimulationEmbedUrl, resolveVideoEmbed } from './embedUtils';
 import { BookPageSurface } from './BookPageSurface';
 import { FlipbookReaderModal } from './FlipbookReaderModal';
 
@@ -597,7 +598,7 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
                   onClick={() => handleAddObject('video')}
                   className="p-2 rounded-lg border border-slate-200 hover:border-indigo-400 hover:bg-indigo-50 text-xs font-medium text-slate-700 flex flex-col items-center gap-1"
                 >
-                  <Film className="w-4 h-4 text-rose-600" /> Video
+                  <Film className="w-4 h-4 text-rose-600" /> Video Embed
                 </button>
                 <button
                   type="button"
@@ -638,7 +639,7 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
                   onClick={() =>
                     handleAddObject('simulation_iframe', {
                       data: {
-                        title: 'Lab Virtual: Jangka Sorong & Mikrometer',
+                        title: 'Lab EduOS: Jangka Sorong & Mikrometer',
                         src: '/simulations/precision-measurement.html',
                       },
                     })
@@ -646,6 +647,20 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
                   className="w-full px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50/50 hover:bg-emerald-100 text-[11px] font-semibold text-emerald-800 flex items-center gap-1.5"
                 >
                   <FlaskConical className="w-3.5 h-3.5 text-emerald-600" /> + Lab Jangka Sorong
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleAddObject('simulation_iframe', {
+                      data: {
+                        title: 'PhET Lab: Rangkaian Listrik DC & Hukum Ohm',
+                        src: 'https://phet.colorado.edu/sims/html/circuit-construction-kit-dc-virtual-lab/latest/circuit-construction-kit-dc-virtual-lab_all.html?locale=in',
+                      },
+                    })
+                  }
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-teal-200 bg-teal-50/60 hover:bg-teal-100 text-[11px] font-semibold text-teal-800 flex items-center gap-1.5"
+                >
+                  <Globe className="w-3.5 h-3.5 text-teal-600" /> + Lab PhET / Desmos / GeoGebra
                 </button>
               </div>
             </div>
@@ -934,7 +949,52 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
                       </>
                     )}
 
-                    {(selectedObj.type === 'image' || selectedObj.type === 'video' || selectedObj.type === 'audio') && (
+                    {selectedObj.type === 'video' && (
+                      <div className="space-y-2.5">
+                        <div>
+                          <label className="text-[11px] font-semibold text-slate-700">Judul Video</label>
+                          <input
+                            type="text"
+                            value={selectedObj.data?.title || ''}
+                            onChange={(e) => handleUpdateObject(selectedObj.id, { data: { title: e.target.value } })}
+                            placeholder="Contoh: Penjelasan Hukum II Newton"
+                            className="w-full mt-1 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[11px] font-semibold text-slate-700">
+                            Link Video Embed (YouTube / Google Drive / Vimeo)
+                          </label>
+                          <input
+                            type="url"
+                            value={selectedObj.data?.url || ''}
+                            onChange={(e) => handleUpdateObject(selectedObj.id, { data: { url: e.target.value } })}
+                            placeholder="https://youtu.be/... atau https://drive.google.com/file/d/..."
+                            className="w-full mt-1 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                          />
+                          {selectedObj.data?.url ? (
+                            (() => {
+                              const resolved = resolveVideoEmbed(selectedObj.data.url);
+                              return resolved ? (
+                                <p className="mt-1 text-[11px] font-semibold text-emerald-700 flex items-center gap-1">
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  Terdeteksi: {resolved.providerLabel} (Siap Diputar)
+                                </p>
+                              ) : (
+                                <p className="mt-1 text-[11px] font-medium text-red-600">
+                                  URL belum didukung. Gunakan tautan YouTube, Google Drive, atau Vimeo.
+                                </p>
+                              );
+                            })()
+                          ) : null}
+                        </div>
+                        <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-100 text-[11px] text-rose-800 leading-relaxed">
+                          <strong>Tips Hemat Server:</strong> Unggah video ke YouTube (setel <em>Unlisted / Tidak Publik</em>) atau Google Drive (<em>Siapa saja yang memiliki link</em>), lalu tempel tautannya di sini agar pemutaran cepat &amp; tidak memakan ruang server sekolah.
+                        </div>
+                      </div>
+                    )}
+
+                    {(selectedObj.type === 'image' || selectedObj.type === 'audio') && (
                       <div className="space-y-2.5">
                         <input
                           ref={mediaInputRef}
@@ -942,9 +1002,7 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
                           accept={
                             selectedObj.type === 'image'
                               ? 'image/png,image/jpeg,image/webp,image/gif'
-                              : selectedObj.type === 'video'
-                                ? 'video/mp4,video/webm'
-                                : 'audio/mpeg,audio/wav,audio/ogg,audio/webm'
+                              : 'audio/mpeg,audio/wav,audio/ogg,audio/webm'
                           }
                           className="hidden"
                           onChange={handleMediaUploadForSelected}
@@ -1013,6 +1071,70 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
                                 <option key={s.id} value={s.id}>{s.label}</option>
                               ))}
                             </select>
+                          </div>
+                        )}
+                        {selectedObj.type === 'simulation_iframe' && (
+                          <div className="space-y-2.5">
+                            <div>
+                              <label className="text-[11px] font-semibold text-slate-700">
+                                Pilih Katalog Lab Virtual (Gratis)
+                              </label>
+                              <select
+                                value={selectedObj.data?.src || '/simulations/precision-measurement.html'}
+                                onChange={(e) => {
+                                  const picked = AVAILABLE_SIMULATIONS.find(
+                                    (s) => s.kind === 'simulation_iframe' && s.src === e.target.value
+                                  );
+                                  handleUpdateObject(selectedObj.id, {
+                                    data: {
+                                      src: e.target.value,
+                                      title: picked ? picked.label : selectedObj.data?.title,
+                                    },
+                                  });
+                                }}
+                                className="w-full mt-1 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                              >
+                                {AVAILABLE_SIMULATIONS.filter((s) => s.kind === 'simulation_iframe').map((s) => (
+                                  <option key={s.id} value={s.src}>
+                                    [{s.subject}] {s.label}
+                                  </option>
+                                ))}
+                                {!AVAILABLE_SIMULATIONS.some(
+                                  (s) => s.kind === 'simulation_iframe' && s.src === selectedObj.data?.src
+                                ) && (
+                                  <option value={selectedObj.data?.src || ''}>
+                                    URL Kustom (PhET / GeoGebra / Desmos)
+                                  </option>
+                                )}
+                              </select>
+                            </div>
+                            <div>
+                              <label className="text-[11px] font-semibold text-slate-700">
+                                Atau Tempel Link Simulasi Resmi
+                              </label>
+                              <input
+                                type="url"
+                                value={selectedObj.data?.src || ''}
+                                onChange={(e) => handleUpdateObject(selectedObj.id, { data: { src: e.target.value } })}
+                                placeholder="https://phet.colorado.edu/... / geogebra.org / desmos.com"
+                                className="w-full mt-1 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                              />
+                              {selectedObj.data?.src ? (
+                                (() => {
+                                  const resolved = resolveSimulationEmbedUrl(selectedObj.data.src);
+                                  return resolved ? (
+                                    <p className="mt-1 text-[11px] font-semibold text-emerald-700 flex items-center gap-1">
+                                      <CheckCircle2 className="w-3.5 h-3.5" />
+                                      Terverifikasi: {resolved.providerLabel}
+                                    </p>
+                                  ) : (
+                                    <p className="mt-1 text-[11px] font-medium text-red-600">
+                                      Domain tidak diizinkan demi keamanan. Gunakan PhET Colorado, GeoGebra, Desmos, atau Lab Lokal EduOS.
+                                    </p>
+                                  );
+                                })()
+                              ) : null}
+                            </div>
                           </div>
                         )}
                       </div>

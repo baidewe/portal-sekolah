@@ -451,7 +451,7 @@ export class OnboardingService {
           .updateTenantProfile(securityContext, {
             schoolName: payload.schoolName.trim(),
             officialName: payload.schoolName.trim(),
-            shortName: payload.schoolName.trim().slice(0, 20),
+            shortName: payload.schoolName.trim(),
             address: payload.address.trim(),
             ...(payload.logoUrl.trim() ? { logoUrl: payload.logoUrl.trim() } : {}),
           })

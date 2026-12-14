@@ -39,7 +39,7 @@ export default function ProfileTab() {
         tenantId: activeTenant!.id,
         schoolName: activeTenant!.name,
         officialName: activeTenant!.name,
-        shortName: activeTenant!.name.substring(0, 15),
+        shortName: activeTenant!.name,
         primaryColor: "#1d4ed8",
         secondaryColor: "#f8fafc",
         accentColor: "#fbbf24",
@@ -117,6 +117,23 @@ export default function ProfileTab() {
             />
           </div>
           <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">
+              Nama Singkat (Header &amp; Halaman Login)
+            </label>
+            <input
+              type="text"
+              value={formProfile.shortName || ""}
+              onChange={(e) =>
+                setFormProfile({ ...formProfile, shortName: e.target.value })
+              }
+              placeholder="Contoh: SMA Islam Diponegoro Wagir (kosongkan = pakai Nama Tampil)"
+              className="w-full border border-gray-300 rounded-lg px-3 py-2"
+            />
+            <p className="text-[11px] text-gray-500 mt-1">
+              Tampil sebagai judul utama pada halaman Login sekolah &amp; navbar website. Kosongkan agar otomatis mengikuti Nama Tampil Sekolah penuh.
+            </p>
+          </div>
+          <div className="md:col-span-2">
             <label className="block text-sm font-medium text-gray-700 mb-1">
               Nama Resmi (Yayasan/Legal)
             </label>

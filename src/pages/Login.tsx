@@ -98,9 +98,9 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
           )}
         </div>
         
-        <h2 className="mt-6 text-center text-3xl font-bold tracking-tight text-gray-900">
+        <h2 className="mt-6 text-center text-2xl sm:text-3xl font-bold tracking-tight text-gray-900 px-2">
           {tenantProfile ? (
-            <>Login <span style={{ color: tenantProfile.primaryColor }}>{tenantProfile.shortName || tenantProfile.schoolName}</span></>
+            <>Login <span style={{ color: tenantProfile.primaryColor }}>{tenantProfile.shortName?.trim() || tenantProfile.schoolName}</span></>
           ) : (
             <>School<span className="text-blue-600">SaaS</span> Login</>
           )}
