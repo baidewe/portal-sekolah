@@ -44,6 +44,7 @@ export const FlipbookReaderModal: React.FC<FlipbookReaderModalProps> = ({
   const [zoom, setZoom] = useState(1);
   const [popup, setPopup] = useState<{ title: string; content: string } | null>(null);
   const [progressPct, setProgressPct] = useState<number>(0);
+  const [watermarkText, setWatermarkText] = useState<string>('');
 
   useEffect(() => {
     let active = true;
@@ -64,6 +65,7 @@ export const FlipbookReaderModal: React.FC<FlipbookReaderModalProps> = ({
         if (!active) return;
         setBook(json.book);
         setPages(Array.isArray(json.pages) ? json.pages : []);
+        if (typeof json.watermarkText === 'string') setWatermarkText(json.watermarkText);
 
         if (json.book?.pdfUrl) {
           try {
@@ -242,26 +244,44 @@ export const FlipbookReaderModal: React.FC<FlipbookReaderModalProps> = ({
             <p className="text-xs opacity-90">{error}</p>
           </div>
         ) : (
-          <div className="flex items-start justify-center gap-2 sm:gap-3">
+          <div className="flex items-start justify-center gap-2 sm:gap-3 relative">
             {leftPage && (
-              <BookPageSurface
-                page={leftPage}
-                pdfDoc={pdfDoc}
-                mode="reader"
-                widthPx={pageWidthPx}
-                onOpenPopup={(title, content) => setPopup({ title, content })}
-                onJumpPage={(pg) => setCurrentPage(Math.max(1, Math.min(totalPages, pg)))}
-              />
+              <div className="relative">
+                <BookPageSurface
+                  page={leftPage}
+                  pdfDoc={pdfDoc}
+                  mode="reader"
+                  widthPx={pageWidthPx}
+                  onOpenPopup={(title, content) => setPopup({ title, content })}
+                  onJumpPage={(pg) => setCurrentPage(Math.max(1, Math.min(totalPages, pg)))}
+                />
+                {watermarkText && viewAs === 'student' && (
+                  <div className="pointer-events-none select-none absolute inset-0 overflow-hidden flex items-center justify-center z-40">
+                    <div className="-rotate-30 text-slate-900/[0.08] font-bold text-sm sm:text-base tracking-wider whitespace-nowrap">
+                      {watermarkText}
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
             {rightPage && (
-              <BookPageSurface
-                page={rightPage}
-                pdfDoc={pdfDoc}
-                mode="reader"
-                widthPx={pageWidthPx}
-                onOpenPopup={(title, content) => setPopup({ title, content })}
-                onJumpPage={(pg) => setCurrentPage(Math.max(1, Math.min(totalPages, pg)))}
-              />
+              <div className="relative">
+                <BookPageSurface
+                  page={rightPage}
+                  pdfDoc={pdfDoc}
+                  mode="reader"
+                  widthPx={pageWidthPx}
+                  onOpenPopup={(title, content) => setPopup({ title, content })}
+                  onJumpPage={(pg) => setCurrentPage(Math.max(1, Math.min(totalPages, pg)))}
+                />
+                {watermarkText && viewAs === 'student' && (
+                  <div className="pointer-events-none select-none absolute inset-0 overflow-hidden flex items-center justify-center z-40">
+                    <div className="-rotate-30 text-slate-900/[0.08] font-bold text-sm sm:text-base tracking-wider whitespace-nowrap">
+                      {watermarkText}
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
           </div>
         )}

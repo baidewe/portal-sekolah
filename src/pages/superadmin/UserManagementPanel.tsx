@@ -9,6 +9,8 @@ import {
   UserX,
   Save,
   X,
+  KeyRound,
+  GraduationCap,
 } from 'lucide-react';
 import { collection, getDocs, query, orderBy, addDoc, where } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
@@ -78,7 +80,7 @@ export default function UserManagementPanel() {
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [roleFilter, setRoleFilter] = useState('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'suspended'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'graduated' | 'suspended'>('all');
 
   const [selectedUser, setSelectedUser] = useState<(UserProfile & { status?: string }) | null>(null);
   const [isManagingRoles, setIsManagingRoles] = useState(false);
@@ -86,9 +88,15 @@ export default function UserManagementPanel() {
   // Modal draft state
   const [draftPrimaryRole, setDraftPrimaryRole] = useState<Exclude<UserRole, null>>('teacher');
   const [draftAdditionalRoles, setDraftAdditionalRoles] = useState<Exclude<UserRole, null>[]>([]);
-  const [draftStatus, setDraftStatus] = useState<'active' | 'suspended'>('active');
+  const [draftStatus, setDraftStatus] = useState<'active' | 'suspended' | 'graduated'>('active');
   const [savingAccess, setSavingAccess] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
+
+  // Admin Password Reset state
+  const [resetPasswordVal, setResetPasswordVal] = useState('');
+  const [resetMustChange, setResetMustChange] = useState(false);
+  const [savingPassword, setSavingPassword] = useState(false);
+  const [passwordMsg, setPasswordMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
@@ -144,11 +152,45 @@ export default function UserManagementPanel() {
     ) as Exclude<UserRole, null>;
     setDraftPrimaryRole(safePrimary);
     setDraftAdditionalRoles(getVisibleSchoolAdditionalRoles(target).filter((r) => r !== safePrimary));
-    setDraftStatus(target.status === 'suspended' ? 'suspended' : 'active');
+    setDraftStatus(
+      target.status === 'suspended' ? 'suspended' : target.status === 'graduated' ? 'graduated' : 'active'
+    );
     setModalError(null);
     setActionError(null);
     setActionSuccess(null);
+    setResetPasswordVal('');
+    setResetMustChange(false);
+    setPasswordMsg(null);
     setIsManagingRoles(true);
+  };
+
+  const handleAdminResetPassword = async () => {
+    if (!selectedUser || !resetPasswordVal.trim()) return;
+    setSavingPassword(true);
+    setPasswordMsg(null);
+    try {
+      const res = await fetch('/api/auth/admin/set-user-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          targetUid: selectedUser.uid,
+          newPassword: resetPasswordVal.trim(),
+          mustChangePassword: resetMustChange,
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        setPasswordMsg({ type: 'err', text: json?.error || 'Gagal mengatur password.' });
+      } else {
+        setPasswordMsg({ type: 'ok', text: json.message || 'Password berhasil diperbarui.' });
+        setResetPasswordVal('');
+      }
+    } catch {
+      setPasswordMsg({ type: 'err', text: 'Gagal terhubung ke server autentikasi.' });
+    } finally {
+      setSavingPassword(false);
+    }
   };
 
   const toggleDraftAdditionalRole = (roleKey: Exclude<UserRole, null>) => {
@@ -188,7 +230,7 @@ export default function UserManagementPanel() {
           draftAdditionalRoles.length > 0
             ? ` (+ ${draftAdditionalRoles.map(getSchoolRoleLabel).join(', ')})`
             : ''
-        } • Status ${draftStatus === 'suspended' ? 'Nonaktif' : 'Aktif'}.`
+        } • Status ${draftStatus === 'suspended' ? 'Nonaktif' : draftStatus === 'graduated' ? 'Lulus (Alumni)' : 'Aktif'}.`
       );
       setIsManagingRoles(false);
       setSelectedUser(null);
@@ -270,9 +312,11 @@ export default function UserManagementPanel() {
         roleFilter === 'all' || u.role === roleFilter || visibleExtras.includes(roleFilter as any);
 
       const isSuspended = u.status === 'suspended';
+      const isGraduated = u.status === 'graduated';
       const matchesStatus =
         statusFilter === 'all' ||
-        (statusFilter === 'active' && !isSuspended) ||
+        (statusFilter === 'active' && !isSuspended && !isGraduated) ||
+        (statusFilter === 'graduated' && isGraduated) ||
         (statusFilter === 'suspended' && isSuspended);
 
       return matchesSearch && matchesRole && matchesStatus;
@@ -342,6 +386,7 @@ export default function UserManagementPanel() {
             >
               <option value="all">Semua Status</option>
               <option value="active">Aktif</option>
+              <option value="graduated">Lulus (Alumni)</option>
               <option value="suspended">Nonaktif</option>
             </select>
 
@@ -433,6 +478,10 @@ export default function UserManagementPanel() {
                           {isSuspended ? (
                             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-red-100 text-red-700">
                               <UserX className="w-3.5 h-3.5" /> Nonaktif
+                            </span>
+                          ) : user.status === 'graduated' ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-violet-100 text-violet-800">
+                              <GraduationCap className="w-3.5 h-3.5" /> Alumni
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-700">
@@ -595,7 +644,7 @@ export default function UserManagementPanel() {
                 <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider">
                   3. Status Akses Akun di Sekolah
                 </label>
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <button
                     type="button"
                     onClick={() => setDraftStatus('active')}
@@ -605,11 +654,28 @@ export default function UserManagementPanel() {
                         : 'bg-white border-gray-200 hover:bg-gray-50'
                     }`}
                   >
-                    <div className="flex items-center gap-2 font-bold text-sm text-emerald-800">
-                      <UserCheck className="w-4 h-4" /> Aktif
+                    <div className="flex items-center gap-1.5 font-bold text-xs text-emerald-800">
+                      <UserCheck className="w-4 h-4 shrink-0" /> Aktif
                     </div>
                     <p className="text-[11px] text-gray-600 mt-0.5">
-                      Pengguna dapat login dan mengakses dashboard sesuai peran.
+                      Login penuh sesuai peran di sekolah.
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={draftPrimaryRole !== 'student' && selectedUser.status !== 'graduated'}
+                    onClick={() => setDraftStatus('graduated')}
+                    className={`p-3 rounded-xl border text-left transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                      draftStatus === 'graduated'
+                        ? 'bg-violet-50 border-violet-400 ring-1 ring-violet-200'
+                        : 'bg-white border-gray-200 hover:bg-gray-50'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 font-bold text-xs text-violet-800">
+                      <GraduationCap className="w-4 h-4 shrink-0" /> Lulus (Alumni)
+                    </div>
+                    <p className="text-[11px] text-gray-600 mt-0.5">
+                      Login Google-Only khusus baca buku berlisensi miliknya.
                     </p>
                   </button>
                   <button
@@ -621,15 +687,67 @@ export default function UserManagementPanel() {
                         : 'bg-white border-gray-200 hover:bg-gray-50'
                     }`}
                   >
-                    <div className="flex items-center gap-2 font-bold text-sm text-red-800">
-                      <UserX className="w-4 h-4" /> Nonaktif (Mutasi / Pensiun)
+                    <div className="flex items-center gap-1.5 font-bold text-xs text-red-800">
+                      <UserX className="w-4 h-4 shrink-0" /> Nonaktif
                     </div>
                     <p className="text-[11px] text-gray-600 mt-0.5">
-                      Cabut akses login tanpa menghapus riwayat nilai, absen, &amp; arsip.
+                      Cabut akses login tanpa menghapus arsip.
                     </p>
                   </button>
                 </div>
               </div>
+
+              {/* 4. ATUR / RESET PASSWORD LOGIN HYBRID */}
+              {!isVirtualMode && (
+                <div className="space-y-2.5 pt-3 border-t border-gray-100">
+                  <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5 text-amber-600" />
+                    4. Atur / Reset Password Login Hybrid
+                  </label>
+                  {draftStatus === 'graduated' || selectedUser.status === 'graduated' ? (
+                    <div className="p-3 rounded-xl bg-violet-50 border border-violet-200 text-xs text-violet-800">
+                      Akun <strong>Alumni</strong> dikunci hanya menggunakan <strong>Login Google</strong> demi keamanan lisensi buku digital dan mencegah pembagian password.
+                    </div>
+                  ) : (
+                    <div className="p-3.5 rounded-xl bg-amber-50/60 border border-amber-200 space-y-2.5">
+                      <p className="text-[11px] text-amber-900">
+                        Opsional: Berikan password awal agar pengguna dapat masuk memakai <strong>Email / NISN + Password</strong> (selain tombol Google).
+                      </p>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          value={resetPasswordVal}
+                          onChange={(e) => setResetPasswordVal(e.target.value)}
+                          placeholder="Password baru (min. 6 karakter)"
+                          className="flex-1 px-3 py-2 text-xs rounded-lg border border-amber-300 bg-white focus:outline-none focus:ring-2 focus:ring-amber-400"
+                        />
+                        <button
+                          type="button"
+                          disabled={savingPassword || resetPasswordVal.trim().length < 6}
+                          onClick={handleAdminResetPassword}
+                          className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-bold whitespace-nowrap"
+                        >
+                          {savingPassword ? 'Menyimpan...' : 'Simpan Password'}
+                        </button>
+                      </div>
+                      <label className="flex items-center gap-2 text-[11px] text-amber-900 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={resetMustChange}
+                          onChange={(e) => setResetMustChange(e.target.checked)}
+                          className="rounded accent-amber-600"
+                        />
+                        Sarankan pengguna mengganti password setelah login
+                      </label>
+                      {passwordMsg && (
+                        <p className={`text-xs font-semibold ${passwordMsg.type === 'ok' ? 'text-emerald-700' : 'text-red-700'}`}>
+                          {passwordMsg.text}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="text-xs text-gray-500 bg-gray-50 border border-gray-200 rounded-lg p-3">
                 Setiap perubahan peran &amp; status otomatis menyinkronkan keanggotaan sekolah (<code>tenant_memberships</code>) dan tercatat di <strong>Log Sistem</strong> untuk audit internal.

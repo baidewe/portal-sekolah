@@ -25,6 +25,7 @@ interface UserProfileInfo {
   isTeacher: boolean;
   isStudent: boolean;
   isParent: boolean;
+  isGraduated: boolean;
 }
 
 async function resolveUserInfo(user: SessionUser, requestedTenantId?: string): Promise<UserProfileInfo> {
@@ -49,6 +50,9 @@ async function resolveUserInfo(user: SessionUser, requestedTenantId?: string): P
       name = p.name || p.displayName || name;
       className = String(p.className || '');
       profileTenantId = String(p.tenantId || '');
+      if (String(p.status || '').toLowerCase() === 'graduated') {
+        roles.add('__graduated');
+      }
     } catch {
       // ignore
     }
@@ -82,6 +86,7 @@ async function resolveUserInfo(user: SessionUser, requestedTenantId?: string): P
   const isTeacher = isCurriculumManager || roles.has('teacher');
   const isStudent = roles.has('student');
   const isParent = roles.has('parent');
+  const isGraduated = roles.has('__graduated');
 
   return {
     uid: user.uid,
@@ -96,6 +101,7 @@ async function resolveUserInfo(user: SessionUser, requestedTenantId?: string): P
     isTeacher,
     isStudent,
     isParent,
+    isGraduated,
   };
 }
 
@@ -158,7 +164,13 @@ async function getClassStudents(tenantId: string, className: string): Promise<{ 
     try {
       const u = JSON.parse(r.data);
       const tenantOk = !u.tenantId || !tenantId || tenantId === 'default' || u.tenantId === tenantId;
-      if (tenantOk && u.role === 'student' && u.status !== 'suspended' && norm(u.className) === targetCls) {
+      if (
+        tenantOk &&
+        u.role === 'student' &&
+        u.status !== 'suspended' &&
+        u.status !== 'graduated' &&
+        norm(u.className) === targetCls
+      ) {
         students.push({
           uid: u.uid || r.doc_id,
           name: u.name || u.displayName || 'Siswa',
@@ -317,6 +329,13 @@ export function createLmsRouter(): Router {
       const tenantId = String(req.query.tenantId || '').trim();
       const overrideClass = String(req.query.className || '').trim();
       const info = await resolveUserInfo(session, tenantId);
+      if (info.isGraduated && !info.isSchoolAdmin) {
+        return res.status(403).json({
+          success: false,
+          code: 'ALUMNI_RESTRICTED',
+          error: 'Akun Alumni tidak memiliki akses ke kelas aktif. Gunakan menu Rak Buku Alumni.',
+        });
+      }
 
       // Students strictly use their own DB className; school admins in Test Mode may inspect a class via query param
       const effectiveClass = info.isSchoolAdmin && overrideClass ? overrideClass : info.className;
@@ -440,7 +459,7 @@ export function createLmsRouter(): Router {
       const room = roomRows[0];
 
       const isRoomOwner = room.teacher_id === info.uid || info.isCurriculumManager;
-      const isClassStudent = info.isStudent && norm(info.className) === norm(room.class_name);
+      const isClassStudent = !info.isGraduated && info.isStudent && norm(info.className) === norm(room.class_name);
       const forceStudentView = String(req.query.viewAs || '') === 'student' && info.isSchoolAdmin;
       if (!isRoomOwner && !isClassStudent) {
         return res.status(403).json({ success: false, error: 'Akses ditolak (RBAC): Anda tidak terdaftar di ruang kelas ini.' });
@@ -694,7 +713,7 @@ export function createLmsRouter(): Router {
       if (rows.length === 0) return res.status(404).json({ success: false, error: 'Materi tidak ditemukan.' });
       const mat = rows[0];
 
-      if (!info.isSchoolAdmin && !(info.isStudent && norm(info.className) === norm(mat.class_name))) {
+      if (!info.isSchoolAdmin && !(info.isStudent && !info.isGraduated && norm(info.className) === norm(mat.class_name))) {
         return res.status(403).json({ success: false, error: 'Akses ditolak (RBAC).' });
       }
 
@@ -856,7 +875,7 @@ export function createLmsRouter(): Router {
       const ass = assRows[0];
 
       const isOwner = ass.room_teacher_id === info.uid || info.isCurriculumManager;
-      const isClassStudent = info.isStudent && norm(info.className) === norm(ass.class_name);
+      const isClassStudent = !info.isGraduated && info.isStudent && norm(info.className) === norm(ass.class_name);
       const forceStudentView = String(req.query.viewAs || '') === 'student' && info.isSchoolAdmin;
       if (!isOwner && !isClassStudent) {
         return res.status(403).json({ success: false, error: 'Akses ditolak (RBAC): Tugas ini bukan untuk kelas Anda.' });
@@ -962,7 +981,7 @@ export function createLmsRouter(): Router {
       if (assRows.length === 0) return res.status(404).json({ success: false, error: 'Tugas tidak ditemukan.' });
       const ass = assRows[0];
 
-      const isAllowedStudent = info.isStudent && norm(info.className) === norm(ass.class_name);
+      const isAllowedStudent = !info.isGraduated && info.isStudent && norm(info.className) === norm(ass.class_name);
       if (!isAllowedStudent && !info.isSchoolAdmin) {
         return res.status(403).json({
           success: false,

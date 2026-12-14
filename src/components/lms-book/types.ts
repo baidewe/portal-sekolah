@@ -73,6 +73,9 @@ export interface BookSummary {
   pageCount: number;
   objectCount: number;
   status: 'draft' | 'published';
+  visibility?: 'room_only' | 'school_catalog' | 'marketplace';
+  priceIdr?: number;
+  grantAlumniAccess?: boolean;
   version: number;
   myProgressPercent?: number;
   createdAt: number;
@@ -90,6 +93,9 @@ export interface BookDetail {
   pdfUrl: string;
   pageCount: number;
   status: 'draft' | 'published';
+  visibility?: 'room_only' | 'school_catalog' | 'marketplace';
+  priceIdr?: number;
+  grantAlumniAccess?: boolean;
   version: number;
   updatedAt: number;
 }

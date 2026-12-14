@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { Navigate, useNavigate, useLocation, Link } from 'react-router-dom';
-import { LogIn, GraduationCap } from 'lucide-react';
+import { ArrowLeft, ShieldCheck, Eye, EyeOff, Lock, User as UserIcon } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { loginWithGoogle, logout } from '../lib/firebase';
+import { loginWithGoogle, loginWithPassword, logout } from '../lib/firebase';
 
 import { TenantPublicProfile } from '../domains/website/types';
 import SponsoredAdSlot from '../components/ads/SponsoredAdSlot';
@@ -12,7 +12,20 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
   const navigate = useNavigate();
   const location = useLocation();
   const [error, setError] = useState('');
+  const [errorCode, setErrorCode] = useState('');
   const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [identifier, setIdentifier] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+
+  const schoolDisplayName = tenantProfile
+    ? (tenantProfile.shortName?.trim() || tenantProfile.schoolName || 'Portal Sekolah')
+    : 'EduOS Platform';
+  const brandColor = tenantProfile?.primaryColor || '#2563eb';
+
+  useEffect(() => {
+    document.title = `Login — ${schoolDisplayName}`;
+  }, [schoolDisplayName]);
 
   // If user is logged in to global SaaS login but is not a platform admin, sign them out.
   useEffect(() => {
@@ -74,6 +87,7 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
   const handleLogin = async () => {
     setIsLoggingIn(true);
     setError('');
+    setErrorCode('');
     try {
       await loginWithGoogle();
       // On success, auth context will update and redirect
@@ -83,70 +97,192 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
     }
   };
 
+  const handlePasswordLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!identifier.trim() || !password) return;
+    setIsLoggingIn(true);
+    setError('');
+    setErrorCode('');
+    try {
+      await loginWithPassword(identifier.trim(), password, tenantProfile?.tenantId);
+      // AuthContext listener handles redirect seamlessly
+    } catch (err: any) {
+      setError(err?.message || 'Email / NISN atau password salah.');
+      setErrorCode(err?.code || '');
+      setIsLoggingIn(false);
+    }
+  };
+
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col justify-center py-12 sm:px-6 lg:px-8">
-      <div className="sm:mx-auto sm:w-full sm:max-w-md">
-        <div className="flex justify-center">
+    <div className="min-h-screen bg-gradient-to-b from-slate-50 via-white to-slate-100/80 flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-8">
+      <div className="mx-auto w-full max-w-md">
+        {/* School Identity Header (Cleanly separated from "Login") */}
+        <div className="flex flex-col items-center text-center">
           {tenantProfile?.logoUrl ? (
-            <img src={tenantProfile.logoUrl} alt={tenantProfile.shortName || tenantProfile.schoolName} className="h-20 w-auto object-contain" />
+            <div className="h-20 w-20 rounded-2xl bg-white p-2.5 shadow-sm ring-1 ring-slate-200/80 flex items-center justify-center">
+              <img
+                src={tenantProfile.logoUrl}
+                alt={schoolDisplayName}
+                className="h-full w-full object-contain"
+              />
+            </div>
           ) : (
-            <div className="h-20 w-20 rounded-2xl shadow-lg flex items-center justify-center" style={{ backgroundColor: tenantProfile?.primaryColor || '#2563eb' }}>
-              <span className="text-white font-bold text-4xl">
-                {tenantProfile ? (tenantProfile.shortName || tenantProfile.schoolName || 'S').substring(0, 1).toUpperCase() : 'S'}
+            <div
+              className="h-20 w-20 rounded-2xl shadow-md flex items-center justify-center"
+              style={{ backgroundColor: brandColor }}
+            >
+              <span className="text-white font-bold text-3xl">
+                {schoolDisplayName.substring(0, 1).toUpperCase()}
               </span>
             </div>
           )}
-        </div>
-        
-        <h2 className="mt-6 text-center text-2xl sm:text-3xl font-bold tracking-tight text-gray-900 px-2">
-          {tenantProfile ? (
-            <>Login <span style={{ color: tenantProfile.primaryColor }}>{tenantProfile.shortName?.trim() || tenantProfile.schoolName}</span></>
-          ) : (
-            <>School<span className="text-blue-600">SaaS</span> Login</>
-          )}
-        </h2>
-        <p className="mt-2 text-center text-sm text-gray-600">
-          {tenantProfile ? `Masuk ke akun ${tenantProfile.schoolName} Anda` : 'Masuk ke akun sekolah Anda'}
-        </p>
-      </div>
 
-      <div className="mt-8 sm:mx-auto sm:w-full sm:max-w-md">
-        <div className="bg-white py-8 px-4 shadow-xl sm:rounded-2xl sm:px-10 border border-gray-100">
-          <div className="space-y-6">
-            <div>
-              <p className="text-sm text-gray-500 text-center mb-6">
-                Silahkan login menggunakan akun Google Anda yang terdaftar pada sekolah Anda.
+          <span
+            className="mt-5 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-[0.16em] bg-white border border-slate-200/80 shadow-2xs"
+            style={{ color: brandColor }}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            {tenantProfile ? 'Portal Login Sekolah' : 'Portal Platform Admin'}
+          </span>
+
+          <h1 className="mt-3 text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 leading-snug text-balance max-w-sm">
+            {schoolDisplayName}
+          </h1>
+        </div>
+
+        {/* Elevated Login Card */}
+        <div className="mt-7 bg-white rounded-2xl shadow-xl shadow-slate-200/60 border border-slate-200/75 overflow-hidden">
+          <div className="h-1.5 w-full" style={{ backgroundColor: brandColor }} />
+
+          <div className="p-7 sm:p-8 space-y-5">
+            <div className="text-center space-y-1">
+              <h2 className="text-base font-bold text-slate-900">
+                {tenantProfile ? 'Masuk ke Akun Anda' : 'Masuk Administrator Platform'}
+              </h2>
+              <p className="text-xs text-slate-500 leading-relaxed">
+                Gunakan Email / NISN &amp; Password atau masuk 1-klik dengan Google.
               </p>
             </div>
+
             {error && (
-              <div className="bg-red-50 border border-red-200 text-red-600 px-4 py-3 rounded-lg text-sm">
+              <div
+                className={`px-4 py-3 rounded-xl text-xs sm:text-sm leading-relaxed border ${
+                  errorCode === 'ALUMNI_GOOGLE_ONLY'
+                    ? 'bg-amber-50 border-amber-300 text-amber-900'
+                    : 'bg-red-50 border-red-200 text-red-700'
+                }`}
+              >
                 {error}
               </div>
             )}
 
-            <div>
+            <form onSubmit={handlePasswordLogin} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Email / NISN / Username
+                </label>
+                <div className="relative">
+                  <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    autoComplete="username"
+                    required
+                    value={identifier}
+                    onChange={(e) => setIdentifier(e.target.value)}
+                    placeholder="nama@email.com atau NISN"
+                    className="w-full pl-10 pr-3.5 py-2.5 text-sm rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Password
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Masukkan password Anda"
+                    className="w-full pl-10 pr-10 py-2.5 text-sm rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5"
+                    aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
               <button
-                onClick={handleLogin}
-                disabled={isLoggingIn}
-                className="w-full flex justify-center py-3 px-4 border border-transparent rounded-lg shadow-sm text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                type="submit"
+                disabled={isLoggingIn || !identifier.trim() || !password}
+                style={{ backgroundColor: brandColor }}
+                className="w-full py-2.5 px-4 rounded-xl shadow-sm text-sm font-semibold text-white hover:opacity-95 active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed transition-all cursor-pointer"
               >
-                {isLoggingIn ? (
-                  <div className="flex items-center space-x-2">
-                    <div className="animate-spin h-4 w-4 border-2 border-white rounded-full border-t-transparent"></div>
-                    <span>Memproses...</span>
-                  </div>
-                ) : (
-                  <div className="flex items-center space-x-2">
-                    <LogIn className="w-5 h-5" />
-                    <span>Masuk dengan Google</span>
-                  </div>
-                )}
+                {isLoggingIn ? 'Memproses...' : 'Masuk'}
               </button>
+            </form>
+
+            <div className="relative flex items-center py-1">
+              <div className="flex-grow border-t border-slate-200" />
+              <span className="shrink mx-3 text-[11px] font-medium text-slate-400 uppercase tracking-wider">
+                atau
+              </span>
+              <div className="flex-grow border-t border-slate-200" />
             </div>
-            
-            <div className="mt-6 text-center">
-              <Link to={location.pathname.startsWith('/s/') ? location.pathname.replace(/\/login.*$/, '') : '/'} className="text-sm font-medium text-gray-500 hover:text-gray-900 transition-colors">
-                &larr; Kembali ke Beranda
+
+            <button
+              type="button"
+              onClick={handleLogin}
+              disabled={isLoggingIn}
+              className={`w-full flex items-center justify-center gap-3 py-2.5 px-4 rounded-xl text-sm font-semibold text-slate-700 bg-white border hover:bg-slate-50 active:scale-[0.99] focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 disabled:opacity-50 disabled:cursor-not-allowed transition-all cursor-pointer ${
+                errorCode === 'ALUMNI_GOOGLE_ONLY'
+                  ? 'border-amber-500 ring-2 ring-amber-400/50 shadow-md'
+                  : 'border-slate-300 shadow-2xs'
+              }`}
+            >
+              <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill="#4285F4"
+                  d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
+                />
+                <path
+                  fill="#EA4335"
+                  d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+                />
+              </svg>
+              <span>Masuk dengan Google</span>
+            </button>
+
+            {tenantProfile && (
+              <p className="text-[11px] text-center text-slate-400">
+                Akun <strong>Alumni</strong> wajib menggunakan tombol <em>Masuk dengan Google</em>.
+              </p>
+            )}
+
+            <div className="pt-3 border-t border-slate-100 text-center">
+              <Link
+                to={location.pathname.startsWith('/s/') ? location.pathname.replace(/\/login.*$/, '') : '/'}
+                className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-slate-500 hover:text-slate-900 transition-colors"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Kembali ke Beranda
               </Link>
             </div>
           </div>

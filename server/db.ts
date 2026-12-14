@@ -27,13 +27,36 @@ export async function initDatabase(): Promise<void> {
       uid VARCHAR(191) NOT NULL PRIMARY KEY,
       google_sub VARCHAR(191) NULL,
       email VARCHAR(255) NOT NULL UNIQUE,
+      username VARCHAR(191) NULL,
+      password_hash VARCHAR(255) NULL,
+      password_updated_at BIGINT NULL,
+      must_change_password TINYINT(1) NOT NULL DEFAULT 0,
       display_name VARCHAR(255) NULL,
       photo_url TEXT NULL,
       created_at BIGINT NOT NULL,
       last_login_at BIGINT NOT NULL,
-      INDEX idx_auth_google_sub (google_sub)
+      INDEX idx_auth_google_sub (google_sub),
+      INDEX idx_auth_username (username)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+
+  // Safe idempotent column upgrade for existing auth_users tables (Hybrid Auth)
+  const authExtraCols: [string, string][] = [
+    ['username', 'VARCHAR(191) NULL'],
+    ['password_hash', 'VARCHAR(255) NULL'],
+    ['password_updated_at', 'BIGINT NULL'],
+    ['must_change_password', 'TINYINT(1) NOT NULL DEFAULT 0'],
+  ];
+  for (const [colName, colDef] of authExtraCols) {
+    const [existing] = await db.query<mysql.RowDataPacket[]>(
+      `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'auth_users' AND COLUMN_NAME = ?`,
+      [colName]
+    );
+    if (existing.length === 0) {
+      await db.query(`ALTER TABLE auth_users ADD COLUMN ${colName} ${colDef}`);
+    }
+  }
 
   await db.query(`
     CREATE TABLE IF NOT EXISTS app_documents (
@@ -279,6 +302,41 @@ export async function initDatabase(): Promise<void> {
       file_size BIGINT NOT NULL DEFAULT 0,
       created_at BIGINT NOT NULL,
       INDEX idx_lms_book_assets_book (tenant_id, book_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  // Safe idempotent upgrade on lms_books for Alumni & Future Paid Marketplace
+  const bookExtraCols: [string, string][] = [
+    ['visibility', "VARCHAR(32) NOT NULL DEFAULT 'room_only'"],
+    ['price_idr', 'INT NOT NULL DEFAULT 0'],
+    ['grant_alumni_access', 'TINYINT(1) NOT NULL DEFAULT 0'],
+  ];
+  for (const [colName, colDef] of bookExtraCols) {
+    const [existing] = await db.query<mysql.RowDataPacket[]>(
+      `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'lms_books' AND COLUMN_NAME = ?`,
+      [colName]
+    );
+    if (existing.length === 0) {
+      await db.query(`ALTER TABLE lms_books ADD COLUMN ${colName} ${colDef}`);
+    }
+  }
+
+  // Per-User Interactive Book Entitlements (Foundation for Alumni permanent access & future paid marketplace)
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS lms_book_entitlements (
+      id VARCHAR(120) NOT NULL PRIMARY KEY,
+      tenant_id VARCHAR(191) NOT NULL,
+      book_id VARCHAR(120) NOT NULL,
+      user_id VARCHAR(191) NOT NULL,
+      grant_type VARCHAR(32) NOT NULL DEFAULT 'class_grant',
+      granted_by VARCHAR(191) NULL,
+      status VARCHAR(32) NOT NULL DEFAULT 'active',
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL,
+      UNIQUE KEY uq_lms_book_entitlement (book_id, user_id),
+      INDEX idx_lms_entitlements_user (tenant_id, user_id, status),
+      INDEX idx_lms_entitlements_book (tenant_id, book_id, status)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 }

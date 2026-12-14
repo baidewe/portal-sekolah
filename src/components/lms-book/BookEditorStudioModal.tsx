@@ -64,7 +64,12 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [status, setStatus] = useState<'draft' | 'published'>('draft');
+  const [grantAlumniAccess, setGrantAlumniAccess] = useState(false);
   const [pdfUrl, setPdfUrl] = useState('');
+  const [showEntitlementsModal, setShowEntitlementsModal] = useState(false);
+  const [entitlementsData, setEntitlementsData] = useState<any | null>(null);
+  const [loadingEntitlements, setLoadingEntitlements] = useState(false);
+  const [grantingRoom, setGrantingRoom] = useState(false);
   const [pages, setPages] = useState<BookPageData[]>([]);
   const [assets, setAssets] = useState<BookAsset[]>([]);
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
@@ -125,6 +130,7 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
         setTitle(json.book.title || '');
         setDescription(json.book.description || '');
         setStatus(json.book.status === 'published' ? 'published' : 'draft');
+        setGrantAlumniAccess(Boolean(json.book.grantAlumniAccess));
         setPdfUrl(json.book.pdfUrl || '');
         const loadedPages: BookPageData[] = Array.isArray(json.pages) && json.pages.length > 0
           ? json.pages
@@ -240,6 +246,7 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
           pdfUrl: pdfUrl || null,
           pageCount: pages.length,
           status: targetStatus,
+          grantAlumniAccess,
           pages,
         }),
       });
@@ -400,6 +407,41 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
       setAiError(err.message || 'Gagal menghubungi AI Gateway.');
     } finally {
       setAiLoading(false);
+    }
+  };
+
+  const loadEntitlements = async () => {
+    setLoadingEntitlements(true);
+    try {
+      const res = await fetch(
+        `/api/lms/books/${encodeURIComponent(bookId)}/entitlements?tenantId=${encodeURIComponent(tenantId)}`,
+        { credentials: 'include' }
+      );
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) setEntitlementsData(json);
+    } finally {
+      setLoadingEntitlements(false);
+    }
+  };
+
+  const handleEntitlementAction = async (action: 'grant_room' | 'grant_user' | 'revoke_user', userId?: string) => {
+    setGrantingRoom(true);
+    try {
+      const res = await fetch(`/api/lms/books/${encodeURIComponent(bookId)}/entitlements`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ tenantId, action, userId }),
+      });
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
+        showToast(json.message || 'Lisensi diperbarui.');
+        await loadEntitlements();
+      } else {
+        alert(json?.error || 'Gagal memperbarui lisensi.');
+      }
+    } finally {
+      setGrantingRoom(false);
     }
   };
 
@@ -768,6 +810,38 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
                         className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                       />
                     </div>
+
+                    {/* ALUMNI & LICENSE CONTROLS (Creator Economy Foundation) */}
+                    <div className="p-3.5 rounded-xl bg-violet-50/70 border border-violet-200 space-y-2.5">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-violet-900">
+                        Hak Akses Alumni &amp; Lisensi
+                      </p>
+                      <label className="flex items-start gap-2 text-xs text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={grantAlumniAccess}
+                          onChange={(e) => {
+                            setGrantAlumniAccess(e.target.checked);
+                            setDirty(true);
+                          }}
+                          className="mt-0.5 rounded accent-violet-600"
+                        />
+                        <span>
+                          Berikan lisensi baca permanen (tetap bisa dibaca setelah lulus) bagi siswa kelas yang mengakses buku ini.
+                        </span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowEntitlementsModal(true);
+                          loadEntitlements();
+                        }}
+                        className="w-full py-2 rounded-lg bg-white hover:bg-violet-100 text-violet-800 border border-violet-300 text-xs font-bold transition"
+                      >
+                        Kelola Penerima Lisensi Buku
+                      </button>
+                    </div>
+
                     <div className="p-4 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-center text-xs text-slate-500">
                       Pilih objek pada kanvas atau klik tombol di panel kiri untuk menambahkan elemen interaktif.
                     </div>
@@ -1273,6 +1347,100 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
           viewAs="teacher"
           onClose={() => setShowPreview(false)}
         />
+      )}
+
+      {showEntitlementsModal && (
+        <div
+          className="fixed inset-0 z-[70] bg-black/60 flex items-center justify-center p-4"
+          onClick={() => setShowEntitlementsModal(false)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl max-w-lg w-full max-h-[82vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+              <div>
+                <h3 className="font-bold text-slate-900 text-sm">Penerima Lisensi Permanen Buku</h3>
+                <p className="text-[11px] text-slate-500">
+                  Hanya siswa/alumni di daftar aktif di bawah ini yang dapat membuka buku setelah lulus.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowEntitlementsModal(false)}
+                className="p-1 rounded-lg hover:bg-slate-100 text-slate-500"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 overflow-y-auto space-y-4">
+              {book?.roomId && (
+                <button
+                  type="button"
+                  disabled={grantingRoom}
+                  onClick={() => handleEntitlementAction('grant_room')}
+                  className="w-full py-2.5 px-4 rounded-xl bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white text-xs font-bold"
+                >
+                  {grantingRoom
+                    ? 'Memproses...'
+                    : `Berikan Lisensi ke Semua Siswa Aktif Kelas ${entitlementsData?.roomClassName || book.className || ''}`}
+                </button>
+              )}
+
+              {loadingEntitlements ? (
+                <div className="py-8 flex justify-center">
+                  <Loader2 className="w-6 h-6 animate-spin text-violet-600" />
+                </div>
+              ) : !entitlementsData?.entitlements?.length ? (
+                <div className="p-6 text-center text-xs text-slate-500 bg-slate-50 rounded-xl border border-dashed border-slate-200">
+                  Belum ada siswa atau alumni yang diberi lisensi baca permanen untuk buku ini.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {entitlementsData.entitlements.map((e: any) => (
+                    <div
+                      key={e.id}
+                      className="flex items-center justify-between gap-2 p-3 rounded-xl border border-slate-200 bg-slate-50/50"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-slate-900 truncate flex items-center gap-1.5">
+                          <span>{e.userName}</span>
+                          {e.userStatus === 'graduated' && (
+                            <span className="px-1.5 py-0.5 rounded bg-violet-100 text-violet-800 text-[10px] font-semibold">
+                              Alumni
+                            </span>
+                          )}
+                        </p>
+                        <p className="text-[11px] text-slate-500 truncate">
+                          {e.userEmail} • {e.grantType === 'purchased' ? 'Dibeli' : 'Lisensi Kelas'}
+                        </p>
+                      </div>
+                      {e.status === 'active' ? (
+                        <button
+                          type="button"
+                          disabled={grantingRoom}
+                          onClick={() => handleEntitlementAction('revoke_user', e.userId)}
+                          className="px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 text-[11px] font-semibold shrink-0"
+                        >
+                          Cabut
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={grantingRoom}
+                          onClick={() => handleEntitlementAction('grant_user', e.userId)}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[11px] font-semibold shrink-0"
+                        >
+                          Aktifkan
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

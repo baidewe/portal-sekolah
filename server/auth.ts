@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import { OAuth2Client } from 'google-auth-library';
 import { RowDataPacket } from 'mysql2';
@@ -14,6 +15,119 @@ export interface SessionUser {
 
 const SESSION_COOKIE_NAME = 'portal_session';
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
+
+// Brute-force protection for password login (5 failed attempts / 15 min)
+const failedLoginBuckets = new Map<string, { count: number; resetAt: number }>();
+const LOGIN_RATE_MAX = 5;
+const LOGIN_RATE_WINDOW_MS = 15 * 60 * 1000;
+
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+export function verifyPassword(password: string, storedHash: string | null | undefined): boolean {
+  if (!storedHash || typeof storedHash !== 'string') return false;
+  const parts = storedHash.split('$');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  try {
+    const [, salt, hexHash] = parts;
+    const derived = crypto.scryptSync(password, salt, 64);
+    const expected = Buffer.from(hexHash, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+function getRateKey(req: Request, identifier: string): string {
+  const ip = String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim();
+  return `${ip}::${identifier.toLowerCase().trim()}`;
+}
+
+function isLoginRateLimited(key: string): boolean {
+  const now = Date.now();
+  const entry = failedLoginBuckets.get(key);
+  if (!entry) return false;
+  if (now > entry.resetAt) {
+    failedLoginBuckets.delete(key);
+    return false;
+  }
+  return entry.count >= LOGIN_RATE_MAX;
+}
+
+function recordFailedLogin(key: string): void {
+  const now = Date.now();
+  const entry = failedLoginBuckets.get(key);
+  if (!entry || now > entry.resetAt) {
+    failedLoginBuckets.set(key, { count: 1, resetAt: now + LOGIN_RATE_WINDOW_MS });
+  } else {
+    entry.count++;
+  }
+}
+
+function clearFailedLogin(key: string): void {
+  failedLoginBuckets.delete(key);
+}
+
+async function loadUserProfileDoc(uid: string): Promise<Record<string, any> | null> {
+  const pool = getDbPool();
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT data FROM app_documents WHERE collection_path = 'users' AND doc_id = ? LIMIT 1`,
+    [uid]
+  );
+  if (rows.length === 0) return null;
+  try {
+    return JSON.parse(rows[0].data);
+  } catch {
+    return null;
+  }
+}
+
+async function resolveCallerRolesAndTenants(session: SessionUser): Promise<{
+  roles: Set<string>;
+  tenantIds: Set<string>;
+  isPlatformStaff: boolean;
+  canManagePasswords: boolean;
+}> {
+  const pool = getDbPool();
+  const profile = await loadUserProfileDoc(session.uid);
+  const roles = new Set<string>();
+  const tenantIds = new Set<string>();
+
+  if (profile?.role) roles.add(String(profile.role));
+  if (Array.isArray(profile?.additionalRoles)) profile.additionalRoles.forEach((r: any) => r && roles.add(String(r)));
+  if (Array.isArray(profile?.roles)) profile.roles.forEach((r: any) => r && roles.add(String(r)));
+  if (profile?.tenantId) tenantIds.add(String(profile.tenantId));
+
+  const [memRows] = await pool.query<RowDataPacket[]>(
+    `SELECT data FROM app_documents WHERE collection_path = 'tenant_memberships'`
+  );
+  for (const row of memRows) {
+    try {
+      const m = JSON.parse(row.data);
+      if (
+        (m.userId === session.uid || String(m.email || '').toLowerCase() === session.email.toLowerCase()) &&
+        m.status !== 'suspended' &&
+        m.status !== 'disabled'
+      ) {
+        if (m.tenantId) tenantIds.add(String(m.tenantId));
+        if (m.role) roles.add(String(m.role));
+        if (Array.isArray(m.roles)) m.roles.forEach((r: any) => r && roles.add(String(r)));
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const isPlatformStaff = roles.has('platform_admin') || roles.has('platform_engineer');
+  const canManagePasswords =
+    isPlatformStaff || roles.has('super_admin') || roles.has('school_admin') || roles.has('admin') || roles.has('tu');
+
+  return { roles, tenantIds, isPlatformStaff, canManagePasswords };
+}
 
 function getJwtSecret(): string {
   const secret = process.env.JWT_SECRET;
@@ -295,6 +409,387 @@ export function createAuthRouter(): Router {
   router.post('/logout', (_req: Request, res: Response) => {
     res.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
     res.json({ success: true });
+  });
+
+  // HYBRID AUTH: Login using Email / NISN / Username + Password
+  // Security Invariant: Graduated Alumni accounts are STRICTLY Google-Only (anti-account-sharing for licensed books!)
+  router.post('/login-password', async (req: Request, res: Response) => {
+    try {
+      const { identifier, password, tenantId } = req.body || {};
+      const cleanId = String(identifier || '').trim();
+      const rawPassword = String(password || '');
+
+      if (!cleanId || !rawPassword) {
+        return res.status(400).json({ success: false, error: 'Email / NISN dan password wajib diisi.' });
+      }
+
+      const rateKey = getRateKey(req, cleanId);
+      if (isLoginRateLimited(rateKey)) {
+        return res.status(429).json({
+          success: false,
+          code: 'RATE_LIMITED',
+          error: 'Terlalu banyak percobaan gagal. Silakan tunggu 15 menit atau masuk menggunakan Google.',
+        });
+      }
+
+      const pool = getDbPool();
+      const normId = cleanId.toLowerCase();
+      const reqTenant = String(tenantId || '').trim();
+
+      // 1. Find candidate in auth_users by email or username
+      const [authRows] = await pool.query<RowDataPacket[]>(
+        `SELECT * FROM auth_users WHERE LOWER(email) = ? OR LOWER(username) = ? LIMIT 1`,
+        [normId, normId]
+      );
+
+      let authRow: any = authRows.length > 0 ? authRows[0] : null;
+      let userProfile: Record<string, any> | null = authRow ? await loadUserProfileDoc(String(authRow.uid)) : null;
+
+      // 2. Fallback: look up by NISN / NIS / email / username inside app_documents('users')
+      if (!authRow) {
+        const [userDocs] = await pool.query<RowDataPacket[]>(
+          `SELECT doc_id, tenant_id, data FROM app_documents WHERE collection_path = 'users'`
+        );
+        for (const row of userDocs) {
+          try {
+            const u = JSON.parse(row.data);
+            const tenantMatches =
+              !reqTenant || reqTenant === 'default' || !u.tenantId || u.tenantId === reqTenant || row.tenant_id === reqTenant;
+            if (!tenantMatches) continue;
+            const matches =
+              String(u.email || '').toLowerCase().trim() === normId ||
+              String(u.nisn || '').toLowerCase().trim() === normId ||
+              String(u.nis || '').toLowerCase().trim() === normId ||
+              String(u.username || '').toLowerCase().trim() === normId;
+            if (matches) {
+              const uid = String(u.uid || row.doc_id);
+              const [byUid] = await pool.query<RowDataPacket[]>(
+                `SELECT * FROM auth_users WHERE uid = ? LIMIT 1`,
+                [uid]
+              );
+              if (byUid.length > 0) {
+                authRow = byUid[0];
+                userProfile = u;
+              } else {
+                // Profile exists but password never configured
+                userProfile = u;
+              }
+              break;
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      if (!authRow && !userProfile) {
+        recordFailedLogin(rateKey);
+        return res.status(401).json({ success: false, error: 'Email / NISN atau password salah.' });
+      }
+
+      // Check account status BEFORE exposing password validity
+      const status = String(userProfile?.status || '').toLowerCase();
+      if (status === 'suspended' || status === 'blocked') {
+        return res.status(403).json({
+          success: false,
+          code: 'ACCOUNT_SUSPENDED',
+          error: 'Akun Anda sedang dinonaktifkan. Silakan hubungi Admin Sekolah.',
+        });
+      }
+
+      // CRITICAL ANTI-ACCOUNT-SHARING INVARIANT: Graduated Alumni MUST use Google OAuth!
+      if (status === 'graduated') {
+        return res.status(403).json({
+          success: false,
+          code: 'ALUMNI_GOOGLE_ONLY',
+          error:
+            'Akun Alumni wajib masuk menggunakan tombol "Masuk dengan Google" demi keamanan lisensi buku digital pribadi Anda.',
+        });
+      }
+
+      if (!authRow || !authRow.password_hash) {
+        return res.status(401).json({
+          success: false,
+          code: 'PASSWORD_NOT_SET',
+          error:
+            'Akun ini belum mengatur password. Silakan masuk dengan tombol Google, atau minta Admin Sekolah / TU mengatur password awal Anda.',
+        });
+      }
+
+      if (!verifyPassword(rawPassword, authRow.password_hash)) {
+        recordFailedLogin(rateKey);
+        return res.status(401).json({ success: false, error: 'Email / NISN atau password salah.' });
+      }
+
+      clearFailedLogin(rateKey);
+      const now = Date.now();
+      await pool.query(`UPDATE auth_users SET last_login_at = ? WHERE uid = ?`, [now, authRow.uid]);
+
+      const sessionUser: SessionUser = {
+        uid: String(authRow.uid),
+        email: String(authRow.email),
+        displayName: String(authRow.display_name || userProfile?.name || userProfile?.displayName || authRow.email),
+        photoURL: String(authRow.photo_url || userProfile?.photoUrl || ''),
+        emailVerified: true,
+      };
+      setSessionCookie(res, sessionUser);
+      return res.json({
+        success: true,
+        user: sessionUser,
+        mustChangePassword: Boolean(authRow.must_change_password),
+      });
+    } catch (err) {
+      console.error('[auth/login-password] Error:', err);
+      return res.status(500).json({ success: false, error: 'Gagal memproses login password.' });
+    }
+  });
+
+  // CURRENT USER: Check password & Google-link security status
+  router.get('/password-status', async (req: Request, res: Response) => {
+    try {
+      const session = getSessionUser(req);
+      if (!session) return res.status(401).json({ success: false, error: 'Autentikasi diperlukan.' });
+      const pool = getDbPool();
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT email, username, google_sub, password_hash, password_updated_at, must_change_password FROM auth_users WHERE uid = ? LIMIT 1`,
+        [session.uid]
+      );
+      const profile = await loadUserProfileDoc(session.uid);
+      const row = rows[0] || null;
+      return res.json({
+        success: true,
+        email: row?.email || session.email,
+        username: row?.username || profile?.nisn || profile?.nis || '',
+        hasPassword: Boolean(row?.password_hash),
+        hasGoogleLinked: Boolean(row?.google_sub),
+        passwordUpdatedAt: row?.password_updated_at ? Number(row.password_updated_at) : null,
+        mustChangePassword: Boolean(row?.must_change_password),
+        isGraduated: String(profile?.status || '').toLowerCase() === 'graduated',
+      });
+    } catch (err) {
+      console.error('[auth/password-status] Error:', err);
+      return res.status(500).json({ success: false, error: 'Gagal memuat status keamanan akun.' });
+    }
+  });
+
+  // CURRENT USER: Set or change own password (Blocked for Alumni — Google-Only!)
+  router.post('/set-password', async (req: Request, res: Response) => {
+    try {
+      const session = getSessionUser(req);
+      if (!session) return res.status(401).json({ success: false, error: 'Autentikasi diperlukan.' });
+
+      const { currentPassword, newPassword } = req.body || {};
+      const nextPass = String(newPassword || '');
+      if (nextPass.length < 6) {
+        return res.status(400).json({ success: false, error: 'Password baru minimal 6 karakter.' });
+      }
+
+      const profile = await loadUserProfileDoc(session.uid);
+      if (String(profile?.status || '').toLowerCase() === 'graduated') {
+        return res.status(403).json({
+          success: false,
+          code: 'ALUMNI_GOOGLE_ONLY',
+          error: 'Akun Alumni hanya menggunakan Login Google dan tidak dapat mengaktifkan login password.',
+        });
+      }
+
+      const pool = getDbPool();
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT * FROM auth_users WHERE uid = ? LIMIT 1`,
+        [session.uid]
+      );
+      const existing = rows[0] || null;
+
+      if (existing?.password_hash && !existing.must_change_password) {
+        if (!verifyPassword(String(currentPassword || ''), existing.password_hash)) {
+          return res.status(400).json({ success: false, error: 'Password saat ini tidak cocok.' });
+        }
+      }
+
+      const hashed = hashPassword(nextPass);
+      const now = Date.now();
+      const usernameVal = existing?.username || profile?.nisn || profile?.nis || null;
+
+      if (existing) {
+        await pool.query(
+          `UPDATE auth_users SET password_hash = ?, password_updated_at = ?, must_change_password = 0 WHERE uid = ?`,
+          [hashed, now, session.uid]
+        );
+      } else {
+        await pool.query(
+          `INSERT INTO auth_users (uid, google_sub, email, username, password_hash, password_updated_at, must_change_password, display_name, photo_url, created_at, last_login_at)
+           VALUES (?, NULL, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+          [session.uid, session.email.toLowerCase().trim(), usernameVal, hashed, now, session.displayName, session.photoURL, now, now]
+        );
+      }
+
+      return res.json({ success: true, message: 'Password berhasil disimpan.' });
+    } catch (err) {
+      console.error('[auth/set-password] Error:', err);
+      return res.status(500).json({ success: false, error: 'Gagal menyimpan password.' });
+    }
+  });
+
+  // CURRENT USER: Link personal Google Account (critical for NISN-password students before graduating!)
+  router.post('/link-google', async (req: Request, res: Response) => {
+    try {
+      const session = getSessionUser(req);
+      if (!session) return res.status(401).json({ success: false, error: 'Autentikasi diperlukan.' });
+
+      const { credential, accessToken } = req.body || {};
+      const googleUser = await verifyGoogleCredentials({ credential, accessToken });
+      const normalizedEmail = googleUser.email.toLowerCase().trim();
+      const pool = getDbPool();
+
+      // Ensure this Google account is NOT already owned by another UID
+      const [conflicts] = await pool.query<RowDataPacket[]>(
+        `SELECT uid FROM auth_users WHERE (google_sub = ? OR LOWER(email) = ?) AND uid <> ? LIMIT 1`,
+        [googleUser.sub, normalizedEmail, session.uid]
+      );
+      if (conflicts.length > 0) {
+        return res.status(409).json({
+          success: false,
+          error: 'Akun Google ini sudah terhubung dengan pengguna lain. Gunakan akun Google pribadi Anda yang lain.',
+        });
+      }
+
+      const now = Date.now();
+      const [existingRows] = await pool.query<RowDataPacket[]>(
+        `SELECT uid FROM auth_users WHERE uid = ? LIMIT 1`,
+        [session.uid]
+      );
+      if (existingRows.length > 0) {
+        await pool.query(
+          `UPDATE auth_users SET google_sub = ?, email = ?, photo_url = COALESCE(NULLIF(?, ''), photo_url), last_login_at = ? WHERE uid = ?`,
+          [googleUser.sub, normalizedEmail, googleUser.picture, now, session.uid]
+        );
+      } else {
+        await pool.query(
+          `INSERT INTO auth_users (uid, google_sub, email, display_name, photo_url, created_at, last_login_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [session.uid, googleUser.sub, normalizedEmail, googleUser.name, googleUser.picture, now, now]
+        );
+      }
+
+      // Sync linked email to app_documents('users') so Alumni Google login resolves seamlessly
+      const profile = await loadUserProfileDoc(session.uid);
+      if (profile) {
+        profile.email = normalizedEmail;
+        if (googleUser.picture && !profile.photoUrl) profile.photoUrl = googleUser.picture;
+        profile.googleLinkedAt = now;
+        profile.updatedAt = now;
+        await pool.query(
+          `UPDATE app_documents SET data = ?, updated_at = ? WHERE collection_path = 'users' AND doc_id = ?`,
+          [JSON.stringify(profile), now, session.uid]
+        );
+      }
+
+      const updatedSession: SessionUser = {
+        uid: session.uid,
+        email: normalizedEmail,
+        displayName: session.displayName || googleUser.name,
+        photoURL: googleUser.picture || session.photoURL,
+        emailVerified: true,
+      };
+      setSessionCookie(res, updatedSession);
+      return res.json({ success: true, user: updatedSession, message: 'Akun Google berhasil ditautkan!' });
+    } catch (err: any) {
+      console.error('[auth/link-google] Error:', err);
+      return res.status(400).json({ success: false, error: err?.message || 'Gagal menautkan akun Google.' });
+    }
+  });
+
+  // ADMIN / TU: Set or reset a school user's password (Strict RBAC + Anti-Escalation + Alumni Guard)
+  router.post('/admin/set-user-password', async (req: Request, res: Response) => {
+    try {
+      const session = getSessionUser(req);
+      if (!session) return res.status(401).json({ success: false, error: 'Autentikasi diperlukan.' });
+
+      const caller = await resolveCallerRolesAndTenants(session);
+      if (!caller.canManagePasswords) {
+        return res.status(403).json({
+          success: false,
+          error: 'Akses ditolak (RBAC): Hanya Admin Sekolah atau Tata Usaha yang dapat mengatur password pengguna.',
+        });
+      }
+
+      const { targetUid, newPassword, username, mustChangePassword } = req.body || {};
+      const cleanUid = String(targetUid || '').trim();
+      const nextPass = String(newPassword || '');
+      if (!cleanUid || nextPass.length < 6) {
+        return res.status(400).json({ success: false, error: 'Target pengguna dan password baru (min. 6 karakter) wajib diisi.' });
+      }
+
+      const targetProfile = await loadUserProfileDoc(cleanUid);
+      if (!targetProfile) {
+        return res.status(404).json({ success: false, error: 'Profil pengguna target tidak ditemukan.' });
+      }
+
+      // Anti-escalation: non-platform admin CANNOT touch platform staff accounts
+      const targetRoles = new Set<string>([
+        String(targetProfile.role || ''),
+        ...(Array.isArray(targetProfile.additionalRoles) ? targetProfile.additionalRoles.map(String) : []),
+      ]);
+      const targetIsPlatform =
+        targetRoles.has('platform_admin') || targetRoles.has('platform_engineer') || targetRoles.has('platform_support');
+      if (targetIsPlatform && !caller.isPlatformStaff) {
+        return res.status(403).json({
+          success: false,
+          error: 'Akses ditolak (RBAC): Admin Sekolah tidak berwenang mengubah kredensial tim Platform.',
+        });
+      }
+
+      // Tenant isolation check for non-platform admins
+      if (!caller.isPlatformStaff && targetProfile.tenantId && caller.tenantIds.size > 0 && !caller.tenantIds.has(String(targetProfile.tenantId))) {
+        return res.status(403).json({
+          success: false,
+          error: 'Akses ditolak (RBAC): Pengguna target bukan anggota sekolah Anda.',
+        });
+      }
+
+      // Alumni Google-Only guard
+      if (String(targetProfile.status || '').toLowerCase() === 'graduated') {
+        return res.status(400).json({
+          success: false,
+          code: 'ALUMNI_GOOGLE_ONLY',
+          error:
+            'Akun Alumni dikunci hanya menggunakan Login Google demi keamanan lisensi buku. Pastikan email Google alumni sudah sesuai.',
+        });
+      }
+
+      const pool = getDbPool();
+      const hashed = hashPassword(nextPass);
+      const now = Date.now();
+      const cleanUsername = String(username || targetProfile.nisn || targetProfile.nis || '').trim() || null;
+      const targetEmail = String(targetProfile.email || `${cleanUid}@local.eduos`).toLowerCase().trim();
+      const targetName = String(targetProfile.name || targetProfile.displayName || targetEmail);
+      const mustChange = mustChangePassword ? 1 : 0;
+
+      const [existingAuth] = await pool.query<RowDataPacket[]>(
+        `SELECT uid FROM auth_users WHERE uid = ? LIMIT 1`,
+        [cleanUid]
+      );
+      if (existingAuth.length > 0) {
+        await pool.query(
+          `UPDATE auth_users SET password_hash = ?, password_updated_at = ?, must_change_password = ?, username = COALESCE(?, username) WHERE uid = ?`,
+          [hashed, now, mustChange, cleanUsername, cleanUid]
+        );
+      } else {
+        await pool.query(
+          `INSERT INTO auth_users (uid, google_sub, email, username, password_hash, password_updated_at, must_change_password, display_name, photo_url, created_at, last_login_at)
+           VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [cleanUid, targetEmail, cleanUsername, hashed, now, mustChange, targetName, String(targetProfile.photoUrl || ''), now, now]
+        );
+      }
+
+      return res.json({
+        success: true,
+        message: `Password untuk ${targetName} berhasil diatur.${cleanUsername ? ` (Login via ${targetEmail} atau ${cleanUsername})` : ''}`,
+      });
+    } catch (err) {
+      console.error('[auth/admin/set-user-password] Error:', err);
+      return res.status(500).json({ success: false, error: 'Gagal mengatur password pengguna.' });
+    }
   });
 
   return router;

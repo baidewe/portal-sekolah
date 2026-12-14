@@ -13,6 +13,8 @@ import {
 import SchoolNotReadyBanner from '../../components/onboarding/SchoolNotReadyBanner';
 import StudentCardPreview from '../../components/student/StudentCardPreview';
 import StudentLmsPanel from './StudentLmsPanel';
+import AlumniBookShelfView from './AlumniBookShelfView';
+import AccountSecurityCard from '../../components/auth/AccountSecurityCard';
 import { StudentCardTemplateConfig, createDefaultStudentCardConfig } from '../../lib/studentCardRenderer';
 
 export default function StudentDashboard() {
@@ -66,6 +68,11 @@ export default function StudentDashboard() {
       active = false;
     };
   }, [showIdCard, activeTenant?.id, activeTenant?.name]);
+
+  // Graduated Alumni strictly see ONLY their Licensed Book Shelf & Profile (no active class / tasks / SPP)
+  if (profile?.role === 'student' && String((profile as any)?.status || '').toLowerCase() === 'graduated') {
+    return <AlumniBookShelfView profile={profile} />;
+  }
 
   return (
     <div className="space-y-6">
@@ -838,6 +845,8 @@ function ProfileTab({ profile, refreshProfile }: { profile: any; refreshProfile:
           </div>
         )}
       </div>
+
+      <AccountSecurityCard onLinked={refreshProfile} />
     </div>
   );
 }

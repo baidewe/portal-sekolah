@@ -63,6 +63,7 @@ interface ResolvedUserInfo {
   isCurriculumManager: boolean;
   isTeacher: boolean;
   isStudent: boolean;
+  isGraduated: boolean;
 }
 
 async function resolveUserInfo(session: SessionUser, explicitTenantId?: string): Promise<ResolvedUserInfo> {
@@ -112,6 +113,7 @@ async function resolveUserInfo(session: SessionUser, explicitTenantId?: string):
   const isCurriculumManager = isSchoolAdmin || roles.has('curriculum') || roles.has('headmaster');
   const isTeacher = isCurriculumManager || roles.has('teacher') || roles.has('wali_kelas');
   const isStudent = roles.has('student');
+  const isGraduated = String(profile.status || '').toLowerCase() === 'graduated';
 
   return {
     uid: session.uid,
@@ -124,7 +126,52 @@ async function resolveUserInfo(session: SessionUser, explicitTenantId?: string):
     isCurriculumManager,
     isTeacher,
     isStudent,
+    isGraduated,
   };
+}
+
+async function hasActiveBookEntitlement(bookId: string, userId: string): Promise<boolean> {
+  const pool = getDbPool();
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT id FROM lms_book_entitlements WHERE book_id = ? AND user_id = ? AND status = 'active' LIMIT 1`,
+    [bookId, userId]
+  );
+  return rows.length > 0;
+}
+
+async function getActiveRoomStudents(
+  tenantId: string,
+  className: string
+): Promise<{ uid: string; name: string; email: string }[]> {
+  if (!className) return [];
+  const pool = getDbPool();
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT doc_id, data FROM app_documents WHERE collection_path = 'users'`
+  );
+  const targetCls = norm(className);
+  const result: { uid: string; name: string; email: string }[] = [];
+  for (const r of rows) {
+    try {
+      const u = JSON.parse(r.data);
+      const tenantOk = !u.tenantId || !tenantId || tenantId === 'default' || u.tenantId === tenantId;
+      if (
+        tenantOk &&
+        u.role === 'student' &&
+        u.status !== 'suspended' &&
+        u.status !== 'graduated' &&
+        norm(u.className) === targetCls
+      ) {
+        result.push({
+          uid: String(u.uid || r.doc_id),
+          name: String(u.name || u.displayName || 'Siswa'),
+          email: String(u.email || ''),
+        });
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return result;
 }
 
 function parseJsonSafe<T>(raw: unknown, fallback: T): T {
@@ -138,6 +185,76 @@ function parseJsonSafe<T>(raw: unknown, fallback: T): T {
 
 export function createLmsBookRouter(): Router {
   const router = Router();
+
+  // 0. ALUMNI / PERSONAL LICENSED BOOK SHELF (ONLY books with active lms_book_entitlements for this user!)
+  router.get('/alumni', async (req: Request, res: Response) => {
+    try {
+      const session = getSessionUser(req);
+      if (!session) return res.status(401).json({ success: false, error: 'Autentikasi diperlukan.' });
+
+      const tenantId = String(req.query.tenantId || '').trim();
+      const info = await resolveUserInfo(session, tenantId);
+      const pool = getDbPool();
+
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT b.*, e.grant_type, e.created_at AS granted_at, r.class_name, r.subject, r.teacher_name
+         FROM lms_book_entitlements e
+         JOIN lms_books b ON b.id = e.book_id
+         LEFT JOIN lms_rooms r ON r.id = b.room_id AND r.tenant_id = b.tenant_id
+         WHERE e.user_id = ? AND e.status = 'active' AND b.status = 'published'
+         ORDER BY e.created_at DESC`,
+        [info.uid]
+      );
+
+      const bookIds = rows.map((r) => r.id);
+      const progressMap = new Map<string, number>();
+      if (bookIds.length > 0) {
+        const [progRows] = await pool.query<RowDataPacket[]>(
+          `SELECT material_id, progress_percent FROM lms_student_progress WHERE student_id = ?`,
+          [info.uid]
+        );
+        const progByMat = new Map<string, number>();
+        progRows.forEach((p) => progByMat.set(String(p.material_id), Number(p.progress_percent || 0)));
+
+        const placeholders = bookIds.map(() => '?').join(',');
+        const [matRows] = await pool.query<RowDataPacket[]>(
+          `SELECT id, source_ref_id FROM lms_materials WHERE source_type = 'interactive_book' AND source_ref_id IN (${placeholders})`,
+          bookIds
+        );
+        const matByBook = new Map<string, string>();
+        matRows.forEach((m) => m.source_ref_id && matByBook.set(String(m.source_ref_id), String(m.id)));
+
+        for (const bId of bookIds) {
+          const matId = matByBook.get(bId);
+          progressMap.set(bId, (matId && progByMat.get(matId)) || progByMat.get(`book_${bId}`) || 0);
+        }
+      }
+
+      return res.json({
+        success: true,
+        isGraduated: info.isGraduated,
+        books: rows.map((b) => ({
+          id: b.id,
+          roomId: b.room_id || '',
+          className: b.class_name || '',
+          subject: b.subject || 'Materi Digital',
+          teacherName: b.teacher_name || 'Guru Penyusun',
+          title: b.title,
+          description: b.description || '',
+          pdfUrl: b.pdf_url || '',
+          pageCount: Number(b.page_count || 1),
+          status: b.status,
+          grantType: b.grant_type || 'class_grant',
+          grantedAt: Number(b.granted_at || b.created_at),
+          myProgressPercent: progressMap.get(b.id) || 0,
+          updatedAt: Number(b.updated_at),
+        })),
+      });
+    } catch (err) {
+      console.error('[lms/books/alumni GET] Error:', err);
+      return res.status(500).json({ success: false, error: 'Gagal memuat rak buku lisensi Anda.' });
+    }
+  });
 
   // 0A. LIST ALL INTERACTIVE BOOKS AUTHORED BY CURRENT TEACHER (Personal Library + Room-Linked)
   router.get('/mine', async (req: Request, res: Response) => {
@@ -522,14 +639,33 @@ export function createLmsBookRouter(): Router {
       const b = bookRows[0];
 
       const isOwner = b.room_teacher_id === info.uid || b.teacher_id === info.uid || info.isCurriculumManager;
-      const isClassStudent = Boolean(b.class_name) && info.isStudent && norm(info.className) === norm(b.class_name);
+      const hasEntitlement = await hasActiveBookEntitlement(bookId, info.uid);
+      const isClassStudent =
+        !info.isGraduated && Boolean(b.class_name) && info.isStudent && norm(info.className) === norm(b.class_name);
       const forceStudentView = String(req.query.viewAs || '') === 'student' && info.isSchoolAdmin;
 
-      if (!isOwner && !isClassStudent) {
+      // Strict Alumni Isolation: graduated accounts can ONLY view published books they hold an active entitlement for!
+      if (info.isGraduated && !info.isSchoolAdmin) {
+        if (!hasEntitlement || b.status !== 'published') {
+          return res.status(403).json({
+            success: false,
+            error: 'Akses ditolak (RBAC): Akun Alumni hanya dapat membaca buku yang terdaftar pada lisensi pribadi Anda.',
+          });
+        }
+      } else if (!isOwner && !isClassStudent && !hasEntitlement) {
         return res.status(403).json({ success: false, error: 'Akses ditolak (RBAC): Buku ini bukan untuk kelas Anda.' });
-      }
-      if ((!isOwner || forceStudentView) && (b.status !== 'published' || !b.room_id)) {
+      } else if ((!isOwner || forceStudentView) && b.status !== 'published') {
         return res.status(403).json({ success: false, error: 'Buku interaktif ini masih berupa draf dan belum diterbitkan guru.' });
+      }
+
+      // Auto-record permanent class entitlement for active class students when teacher enabled grant_alumni_access
+      if (isClassStudent && Number(b.grant_alumni_access || 0) === 1 && !hasEntitlement && b.status === 'published') {
+        const now = Date.now();
+        await pool.query(
+          `INSERT IGNORE INTO lms_book_entitlements (id, tenant_id, book_id, user_id, grant_type, granted_by, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'class_grant', ?, 'active', ?, ?)`,
+          [genId('ent'), info.tenantId, bookId, info.uid, b.teacher_id, now, now]
+        );
       }
 
       const [pageRows] = await pool.query<RowDataPacket[]>(
@@ -566,9 +702,12 @@ export function createLmsBookRouter(): Router {
         );
       }
 
+      const isAlumniView = Boolean(info.isGraduated && !info.isSchoolAdmin);
       return res.json({
         success: true,
-        canEdit: isOwner && !forceStudentView,
+        canEdit: isOwner && !forceStudentView && !isAlumniView,
+        isAlumniView,
+        watermarkText: isAlumniView || hasEntitlement ? `${info.name} • ${info.email}` : '',
         book: {
           id: b.id,
           roomId: b.room_id,
@@ -580,6 +719,9 @@ export function createLmsBookRouter(): Router {
           pdfUrl: b.pdf_url || '',
           pageCount: totalPages,
           status: b.status,
+          visibility: b.visibility || 'room_only',
+          priceIdr: Number(b.price_idr || 0),
+          grantAlumniAccess: Boolean(Number(b.grant_alumni_access || 0)),
           version: Number(b.version || 1),
           updatedAt: Number(b.updated_at),
         },
@@ -608,11 +750,11 @@ export function createLmsBookRouter(): Router {
       if (!session) return res.status(401).json({ success: false, error: 'Autentikasi diperlukan.' });
 
       const { bookId } = req.params;
-      const { tenantId, title, description, pdfUrl, pageCount, status, pages } = req.body || {};
+      const { tenantId, title, description, pdfUrl, pageCount, status, pages, visibility, priceIdr, grantAlumniAccess } = req.body || {};
       const info = await resolveUserInfo(session, tenantId);
 
       const [bookRows] = await conn.query<RowDataPacket[]>(
-        `SELECT b.*, r.teacher_id AS room_teacher_id
+        `SELECT b.*, r.teacher_id AS room_teacher_id, r.class_name AS room_class_name
          FROM lms_books b LEFT JOIN lms_rooms r ON r.id = b.room_id AND r.tenant_id = b.tenant_id
          WHERE b.id = ? AND b.tenant_id = ? LIMIT 1`,
         [bookId, info.tenantId]
@@ -634,15 +776,33 @@ export function createLmsBookRouter(): Router {
           error: 'Buku ini masih Draf Mandiri. Tautkan dulu ke salah satu Ruang Kelas Anda sebelum menerbitkannya ke siswa.',
         });
       }
+      const nextVisibility =
+        visibility === 'room_only' || visibility === 'school_catalog' || visibility === 'marketplace'
+          ? visibility
+          : b.visibility || 'room_only';
+      const nextPriceIdr = priceIdr !== undefined ? Math.max(0, Math.round(Number(priceIdr) || 0)) : Number(b.price_idr || 0);
+      const nextGrantAlumni =
+        grantAlumniAccess !== undefined ? (grantAlumniAccess ? 1 : 0) : Number(b.grant_alumni_access || 0);
       const nextPageCount = pageCount !== undefined ? Math.max(1, Math.min(200, Number(pageCount))) : Number(b.page_count || 1);
       const nextVersion = Number(b.version || 1) + 1;
       const now = Date.now();
 
       await conn.beginTransaction();
       await conn.query(
-        `UPDATE lms_books SET title = ?, description = ?, pdf_url = ?, page_count = ?, status = ?, version = ?, updated_at = ? WHERE id = ?`,
-        [nextTitle, nextDesc, nextPdfUrl, nextPageCount, nextStatus, nextVersion, now, bookId]
+        `UPDATE lms_books SET title = ?, description = ?, pdf_url = ?, page_count = ?, status = ?, visibility = ?, price_idr = ?, grant_alumni_access = ?, version = ?, updated_at = ? WHERE id = ?`,
+        [nextTitle, nextDesc, nextPdfUrl, nextPageCount, nextStatus, nextVisibility, nextPriceIdr, nextGrantAlumni, nextVersion, now, bookId]
       );
+
+      if (nextStatus === 'published' && nextGrantAlumni === 1 && b.room_id && b.room_class_name) {
+        const activeStudents = await getActiveRoomStudents(info.tenantId, String(b.room_class_name));
+        for (const st of activeStudents) {
+          await conn.query(
+            `INSERT IGNORE INTO lms_book_entitlements (id, tenant_id, book_id, user_id, grant_type, granted_by, status, created_at, updated_at)
+             VALUES (?, ?, ?, ?, 'class_grant', ?, 'active', ?, ?)`,
+            [genId('ent'), info.tenantId, bookId, st.uid, info.uid, now, now]
+          );
+        }
+      }
 
       if (Array.isArray(pages)) {
         for (const p of pages) {
@@ -719,6 +879,7 @@ export function createLmsBookRouter(): Router {
       }
 
       await conn.beginTransaction();
+      await conn.query(`DELETE FROM lms_book_entitlements WHERE book_id = ? AND tenant_id = ?`, [bookId, info.tenantId]);
       await conn.query(`DELETE FROM lms_book_pages WHERE book_id = ? AND tenant_id = ?`, [bookId, info.tenantId]);
       await conn.query(`DELETE FROM lms_book_assets WHERE book_id = ? AND tenant_id = ?`, [bookId, info.tenantId]);
       if (b.room_id) {
@@ -857,8 +1018,9 @@ export function createLmsBookRouter(): Router {
       if (bookRows.length === 0) return res.status(404).json({ success: false, error: 'Buku tidak ditemukan.' });
       const b = bookRows[0];
 
-      const isClassStudent = info.isStudent && norm(info.className) === norm(b.class_name);
-      if (!isClassStudent && !info.isSchoolAdmin) {
+      const isClassStudent = !info.isGraduated && info.isStudent && norm(info.className) === norm(b.class_name);
+      const hasEntitlement = await hasActiveBookEntitlement(bookId, info.uid);
+      if (!isClassStudent && !hasEntitlement && !info.isSchoolAdmin) {
         return res.status(403).json({ success: false, error: 'Akses ditolak (RBAC).' });
       }
       if (!info.isSchoolAdmin && b.status !== 'published') {
@@ -892,6 +1054,146 @@ export function createLmsBookRouter(): Router {
     } catch (err) {
       console.error('[lms/books/progress] Error:', err);
       return res.status(500).json({ success: false, error: 'Gagal mencatat progres membaca buku.' });
+    }
+  });
+
+  // 7B. TEACHER: LIST BOOK ENTITLEMENTS (Who holds permanent / alumni license to this book)
+  router.get('/:bookId/entitlements', async (req: Request, res: Response) => {
+    try {
+      const session = getSessionUser(req);
+      if (!session) return res.status(401).json({ success: false, error: 'Autentikasi diperlukan.' });
+
+      const { bookId } = req.params;
+      const tenantId = String(req.query.tenantId || '').trim();
+      const info = await resolveUserInfo(session, tenantId);
+      const pool = getDbPool();
+
+      const [bookRows] = await pool.query<RowDataPacket[]>(
+        `SELECT b.*, r.teacher_id AS room_teacher_id, r.class_name AS room_class_name
+         FROM lms_books b LEFT JOIN lms_rooms r ON r.id = b.room_id AND r.tenant_id = b.tenant_id
+         WHERE b.id = ? AND b.tenant_id = ? LIMIT 1`,
+        [bookId, info.tenantId]
+      );
+      if (bookRows.length === 0) return res.status(404).json({ success: false, error: 'Buku tidak ditemukan.' });
+      const b = bookRows[0];
+
+      if (b.room_teacher_id !== info.uid && b.teacher_id !== info.uid && !info.isCurriculumManager) {
+        return res.status(403).json({ success: false, error: 'Akses ditolak (RBAC): Khusus guru penyusun buku.' });
+      }
+
+      const [entRows] = await pool.query<RowDataPacket[]>(
+        `SELECT * FROM lms_book_entitlements WHERE book_id = ? AND tenant_id = ? ORDER BY created_at DESC`,
+        [bookId, info.tenantId]
+      );
+
+      // Enrich user names/emails/status from app_documents('users')
+      const [userDocs] = await pool.query<RowDataPacket[]>(
+        `SELECT doc_id, data FROM app_documents WHERE collection_path = 'users'`
+      );
+      const userMap = new Map<string, any>();
+      for (const r of userDocs) {
+        try {
+          const u = JSON.parse(r.data);
+          userMap.set(String(u.uid || r.doc_id), u);
+        } catch {}
+      }
+
+      const roomStudents = b.room_class_name
+        ? await getActiveRoomStudents(info.tenantId, String(b.room_class_name))
+        : [];
+
+      return res.json({
+        success: true,
+        roomClassName: b.room_class_name || '',
+        roomStudentCount: roomStudents.length,
+        entitlements: entRows.map((e) => {
+          const u = userMap.get(String(e.user_id));
+          return {
+            id: e.id,
+            userId: e.user_id,
+            userName: u?.name || u?.displayName || 'Pengguna',
+            userEmail: u?.email || '',
+            userStatus: u?.status || 'active',
+            grantType: e.grant_type,
+            status: e.status,
+            createdAt: Number(e.created_at),
+          };
+        }),
+      });
+    } catch (err) {
+      console.error('[lms/books/entitlements GET] Error:', err);
+      return res.status(500).json({ success: false, error: 'Gagal memuat daftar penerima lisensi buku.' });
+    }
+  });
+
+  // 7C. TEACHER: GRANT OR REVOKE PERMANENT BOOK ENTITLEMENTS (Class Grant / Individual / Revoke)
+  router.post('/:bookId/entitlements', async (req: Request, res: Response) => {
+    try {
+      const session = getSessionUser(req);
+      if (!session) return res.status(401).json({ success: false, error: 'Autentikasi diperlukan.' });
+
+      const { bookId } = req.params;
+      const { tenantId, action, userId, grantType } = req.body || {};
+      const info = await resolveUserInfo(session, tenantId);
+      const pool = getDbPool();
+
+      const [bookRows] = await pool.query<RowDataPacket[]>(
+        `SELECT b.*, r.teacher_id AS room_teacher_id, r.class_name AS room_class_name
+         FROM lms_books b LEFT JOIN lms_rooms r ON r.id = b.room_id AND r.tenant_id = b.tenant_id
+         WHERE b.id = ? AND b.tenant_id = ? LIMIT 1`,
+        [bookId, info.tenantId]
+      );
+      if (bookRows.length === 0) return res.status(404).json({ success: false, error: 'Buku tidak ditemukan.' });
+      const b = bookRows[0];
+
+      if (b.room_teacher_id !== info.uid && b.teacher_id !== info.uid && !info.isCurriculumManager) {
+        return res.status(403).json({ success: false, error: 'Akses ditolak (RBAC): Khusus guru penyusun buku.' });
+      }
+
+      const now = Date.now();
+      const safeAction = String(action || 'grant_room');
+
+      if (safeAction === 'grant_room') {
+        if (!b.room_class_name) {
+          return res.status(400).json({ success: false, error: 'Buku belum ditautkan ke ruang kelas mana pun.' });
+        }
+        const students = await getActiveRoomStudents(info.tenantId, String(b.room_class_name));
+        let granted = 0;
+        for (const st of students) {
+          await pool.query(
+            `INSERT INTO lms_book_entitlements (id, tenant_id, book_id, user_id, grant_type, granted_by, status, created_at, updated_at)
+             VALUES (?, ?, ?, ?, 'class_grant', ?, 'active', ?, ?)
+             ON DUPLICATE KEY UPDATE status = 'active', updated_at = VALUES(updated_at)`,
+            [genId('ent'), info.tenantId, bookId, st.uid, info.uid, now, now]
+          );
+          granted++;
+        }
+        return res.json({ success: true, grantedCount: granted, message: `Akses permanen diberikan kepada ${granted} siswa Kelas ${b.room_class_name}.` });
+      }
+
+      const targetUid = String(userId || '').trim();
+      if (!targetUid) return res.status(400).json({ success: false, error: 'userId wajib diisi.' });
+
+      if (safeAction === 'revoke_user') {
+        await pool.query(
+          `UPDATE lms_book_entitlements SET status = 'revoked', updated_at = ? WHERE book_id = ? AND user_id = ? AND tenant_id = ?`,
+          [now, bookId, targetUid, info.tenantId]
+        );
+        return res.json({ success: true, message: 'Lisensi baca pengguna berhasil dicabut.' });
+      }
+
+      const safeGrantType =
+        grantType === 'purchased' || grantType === 'school_license' ? grantType : 'class_grant';
+      await pool.query(
+        `INSERT INTO lms_book_entitlements (id, tenant_id, book_id, user_id, grant_type, granted_by, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)
+         ON DUPLICATE KEY UPDATE status = 'active', grant_type = VALUES(grant_type), updated_at = VALUES(updated_at)`,
+        [genId('ent'), info.tenantId, bookId, targetUid, safeGrantType, info.uid, now, now]
+      );
+      return res.json({ success: true, message: 'Lisensi baca permanen berhasil diberikan.' });
+    } catch (err) {
+      console.error('[lms/books/entitlements POST] Error:', err);
+      return res.status(500).json({ success: false, error: 'Gagal memperbarui lisensi buku.' });
     }
   });
 

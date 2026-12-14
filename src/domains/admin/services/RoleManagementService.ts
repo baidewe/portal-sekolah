@@ -41,7 +41,7 @@ export interface UpdateUserAccessParams {
   targetUserId: string;
   primaryRole: Exclude<UserRole, null>;
   additionalRoles: Exclude<UserRole, null>[];
-  status: 'active' | 'suspended';
+  status: 'active' | 'suspended' | 'graduated';
 }
 
 export class RoleManagementService {
@@ -65,7 +65,7 @@ export class RoleManagementService {
     targetUserId: string,
     tenantId: string | undefined,
     roles: string[],
-    status: 'active' | 'suspended'
+    status: 'active' | 'suspended' | 'graduated'
   ): Promise<void> {
     if (!tenantId) return;
     const membershipStatus = status === 'suspended' ? 'SUSPENDED' : 'ACTIVE';

@@ -120,7 +120,7 @@ export function onAuthStateChanged(_auth: Auth, callback: AuthListener): Unsubsc
   };
 }
 
-export async function signInWithPopup(_auth: Auth, _provider: GoogleAuthProvider): Promise<UserCredential> {
+async function requestGoogleAccessToken(): Promise<string> {
   const clientId = (import.meta as any).env?.VITE_GOOGLE_CLIENT_ID || '';
   if (!clientId || clientId === 'dummy_client_id_for_preview') {
     throw new Error('VITE_GOOGLE_CLIENT_ID belum diatur di file .env. Silakan masukkan Google OAuth Client ID Anda.');
@@ -128,7 +128,7 @@ export async function signInWithPopup(_auth: Auth, _provider: GoogleAuthProvider
 
   const google = await ensureGoogleGsiLoaded();
 
-  const accessToken = await new Promise<string>((resolve, reject) => {
+  return new Promise<string>((resolve, reject) => {
     let settled = false;
     const tokenClient = google.accounts.oauth2.initTokenClient({
       client_id: clientId,
@@ -155,6 +155,10 @@ export async function signInWithPopup(_auth: Auth, _provider: GoogleAuthProvider
 
     tokenClient.requestAccessToken({ prompt: 'select_account' });
   });
+}
+
+export async function signInWithPopup(_auth: Auth, _provider: GoogleAuthProvider): Promise<UserCredential> {
+  const accessToken = await requestGoogleAccessToken();
 
   const res = await fetch('/api/auth/google', {
     method: 'POST',
@@ -171,6 +175,45 @@ export async function signInWithPopup(_auth: Auth, _provider: GoogleAuthProvider
   initialized = true;
   notifyListeners(json.user);
   return { user: json.user };
+}
+
+export async function signInWithPassword(
+  identifier: string,
+  password: string,
+  tenantId?: string
+): Promise<UserCredential & { mustChangePassword?: boolean }> {
+  const res = await fetch('/api/auth/login-password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({ identifier, password, tenantId }),
+  });
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.success || !json?.user) {
+    const err: any = new Error(json?.error || 'Email / NISN atau password salah.');
+    if (json?.code) err.code = json.code;
+    throw err;
+  }
+  initialized = true;
+  notifyListeners(json.user);
+  return { user: json.user, mustChangePassword: Boolean(json.mustChangePassword) };
+}
+
+export async function linkGoogleAccount(): Promise<User> {
+  const accessToken = await requestGoogleAccessToken();
+  const res = await fetch('/api/auth/link-google', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({ accessToken }),
+  });
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.success || !json?.user) {
+    throw new Error(json?.error || 'Gagal menautkan akun Google.');
+  }
+  initialized = true;
+  notifyListeners(json.user);
+  return json.user;
 }
 
 export async function signOut(_auth?: Auth): Promise<void> {
