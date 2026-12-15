@@ -1,5 +1,6 @@
 import { get, set, del } from 'idb-keyval';
 import { DEFAULT_FALLBACK_SANDBOX_DATA } from './defaultSandboxData';
+import { handleVirtualLmsRequest } from './virtualLmsEngine';
 
 export interface VirtualMutationLog {
   id: string;
@@ -40,6 +41,17 @@ const IDB_MUTATIONS_KEY = 'virtual_mutation_logs';
 const IDB_NETWORK_KEY = 'virtual_network_logs';
 const IDB_QUOTA_KEY = 'virtual_quota_warning';
 const IDB_META_KEY = 'virtual_snapshot_meta';
+const IDB_IMPERSONATED_UID_KEY = 'virtual_impersonated_uid';
+
+export interface VirtualActorSnapshot {
+  uid: string;
+  name: string;
+  email: string;
+  role: string;
+  additionalRoles: string[];
+  className: string;
+  status: string;
+}
 
 type ChangeListener = (collection: string, action: string, data?: any) => void;
 
@@ -237,6 +249,8 @@ class VirtualDatabaseEngine {
   private initialized: boolean = false;
   private quotaExceeded: boolean = false;
   private quotaErrorMessage: string = '';
+  private impersonatedUid: string | null = null;
+  private fallbackRealActor: VirtualActorSnapshot | null = null;
 
   private async rawFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
     if (this.originalFetch) {
@@ -274,6 +288,10 @@ class VirtualDatabaseEngine {
           this.quotaExceeded = true;
           this.quotaErrorMessage = String(savedQuota);
         }
+        const savedImpersonated = await get(IDB_IMPERSONATED_UID_KEY);
+        if (typeof savedImpersonated === 'string' && savedImpersonated.trim()) {
+          this.impersonatedUid = savedImpersonated.trim();
+        }
         this.setupNetworkInterceptor();
       }
     } catch (e) {
@@ -302,6 +320,77 @@ class VirtualDatabaseEngine {
 
   getTables(): Record<string, Record<string, any>> {
     return this.tables;
+  }
+
+  setFallbackRealActor(actor: VirtualActorSnapshot | null): void {
+    this.fallbackRealActor = actor;
+  }
+
+  getImpersonatedUid(): string | null {
+    return this.active ? this.impersonatedUid : null;
+  }
+
+  getImpersonatedUser(): any | null {
+    if (!this.active || !this.impersonatedUid) return null;
+    const usersTable = this.tables['users'] || {};
+    if (usersTable[this.impersonatedUid]) {
+      const u = usersTable[this.impersonatedUid];
+      return { ...u, uid: u.uid || this.impersonatedUid };
+    }
+    for (const [docId, u] of Object.entries(usersTable)) {
+      if (u && (u.uid === this.impersonatedUid || u.id === this.impersonatedUid)) {
+        return { ...u, uid: u.uid || docId };
+      }
+    }
+    return null;
+  }
+
+  getEffectiveActor(): VirtualActorSnapshot | null {
+    if (!this.active) return null;
+    const sim = this.getImpersonatedUser();
+    if (sim) {
+      return {
+        uid: String(sim.uid || sim.id || ''),
+        name: String(sim.name || sim.displayName || 'Akun Uji'),
+        email: String(sim.email || ''),
+        role: String(sim.role || ''),
+        additionalRoles: Array.isArray(sim.additionalRoles) ? sim.additionalRoles.map(String) : [],
+        className: String(sim.className || ''),
+        status: String(sim.status || 'active'),
+      };
+    }
+    return this.fallbackRealActor;
+  }
+
+  async setImpersonatedUid(uid: string | null): Promise<void> {
+    if (!this.active) {
+      this.impersonatedUid = null;
+      await del(IDB_IMPERSONATED_UID_KEY).catch(() => {});
+      return;
+    }
+    const nextUid = uid ? String(uid).trim() : '';
+    this.impersonatedUid = nextUid || null;
+    if (this.impersonatedUid) {
+      await set(IDB_IMPERSONATED_UID_KEY, this.impersonatedUid).catch(() => {});
+      const simUser = this.getImpersonatedUser();
+      this.logMutation({
+        type: 'UPDATE',
+        operation: 'UPDATE',
+        collection: 'sandbox_persona',
+        docId: this.impersonatedUid,
+        summary: `Simulasi Akun Aktif: ${simUser?.name || this.impersonatedUid} (Role: ${simUser?.role || '-'}${simUser?.className ? `, Kelas ${simUser.className}` : ''})`,
+      });
+    } else {
+      await del(IDB_IMPERSONATED_UID_KEY).catch(() => {});
+      this.logMutation({
+        type: 'UPDATE',
+        operation: 'UPDATE',
+        collection: 'sandbox_persona',
+        docId: 'real_admin',
+        summary: 'Simulasi Akun Dihentikan: Kembali ke identitas asli Admin Sekolah.',
+      });
+    }
+    this.notifyListeners('sandbox_persona', 'IMPERSONATE', { uid: this.impersonatedUid });
   }
 
   getMutationLogs(): VirtualMutationLog[] {
@@ -383,10 +472,13 @@ class VirtualDatabaseEngine {
         return self.rawFetch(input, init);
       }
 
-      // Normalize pathname for /api/* matching
+      // Normalize pathname & query params for /api/* matching
       let pathname = urlString;
+      let searchParams = new URLSearchParams();
       try {
-        pathname = new URL(urlString, window.location.origin).pathname;
+        const parsedUrl = new URL(urlString, window.location.origin);
+        pathname = parsedUrl.pathname;
+        searchParams = parsedUrl.searchParams;
       } catch {
         // relative string fallback
       }
@@ -465,6 +557,99 @@ class VirtualDatabaseEngine {
         );
       }
 
+      // 3b. Virtualize POST /api/curriculum-kb/effective-jp so newly generated Sandbox schedules reflect exact JP
+      if (method === 'POST' && pathname === '/api/curriculum-kb/effective-jp') {
+        let reqBody: any = {};
+        try {
+          if (typeof init?.body === 'string') reqBody = JSON.parse(init.body);
+        } catch {
+          // ignore
+        }
+        const liveRes = await self.rawFetch(input, init);
+        try {
+          const liveJson = await liveRes.clone().json();
+          if (liveJson?.success && liveJson.jpCalc && reqBody?.subject && reqBody?.className) {
+            const normStr = (v: unknown) => String(v || '').trim().toLowerCase();
+            const targetTeacher = String(reqBody.teacherId || '');
+            const targetSubj = normStr(reqBody.subject);
+            const targetCls = normStr(reqBody.className);
+
+            const matchedScheds = Object.values(self.tables['schedules'] || {}).filter(
+              (s: any) =>
+                s &&
+                (!targetTeacher || s.teacherId === targetTeacher) &&
+                normStr(s.subject) === targetSubj &&
+                normStr(s.className) === targetCls
+            );
+
+            let sandboxJpPerWeek = matchedScheds.length;
+            if (sandboxJpPerWeek === 0) {
+              for (const [docId, d] of Object.entries(self.tables['curriculum_data'] || {})) {
+                if (docId.startsWith('academic_calendar') || !d || !Array.isArray(d.teachingLoads)) continue;
+                const found = d.teachingLoads.find(
+                  (l: any) =>
+                    l &&
+                    (!targetTeacher || l.teacherId === targetTeacher) &&
+                    normStr(l.subject) === targetSubj &&
+                    normStr(l.className) === targetCls
+                );
+                if (found) {
+                  sandboxJpPerWeek = Number(found.hours || 2);
+                  break;
+                }
+              }
+            }
+
+            if (sandboxJpPerWeek > 0 && sandboxJpPerWeek !== Number(liveJson.jpCalc.jpPerWeek)) {
+              const effWeeks = Number(liveJson.jpCalc.effectiveWeeks || 18);
+              const gross = sandboxJpPerWeek * effWeeks;
+              const prevPerWeek = Math.max(1, Number(liveJson.jpCalc.jpPerWeek || sandboxJpPerWeek));
+              const scaledHoliday = Math.min(
+                Math.floor(gross * 0.25),
+                Math.round((Number(liveJson.jpCalc.holidayDeductedJP || 0) * sandboxJpPerWeek) / prevPerWeek)
+              );
+              const updatedCalc = {
+                ...liveJson.jpCalc,
+                jpPerWeek: sandboxJpPerWeek,
+                holidayDeductedJP: scaledHoliday,
+                availableJP: Math.max(sandboxJpPerWeek, gross - scaledHoliday),
+              };
+              return new Response(JSON.stringify({ ...liveJson, jpCalc: updatedCalc, virtualMode: true }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              });
+            }
+          }
+        } catch {
+          // fallback to live response
+        }
+        return liveRes;
+      }
+
+      // 3c. Virtualize /api/lms/* against Sandbox schedules, users, and virtual LMS tables (supports Persona Impersonation)
+      if (pathname.startsWith('/api/lms/')) {
+        let parsedBody: any = {};
+        try {
+          if (typeof init?.body === 'string') parsedBody = JSON.parse(init.body);
+        } catch {
+          // ignore
+        }
+        const lmsRes = await handleVirtualLmsRequest(
+          {
+            getTables: () => self.tables,
+            getSnapshotTenantId: () => self.snapshotMeta?.tenantId || '',
+            getEffectiveActor: () => self.getEffectiveActor(),
+            setDoc: (col, id, data, opts) => self.setDoc(col, id, data, opts),
+            deleteDoc: (col, id) => self.deleteDoc(col, id),
+            logNetworkCall: (l) => self.logNetworkCall(l),
+          },
+          method,
+          pathname,
+          searchParams,
+          parsedBody
+        );
+        if (lmsRes) return lmsRes;
+      }
       // 4. Allow read-only GET requests & explicitly whitelisted read-only POST paths
       if (method === 'GET' || method === 'HEAD') {
         return self.rawFetch(input, init);
@@ -604,6 +789,7 @@ class VirtualDatabaseEngine {
 
   async disable(): Promise<void> {
     this.active = false;
+    this.impersonatedUid = null;
     this.restoreNetwork();
     await del(IDB_MODE_KEY);
     await del(IDB_TABLES_KEY);
@@ -611,6 +797,7 @@ class VirtualDatabaseEngine {
     await del(IDB_NETWORK_KEY);
     await del(IDB_QUOTA_KEY);
     await del(IDB_META_KEY);
+    await del(IDB_IMPERSONATED_UID_KEY);
     await del('vMaster');
     await del('vUsers');
     await del('vSchedules');
@@ -628,6 +815,10 @@ class VirtualDatabaseEngine {
     this.mutationLogs = [];
     this.networkLogs = [];
     await this.snapshotLiveDatabase(onProgress, this.snapshotMeta?.tenantId);
+    if (this.impersonatedUid && !this.getImpersonatedUser()) {
+      this.impersonatedUid = null;
+      await del(IDB_IMPERSONATED_UID_KEY).catch(() => {});
+    }
     await this.persistLogs();
 
     this.logMutation({

@@ -26,6 +26,9 @@ interface VirtualContextType {
   mutationLogs: VirtualMutationLog[];
   networkLogs: MockNetworkLog[];
   sandboxedTables: Record<string, Record<string, any>>;
+  impersonatedUid: string | null;
+  impersonatedUser: any | null;
+  setImpersonatedAccount: (uid: string | null) => Promise<void>;
   vMaster: any;
   setVMaster: (data: any) => void;
   vUsers: any[];
@@ -64,6 +67,8 @@ export const VirtualModeProvider = ({ children }: { children: ReactNode }) => {
   const [mutationLogs, setMutationLogs] = useState<VirtualMutationLog[]>([]);
   const [networkLogs, setNetworkLogs] = useState<MockNetworkLog[]>([]);
   const [sandboxedTables, setSandboxedTables] = useState<Record<string, Record<string, any>>>({});
+  const [impersonatedUid, setImpersonatedUidState] = useState<string | null>(null);
+  const [impersonatedUser, setImpersonatedUserState] = useState<any | null>(null);
 
   // Backward-compatible state mirrors for existing components
   const [vMasterDocId, setVMasterDocId] = useState<string>('master');
@@ -90,11 +95,13 @@ export const VirtualModeProvider = ({ children }: { children: ReactNode }) => {
         setVMasterState(primaryCurr.data);
       }
       if (tables['users']) {
-        setVUsersState(Object.values(tables['users']));
+        setVUsersState(Object.entries(tables['users']).map(([docId, u]) => ({ ...u, uid: u?.uid || docId })));
       }
       if (tables['schedules']) {
         setVSchedulesState(Object.values(tables['schedules']));
       }
+      setImpersonatedUidState(virtualDatabase.getImpersonatedUid());
+      setImpersonatedUserState(virtualDatabase.getImpersonatedUser());
     } else {
       setSandboxedTables({});
       setMutationLogs([]);
@@ -102,6 +109,8 @@ export const VirtualModeProvider = ({ children }: { children: ReactNode }) => {
       setVMasterState(null);
       setVUsersState([]);
       setVSchedulesState([]);
+      setImpersonatedUidState(null);
+      setImpersonatedUserState(null);
     }
   }, []);
 
@@ -225,6 +234,11 @@ export const VirtualModeProvider = ({ children }: { children: ReactNode }) => {
     refreshStateFromEngine();
   };
 
+  const setImpersonatedAccount = async (uid: string | null) => {
+    await virtualDatabase.setImpersonatedUid(uid);
+    refreshStateFromEngine();
+  };
+
   const setVMaster = (data: any) => {
     setVMasterState(data);
     if (virtualDatabase.isActive()) {
@@ -283,6 +297,9 @@ export const VirtualModeProvider = ({ children }: { children: ReactNode }) => {
         mutationLogs,
         networkLogs,
         sandboxedTables,
+        impersonatedUid,
+        impersonatedUser,
+        setImpersonatedAccount,
         vMaster,
         setVMaster,
         vUsers,

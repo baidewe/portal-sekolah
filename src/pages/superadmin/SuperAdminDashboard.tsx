@@ -74,6 +74,15 @@ export default function SuperAdminDashboard() {
                     ? `Aktif • ${snapshotMeta?.collectionCount || 0} koleksi (${snapshotMeta?.docCount || 0} dok) di Browser`
                     : 'Nonaktif (Data Live MySQL)'}
               </span>
+              {isVirtualMode && !isVirtualLoading && (
+                <button
+                  type="button"
+                  onClick={() => window.dispatchEvent(new CustomEvent('open-virtual-persona-picker'))}
+                  className="mt-1 text-[11px] font-bold text-purple-700 hover:text-purple-900 underline text-right"
+                >
+                  Pilih Akun Uji Spesifik (Guru / Siswa / Wali) →
+                </button>
+              )}
             </div>
             <button
               onClick={() => {

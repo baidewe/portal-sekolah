@@ -1,8 +1,9 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useState, useMemo, useCallback } from 'react';
 import { User, onAuthStateChanged } from 'firebase/auth';
 import { doc, getDoc, query, collection, where, getDocs } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
 import { getRolePermissions, getAllUserPermissions } from '../lib/rbac';
+import { virtualDatabase } from '../foundation/sandbox/VirtualDatabase';
 
 export type UserRole = 'admin' | 'teacher' | 'curriculum' | 'student' | 'tu' | 'bendahara' | 'parent' | 'super_admin' | 'applicant' | 'admission_staff' | 'platform_admin' | 'platform_support' | null;
 
@@ -17,6 +18,8 @@ export interface UserProfile {
   nisn?: string;
   photoUrl?: string;
   className?: string; // assigned class for students
+  status?: string;
+  tenantId?: string;
   points?: number;
   createdAt: number | string;
 }
@@ -24,6 +27,9 @@ export interface UserProfile {
 interface AuthContextType {
   user: User | null;
   profile: UserProfile | null;
+  realProfile: UserProfile | null;
+  isImpersonating: boolean;
+  impersonateUser: (uid: string | null) => Promise<void>;
   loading: boolean;
   activeRole: UserRole;
   permissions: string[];
@@ -35,6 +41,9 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType>({
   user: null,
   profile: null,
+  realProfile: null,
+  isImpersonating: false,
+  impersonateUser: async () => {},
   loading: true,
   activeRole: null,
   permissions: [],
@@ -48,29 +57,154 @@ export const useAuth = () => useContext(AuthContext);
 
 export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   const [user, setUser] = useState<User | null>(null);
-  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [realProfile, setRealProfile] = useState<UserProfile | null>(null);
+  const [simProfile, setSimProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
-  const [activeRole, setActiveRole] = useState<UserRole>(null);
+  const [realActiveRole, setRealActiveRole] = useState<UserRole>(null);
+  const [simActiveRole, setSimActiveRole] = useState<UserRole>(null);
   const [permissions, setPermissions] = useState<string[]>([]);
 
-  const switchRole = async (role: UserRole) => {
-    const isSuperAdmin = profile?.role === 'super_admin';
-    const isAllowedRole = role === profile?.role || (profile?.additionalRoles && profile?.additionalRoles.includes(role));
-    if (!isAllowedRole && !isSuperAdmin) {
-      console.error("Unauthorized role switch attempt");
+  // Strict Security Rule: Virtual Persona Impersonation is ONLY active when
+  // 1) Virtual Mode (Zero-Leak Sandbox) is ON, AND
+  // 2) The authenticated real user is 'super_admin' (Admin Sekolah).
+  const syncSandboxPersona = useCallback(() => {
+    const canImpersonate = virtualDatabase.isActive() && realProfile?.role === 'super_admin';
+    if (!canImpersonate) {
+      setSimProfile(null);
+      setSimActiveRole(null);
       return;
     }
-    setActiveRole(role);
-    localStorage.setItem(`activeRole_${user?.uid}`, role || '');
-    if (role) {
-      const rolePerms = await getRolePermissions(role);
-      const allUserPerms = await getAllUserPermissions(user?.uid || '');
-      const perms = Array.from(new Set([...rolePerms, ...allUserPerms]));
-      
-      setPermissions(perms);
-    } else {
-      setPermissions([]);
+    const rawSim = virtualDatabase.getImpersonatedUser();
+    if (!rawSim || (rawSim.uid && rawSim.uid === realProfile?.uid)) {
+      setSimProfile(null);
+      setSimActiveRole(null);
+      return;
     }
+    const normalized: UserProfile = {
+      uid: String(rawSim.uid || rawSim.id || ''),
+      email: String(rawSim.email || ''),
+      name: String(rawSim.name || rawSim.displayName || 'Akun Uji Sandbox'),
+      role: (rawSim.role as UserRole) || 'student',
+      additionalRoles: Array.isArray(rawSim.additionalRoles) ? rawSim.additionalRoles : undefined,
+      waNumber: rawSim.waNumber,
+      waParentNumber: rawSim.waParentNumber,
+      nisn: rawSim.nisn || rawSim.nis,
+      photoUrl: rawSim.photoUrl,
+      className: rawSim.className,
+      status: rawSim.status,
+      tenantId: rawSim.tenantId,
+      points: rawSim.points,
+      createdAt: rawSim.createdAt || Date.now(),
+    };
+    setSimProfile((prev) => {
+      if (!prev || prev.uid !== normalized.uid) {
+        setSimActiveRole(normalized.role);
+      }
+      return normalized;
+    });
+  }, [realProfile]);
+
+  useEffect(() => {
+    virtualDatabase.setFallbackRealActor(
+      realProfile
+        ? {
+            uid: realProfile.uid,
+            name: realProfile.name,
+            email: realProfile.email,
+            role: String(realProfile.role || ''),
+            additionalRoles: Array.isArray(realProfile.additionalRoles)
+              ? realProfile.additionalRoles.filter(Boolean).map(String)
+              : [],
+            className: String(realProfile.className || ''),
+            status: String(realProfile.status || 'active'),
+          }
+        : null
+    );
+    syncSandboxPersona();
+    const unsub = virtualDatabase.subscribe(() => {
+      syncSandboxPersona();
+    });
+    return () => unsub();
+  }, [realProfile, syncSandboxPersona]);
+
+  const isImpersonating = Boolean(simProfile && virtualDatabase.isActive() && realProfile?.role === 'super_admin');
+  const profile = isImpersonating ? simProfile : realProfile;
+  const activeRole = isImpersonating ? (simActiveRole || simProfile?.role || null) : realActiveRole;
+
+  // Keep RBAC permissions strictly aligned with the effective (simulated or real) profile & role
+  useEffect(() => {
+    let cancelled = false;
+    async function loadEffectivePermissions() {
+      if (!profile || !activeRole) {
+        if (!cancelled) setPermissions([]);
+        return;
+      }
+      const [rolePerms, allUserPerms] = await Promise.all([
+        getRolePermissions(activeRole),
+        getAllUserPermissions(profile.uid),
+      ]);
+      if (!cancelled) {
+        setPermissions(Array.from(new Set([...rolePerms, ...allUserPerms])));
+      }
+    }
+    loadEffectivePermissions();
+    return () => {
+      cancelled = true;
+    };
+  }, [profile?.uid, activeRole]);
+
+  const impersonateUser = useCallback(
+    async (uid: string | null) => {
+      if (!virtualDatabase.isActive() || realProfile?.role !== 'super_admin') {
+        await virtualDatabase.setImpersonatedUid(null);
+        setSimProfile(null);
+        setSimActiveRole(null);
+        return;
+      }
+      if (!uid || uid === realProfile.uid) {
+        await virtualDatabase.setImpersonatedUid(null);
+        setSimProfile(null);
+        setSimActiveRole(null);
+        return;
+      }
+      await virtualDatabase.setImpersonatedUid(uid);
+      syncSandboxPersona();
+    },
+    [realProfile, syncSandboxPersona]
+  );
+
+  const switchRole = async (role: UserRole) => {
+    const isRealSuperAdmin = realProfile?.role === 'super_admin';
+
+    // If currently simulating a specific sandbox persona:
+    // - If the requested role belongs to the simulated user (primary or additionalRoles) and isn't super_admin, switch within that persona.
+    // - Otherwise (e.g. Admin clicks "Admin Sekolah" or "Kurikulum" from the top Role Switcher), automatically exit persona simulation and switch real Admin's activeRole!
+    if (isImpersonating && simProfile) {
+      const simHasRole =
+        role !== 'super_admin' &&
+        (role === simProfile.role || (simProfile.additionalRoles && simProfile.additionalRoles.includes(role)));
+      if (simHasRole) {
+        setSimActiveRole(role);
+        return;
+      }
+      if (isRealSuperAdmin) {
+        await virtualDatabase.setImpersonatedUid(null);
+        setSimProfile(null);
+        setSimActiveRole(null);
+        setRealActiveRole(role);
+        localStorage.setItem(`activeRole_${user?.uid}`, role || '');
+        return;
+      }
+    }
+
+    const isAllowedRole =
+      role === realProfile?.role || (realProfile?.additionalRoles && realProfile.additionalRoles.includes(role));
+    if (!isAllowedRole && !isRealSuperAdmin) {
+      console.error('Unauthorized role switch attempt');
+      return;
+    }
+    setRealActiveRole(role);
+    localStorage.setItem(`activeRole_${user?.uid}`, role || '');
   };
 
   const hasPermission = (permission: string) => {
@@ -96,7 +230,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
       }
 
       if (data) {
-        setProfile(data);
+        setRealProfile(data);
         
         // Restore active role if valid
         const savedRole = localStorage.getItem(`activeRole_${user.uid}`) as UserRole;
@@ -105,18 +239,10 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
            finalRole = savedRole;
         }
         
-        setActiveRole(finalRole);
-        if (finalRole) {
-          const rolePerms = await getRolePermissions(finalRole);
-          const allUserPerms = await getAllUserPermissions(user.uid);
-          const perms = Array.from(new Set([...rolePerms, ...allUserPerms]));
-          setPermissions(perms);
-        } else {
-          setPermissions([]);
-        }
+        setRealActiveRole(finalRole);
       } else {
-        setProfile(null);
-        setActiveRole(null);
+        setRealProfile(null);
+        setRealActiveRole(null);
         setPermissions([]);
       }
     } catch (error) {
@@ -223,7 +349,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
           }
 
           if (data) {
-            setProfile(data);
+            setRealProfile(data);
             
             // Restore active role if valid
             const savedRole = localStorage.getItem(`activeRole_${currentUser.uid}`) as UserRole;
@@ -232,27 +358,23 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
                finalRole = savedRole;
             }
             
-            setActiveRole(finalRole);
-            if (finalRole) {
-              const perms = await getRolePermissions(finalRole);
-              setPermissions(perms);
-            } else {
-              setPermissions([]);
-            }
+            setRealActiveRole(finalRole);
           } else {
-            setProfile(null);
-            setActiveRole(null);
+            setRealProfile(null);
+            setRealActiveRole(null);
             setPermissions([]);
           }
         } catch (error) {
           console.error("Error fetching profile", error);
-          setProfile(null);
-          setActiveRole(null);
+          setRealProfile(null);
+          setRealActiveRole(null);
           setPermissions([]);
         }
       } else {
-        setProfile(null);
-        setActiveRole(null);
+        setRealProfile(null);
+        setRealActiveRole(null);
+        setSimProfile(null);
+        setSimActiveRole(null);
         setPermissions([]);
       }
       setLoading(false);
@@ -261,7 +383,21 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, profile, loading, activeRole, permissions, switchRole, refreshProfile, hasPermission }}>
+    <AuthContext.Provider
+      value={{
+        user,
+        profile,
+        realProfile,
+        isImpersonating,
+        impersonateUser,
+        loading,
+        activeRole,
+        permissions,
+        switchRole,
+        refreshProfile,
+        hasPermission,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );

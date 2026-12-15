@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { useAuth, UserRole } from '../contexts/AuthContext';
+import { useVirtualMode } from '../contexts/VirtualModeContext';
 import { useTenant } from '../foundation/tenant/TenantContext';
 import { useOnboarding } from '../contexts/OnboardingContext';
-import { LogOut, ChevronDown, UserSquare2, Menu, X } from 'lucide-react';
+import { LogOut, ChevronDown, UserSquare2, Users, Menu, X } from 'lucide-react';
 import { auth } from "../lib/firebase";
 import GlobalPeriodContextBar from './GlobalPeriodContextBar';
 import VirtualModeBanner from './VirtualModeBanner';
@@ -11,7 +12,8 @@ import UpdatePrompt from './UpdatePrompt';
 import SponsoredAdSlot from './ads/SponsoredAdSlot';
 
 export default function Layout({ children }: { children: React.ReactNode }) {
-  const { profile, activeRole, switchRole, hasPermission } = useAuth();
+  const { profile, realProfile, isImpersonating, impersonateUser, activeRole, switchRole } = useAuth();
+  const { isVirtualMode } = useVirtualMode();
   const { activeTenant } = useTenant();
   const { readiness } = useOnboarding();
   const [isRoleDropdownOpen, setIsRoleDropdownOpen] = useState(false);
@@ -60,13 +62,19 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   ];
   
   const isDevMode = import.meta.env.DEV;
-  const isTestModeAllowed = profile?.role === 'super_admin' && isDevMode;
-  const isSuperAdmin = profile?.role === 'super_admin';
-  const isRoleSwitchAllowed = isSuperAdmin || (profile?.additionalRoles && profile.additionalRoles.length > 0);
+  const effectiveOperator = realProfile || profile;
+  const isSuperAdmin = effectiveOperator?.role === 'super_admin';
+  const isTestModeAllowed = isSuperAdmin && (isDevMode || isVirtualMode);
+  const isRoleSwitchAllowed =
+    isSuperAdmin || Boolean(effectiveOperator?.additionalRoles && effectiveOperator.additionalRoles.length > 0);
 
-  const availableRoles = isSuperAdmin 
-    ? allRoles.filter(r => r.id !== 'platform_admin' && r.id !== 'platform_support') 
-    : allRoles.filter(r => r.id === profile?.role || (profile?.additionalRoles && profile.additionalRoles.includes(r.id)));
+  const availableRoles = isSuperAdmin
+    ? allRoles.filter((r) => r.id !== 'platform_admin' && r.id !== 'platform_support')
+    : allRoles.filter(
+        (r) =>
+          r.id === effectiveOperator?.role ||
+          (effectiveOperator?.additionalRoles && effectiveOperator.additionalRoles.includes(r.id))
+      );
 
 
   return (
@@ -99,7 +107,34 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                   </button>
                   
                   {isRoleDropdownOpen && (
-                    <div className="absolute right-0 mt-2 w-48 bg-white rounded-md shadow-lg border border-gray-100 py-1 z-50">
+                    <div className="absolute right-0 mt-2 w-56 bg-white rounded-md shadow-lg border border-gray-100 py-1 z-50">
+                      {isVirtualMode && isSuperAdmin && (
+                        <div className="px-3 py-2 border-b border-purple-100 bg-purple-50/70 space-y-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsRoleDropdownOpen(false);
+                              window.dispatchEvent(new CustomEvent('open-virtual-persona-picker'));
+                            }}
+                            className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold transition-colors"
+                          >
+                            <Users className="w-3.5 h-3.5" />
+                            <span>{isImpersonating ? 'Ganti Akun Uji...' : 'Pilih Akun Uji Spesifik...'}</span>
+                          </button>
+                          {isImpersonating && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                impersonateUser(null);
+                                setIsRoleDropdownOpen(false);
+                              }}
+                              className="w-full text-center text-[11px] font-semibold text-amber-800 hover:underline"
+                            >
+                              Reset ke Akun Admin Asli
+                            </button>
+                          )}
+                        </div>
+                      )}
                       <div className="px-4 py-2 text-xs font-semibold text-gray-500 uppercase tracking-wider border-b border-gray-100">
                         {isTestModeAllowed ? 'Switch Role (Test)' : 'Ganti Peran'}
                       </div>
@@ -122,8 +157,19 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                 </div>
               )}
               <div className="text-right">
-                <div className="text-sm font-medium text-gray-900">{profile?.name}</div>
-                <div className="text-xs text-gray-500">{profile?.email}</div>
+                <div className="text-sm font-medium text-gray-900 flex items-center justify-end gap-1.5">
+                  {isImpersonating && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold uppercase tracking-wide">
+                      Akun Uji
+                    </span>
+                  )}
+                  <span>{profile?.name}</span>
+                </div>
+                <div className="text-xs text-gray-500">
+                  {isImpersonating
+                    ? `${profile?.email || profile?.uid} • Operator: ${realProfile?.name}`
+                    : profile?.email}
+                </div>
               </div>
               <div className="h-8 w-8 rounded-full overflow-hidden bg-blue-100 flex items-center justify-center text-blue-700 font-bold uppercase border border-gray-200">
                 {profile?.photoUrl ? (
@@ -176,7 +222,34 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             </div>
             
               {isRoleSwitchAllowed && (
-              <div className="px-4 py-3 border-t border-gray-100">
+              <div className="px-4 py-3 border-t border-gray-100 space-y-2.5">
+                {isVirtualMode && isSuperAdmin && (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsMobileMenuOpen(false);
+                        window.dispatchEvent(new CustomEvent('open-virtual-persona-picker'));
+                      }}
+                      className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-md bg-purple-600 text-white text-xs font-bold"
+                    >
+                      <Users className="w-3.5 h-3.5" />
+                      <span>{isImpersonating ? 'Ganti Akun Uji Sandbox' : 'Pilih Akun Uji Sandbox'}</span>
+                    </button>
+                    {isImpersonating && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          impersonateUser(null);
+                          setIsMobileMenuOpen(false);
+                        }}
+                        className="px-3 py-2 rounded-md bg-amber-100 text-amber-900 text-xs font-semibold border border-amber-300"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                )}
                 <p className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">{isTestModeAllowed ? 'Switch Role (Test)' : 'Ganti Peran'}</p>
                 <div className="grid grid-cols-2 gap-2">
                   {availableRoles.map(role => (
