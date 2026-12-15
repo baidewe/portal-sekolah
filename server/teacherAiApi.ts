@@ -14,9 +14,9 @@ import {
 /**
  * Structured Pure-BYOK Teacher AI Endpoints (/api/ai/teacher/*)
  *
- * Grounded in 3-Layer Curriculum Architecture:
+ * Grounded in 3-Layer Curriculum Architecture (Updated 2025/2026):
  * - Layer 1: Deterministic Rule Engine (Fase A–F, Precision Calendar JP, 3-Source MySQL Evidence, Tone Guard)
- * - Layer 2: Tier-1 National CP Knowledge Base (BSKAP 032/H/KR/2024, Permendikbudristek 12/2024 & 16/2022)
+ * - Layer 2: Tier-1 National CP Knowledge Base (BSKAP 046/H/KR/2025, Permendikdasmen 13/2025, Permendikbudristek 16/2022)
  *            + Tier-2 School KOSP & MGMP ATP (`curriculum_kb`)
  * - Layer 3: Grounded Pure-BYOK Gemini Generation via `callTenantAI()` (Rp 0 central cost)
  */
@@ -68,13 +68,14 @@ Buatkan rancangan distribusi Bab / Materi Pembelajaran (Program Semester / Prome
 ${notes ? `- Catatan/Fokus Tambahan Guru: ${String(notes).slice(0, 300)}` : ''}
 
 ATURAN KETAT (WAJIB DIPATUHI):
-1. Buat 4 sampai 7 bab/materi yang urutannya logis (dari konsep dasar ke lanjutan) dan WAJIB mengacu pada Ruang Lingkup Materi Resmi / ATP Sekolah pada Basis Pengetahuan di atas (JANGAN mengambil materi lintas fase yang salah).
-2. Jika relevan, sertakan alokasi Asesmen Sumatif Lingkup Materi${isK13 ? ' / Penilaian Harian' : ' atau integrasi Kokurikuler/P5'}.
+1. Buat 4 sampai 7 bab/materi yang urutannya logis (dari konsep dasar ke lanjutan) dan WAJIB mengacu pada Ruang Lingkup Materi Resmi (BSKAP 046/H/KR/2025) / ATP Sekolah pada Basis Pengetahuan di atas (JANGAN mengambil materi lintas fase yang salah).
+2. Jika relevan, sertakan alokasi Asesmen Sumatif Lingkup Materi${isK13 ? ' / Penilaian Harian' : ' atau integrasi Kokurikuler & 8 Dimensi Profil Lulusan (Permendikdasmen 13/2025)'}.
 3. JUMLAH total seluruh "targetJP" HARUS SAMA PERSIS dengan ${totalJP}.
 4. Sertakan field "cpElement" singkat yang menyebutkan ${standardTerm} terkait untuk setiap bab.
-5. Kembalikan HANYA JSON array murni tanpa teks pembuka/penutup dan tanpa markdown \`\`\`json.
+5. Sertakan field "tp" berisi rumusan Tujuan Pembelajaran (TP) yang operasional, terukur (mengandung kompetensi & lingkup materi), serta mendukung Pembelajaran Mendalam (Memahami, Mengaplikasi, Merefleksi).
+6. Kembalikan HANYA JSON array murni tanpa teks pembuka/penutup dan tanpa markdown \`\`\`json.
 Format:
-[{"title": "Bab 1: ...", "targetJP": 8, "cpElement": "..."}, {"title": "Bab 2: ...", "targetJP": 10, "cpElement": "..."}]`;
+[{"title": "Bab 1: ...", "targetJP": 8, "cpElement": "...", "tp": "Peserta didik mampu ..."}, {"title": "Bab 2: ...", "targetJP": 10, "cpElement": "...", "tp": "Peserta didik mampu ..."}]`;
 
       const aiRes = await callTenantAI(req, {
         tenantId: tenantCtx.tenantId,
@@ -107,6 +108,7 @@ Format:
           title: String(m.title).trim().slice(0, 180),
           targetJP: Math.max(1, Math.round(Number(m.targetJP))),
           cpElement: m.cpElement ? String(m.cpElement).trim().slice(0, 120) : undefined,
+          tp: m.tp ? String(m.tp).trim().slice(0, 420) : undefined,
         }));
 
       if (cleaned.length === 0) {
@@ -206,9 +208,9 @@ Format:
 3. Tujuan Pembelajaran & Penguatan Pendidikan Karakter (PPK)
 4. Langkah Pembelajaran (Pendahuluan, Kegiatan Inti Saintifik 5M, Penutup)
 5. Penilaian (Sikap, Pengetahuan, Keterampilan), KKM (${grounding.groundingMeta.kktp}), serta Remedial & Pengayaan.`
-          : `Susun Modul Ajar / RPP Kurikulum Merdeka (Permendikbudristek No. 16 Tahun 2022) yang WAJIB memuat seluruh komponen berikut secara lengkap dan siap pakai:
+          : `Susun Perencanaan Pembelajaran Mendalam (Deep Learning) / Modul Ajar Kurikulum Merdeka (Permendikdasmen No. 13 Tahun 2025, BSKAP No. 046/H/KR/2025, & Permendikbudristek No. 16 Tahun 2022) yang WAJIB memuat seluruh komponen berikut secara lengkap dan siap pakai:
 ${wajibRules}
-Detail tambahan: Pertemuan ke-${pertemuan || 1}, Alokasi Waktu ${defaultDuration} menit (${Math.max(1, Math.round(defaultDuration / grounding.phaseInfo.jpMinutes))} JP × ${grounding.phaseInfo.jpMinutes} menit), KKTP acuan ${grounding.groundingMeta.kktp}.`;
+Detail tambahan: Pertemuan ke-${pertemuan || 1}, Alokasi Waktu ${defaultDuration} menit (${Math.max(1, Math.round(defaultDuration / grounding.phaseInfo.jpMinutes))} JP × ${grounding.phaseInfo.jpMinutes} menit), KKTP acuan ${grounding.groundingMeta.kktp}. Pastikan kegiatan inti menerapkan prinsip Berkesadaran, Bermakna, dan Menggembirakan melalui tahapan Memahami → Mengaplikasi → Merefleksi serta menautkan 2–3 Dimensi Profil Lulusan yang paling relevan.`;
       }
 
       const prompt = `Anda adalah asisten perancang perangkat ajar profesional di Indonesia.

@@ -272,8 +272,8 @@ export default function CurriculumKbPanel({ knownSubjects = [], isReadOnly = fal
               onChange={(e) => setKb({ ...kb, curriculumFramework: e.target.value as CurriculumFramework })}
               className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white focus:border-indigo-500 outline-none"
             >
-              <option value="KURIKULUM_MERDEKA">Kurikulum Merdeka (BSKAP 032/H/KR/2024)</option>
-              <option value="MADRASAH_KMA">Kurikulum Merdeka Madrasah (KMA / BSKAP 2024)</option>
+              <option value="KURIKULUM_MERDEKA">Kurikulum Merdeka (BSKAP 046/H/KR/2025 &amp; Permendikdasmen 13/2025 — Deep Learning)</option>
+              <option value="MADRASAH_KMA">Kurikulum Merdeka Madrasah (KMA / BSKAP 046/2025)</option>
               <option value="K13">Kurikulum 2013 (KI-KD)</option>
             </select>
           </div>
@@ -457,7 +457,7 @@ export default function CurriculumKbPanel({ knownSubjects = [], isReadOnly = fal
         {/* List of saved overrides */}
         {kb.subjectAtpOverrides.length === 0 ? (
           <p className="text-sm text-gray-500 italic bg-gray-50/60 border border-dashed border-gray-200 rounded-xl p-4 text-center">
-            Belum ada ATP/CP khusus per mapel. AI tetap menggunakan Referensi CP Nasional BSKAP 032/H/KR/2024 (Tier-1) secara otomatis.
+            Belum ada ATP/CP khusus per mapel. AI tetap menggunakan Referensi CP Nasional BSKAP 046/H/KR/2025 (Tier-1) secara otomatis.
           </p>
         ) : (
           <div className="divide-y divide-gray-100 border border-gray-200 rounded-xl overflow-hidden">
@@ -509,7 +509,7 @@ export default function CurriculumKbPanel({ knownSubjects = [], isReadOnly = fal
             <ShieldCheck className="w-5 h-5 text-indigo-600" />
             <div>
               <h3 className="font-bold text-gray-900">
-                3. Referensi CP Nasional Bawaan — BSKAP 032/H/KR/2024 (Tier-1, Read-Only)
+                3. Referensi CP Nasional Bawaan — BSKAP 046/H/KR/2025 &amp; Permendikdasmen 13/2025 (Tier-1, Read-Only)
               </h3>
               <p className="text-xs text-gray-500">
                 Tersedia {nationalCatalog.length} rumpun mata pelajaran resmi yang otomatis disuntikkan ke AI sesuai Fase kelas guru.
@@ -589,7 +589,7 @@ export default function CurriculumKbPanel({ knownSubjects = [], isReadOnly = fal
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
           <div className="bg-blue-50/60 border border-blue-200/80 rounded-xl p-4">
             <h4 className="text-xs font-bold text-blue-900 uppercase tracking-wide mb-2">
-              Aturan Wajib Modul Ajar / RPP (Permendikbudristek 16/2022)
+              Aturan Wajib Modul Ajar / Perencanaan Pembelajaran Mendalam (Permendikbudristek 16/2022 &amp; Permendikdasmen 13/2025)
             </h4>
             <ul className="list-disc pl-4 space-y-1 text-xs text-blue-900/80">
               {mandatoryModulRules.map((r, i) => (
@@ -599,7 +599,7 @@ export default function CurriculumKbPanel({ knownSubjects = [], isReadOnly = fal
           </div>
           <div className="bg-emerald-50/60 border border-emerald-200/80 rounded-xl p-4">
             <h4 className="text-xs font-bold text-emerald-900 uppercase tracking-wide mb-2">
-              Aturan Wajib Deskripsi Raport &amp; Catatan (BSKAP 2024 + Anti-Labeling Guard)
+              Aturan Wajib Deskripsi Raport &amp; Catatan (BSKAP 046/2025 + Anti-Labeling Guard)
             </h4>
             <ul className="list-disc pl-4 space-y-1 text-xs text-emerald-900/80">
               {mandatoryRaportRules.map((r, i) => (

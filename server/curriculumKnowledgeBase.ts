@@ -1,16 +1,42 @@
 /**
- * Tier-1 National Curriculum Knowledge Base (Indonesia)
+ * Tier-1 National Curriculum Knowledge Base (Indonesia — Updated 2025/2026)
  *
  * Grounded in:
- * - Keputusan Kepala BSKAP Kemendikbudristek No. 032/H/KR/2024 (Capaian Pembelajaran Kurikulum Merdeka)
- * - Permendikbudristek No. 12 Tahun 2024 (Struktur Kurikulum PAUD, Dikdas, Dikmen)
- * - Permendikbudristek No. 16 Tahun 2022 (Standar Proses — Komponen Minimum Modul Ajar / RPP)
- * - Panduan Pembelajaran dan Asesmen BSKAP 2024 (KKTP & Deskripsi E-Raport)
+ * - Keputusan Kepala BSKAP Kemendikdasmen No. 046/H/KR/2025
+ *   (Perubahan atas Keputusan Kepala BSKAP No. 032/H/KR/2024 tentang Capaian Pembelajaran PAUD, Dikdas, Dikmen)
+ * - Permendikdasmen No. 13 Tahun 2025
+ *   (Perubahan atas Permendikbudristek No. 12 Tahun 2024 tentang Kurikulum — 8 Dimensi Profil Lulusan,
+ *    Pendekatan Pembelajaran Mendalam / Deep Learning, serta Mapel Pilihan Koding & Kecerdasan Artifisial)
+ * - Permendikbudristek No. 16 Tahun 2022 (Standar Proses — Komponen Minimum Perencanaan Pembelajaran)
+ * - Panduan Pembelajaran dan Asesmen BSKAP Terbaru (KKTP & Deskripsi E-Raport)
  */
 
 export type CurriculumPhase = 'A' | 'B' | 'C' | 'D' | 'E' | 'F';
 export type CurriculumFramework = 'KURIKULUM_MERDEKA' | 'K13' | 'MADRASAH_KMA';
 export type SchoolLevel = 'SD' | 'MI' | 'SMP' | 'MTs' | 'SMA' | 'MA' | 'SMK';
+
+export const EIGHT_GRADUATE_PROFILE_DIMENSIONS = [
+  'Keimanan dan Ketakwaan terhadap Tuhan YME',
+  'Kewargaan',
+  'Penalaran Kritis',
+  'Kreativitas',
+  'Kolaborasi',
+  'Kemandirian',
+  'Kesehatan',
+  'Komunikasi',
+];
+
+export const DEEP_LEARNING_PRINCIPLES = [
+  'Berkesadaran (Mindful)',
+  'Bermakna (Meaningful)',
+  'Menggembirakan (Joyful)',
+];
+
+export const DEEP_LEARNING_EXPERIENCE_STAGES = [
+  'Memahami (konstruksi pengetahuan esensial, aplikatif, dan nilai/karakter)',
+  'Mengaplikasi (penerapan kontekstual pada persoalan dunia nyata & lintas disiplin)',
+  'Merefleksi (evaluasi diri, metakognisi, dan rencana tindak lanjut belajar)',
+];
 
 export interface NationalCpEntry {
   subjectKey: string;
@@ -32,25 +58,25 @@ export const PHASE_DESCRIPTIONS: Record<
   CurriculumPhase,
   { grades: string; levelHint: string; jpMinutes: number; p5RatioHint: string }
 > = {
-  A: { grades: 'Kelas 1–2 SD/MI', levelHint: 'SD/MI', jpMinutes: 35, p5RatioHint: '~20% JP untuk P5' },
-  B: { grades: 'Kelas 3–4 SD/MI', levelHint: 'SD/MI', jpMinutes: 35, p5RatioHint: '~20% JP untuk P5' },
-  C: { grades: 'Kelas 5–6 SD/MI', levelHint: 'SD/MI', jpMinutes: 35, p5RatioHint: '~20% JP untuk P5' },
-  D: { grades: 'Kelas 7–9 SMP/MTs', levelHint: 'SMP/MTs', jpMinutes: 40, p5RatioHint: '~25% JP untuk P5' },
-  E: { grades: 'Kelas 10 SMA/MA/SMK', levelHint: 'SMA/MA/SMK', jpMinutes: 45, p5RatioHint: '~30% JP untuk P5' },
-  F: { grades: 'Kelas 11–12 SMA/MA/SMK', levelHint: 'SMA/MA/SMK', jpMinutes: 45, p5RatioHint: '~20–30% JP untuk P5' },
+  A: { grades: 'Kelas 1–2 SD/MI', levelHint: 'SD/MI', jpMinutes: 35, p5RatioHint: '~20% JP untuk Kokurikuler' },
+  B: { grades: 'Kelas 3–4 SD/MI', levelHint: 'SD/MI', jpMinutes: 35, p5RatioHint: '~20% JP untuk Kokurikuler' },
+  C: { grades: 'Kelas 5–6 SD/MI', levelHint: 'SD/MI', jpMinutes: 35, p5RatioHint: '~20% JP untuk Kokurikuler' },
+  D: { grades: 'Kelas 7–9 SMP/MTs', levelHint: 'SMP/MTs', jpMinutes: 40, p5RatioHint: '~25% JP untuk Kokurikuler' },
+  E: { grades: 'Kelas 10 SMA/MA/SMK', levelHint: 'SMA/MA/SMK', jpMinutes: 45, p5RatioHint: '~30% JP untuk Kokurikuler' },
+  F: { grades: 'Kelas 11–12 SMA/MA/SMK', levelHint: 'SMA/MA/SMK', jpMinutes: 45, p5RatioHint: '~20–30% JP untuk Kokurikuler' },
 };
 
 export const MANDATORY_MODUL_AJAR_RULES = [
-  'Identitas Modul (Satuan Pendidikan, Mapel, Fase/Kelas, Alokasi JP, Dimensi Profil Pelajar Pancasila)',
-  'Tujuan Pembelajaran (TP) yang diturunkan langsung dari Elemen & CP resmi Fase terkait',
-  'Pemahaman Bermakna & Pertanyaan Pemantik',
-  'Kegiatan Pembelajaran Terstruktur (Pendahuluan, Kegiatan Inti berdiferensiasi, Penutup & Refleksi)',
-  'Asesmen (Diagnostik awal, Formatif proses, dan Sumatif + Kriteria Ketercapaian Tujuan Pembelajaran / KKTP)',
+  'Identitas Perencanaan Pembelajaran (Satuan Pendidikan, Mapel, Fase/Kelas, Alokasi JP, dan 8 Dimensi Profil Lulusan sesuai Permendikdasmen 13/2025)',
+  'Tujuan Pembelajaran (TP) yang diturunkan langsung dari Elemen & CP resmi BSKAP No. 046/H/KR/2025 Fase terkait',
+  'Kerangka Pembelajaran Mendalam (Deep Learning): Praktik Pedagogis, Kemitraan Pembelajaran, Lingkungan Belajar, dan Pemanfaatan Digital',
+  'Pengalaman Belajar Terstruktur berbasis prinsip Berkesadaran, Bermakna, dan Menggembirakan: tahapan Memahami → Mengaplikasi → Merefleksi (berdiferensiasi)',
+  'Asesmen (Asesmen Awal/Diagnostik, Asesmen Proses/Formatif, Asesmen Akhir/Sumatif + Kriteria Ketercapaian Tujuan Pembelajaran / KKTP)',
   'Rencana Pengayaan & Remedial',
 ];
 
 export const MANDATORY_RAPORT_ASSESSMENT_RULES = [
-  'Gunakan bahasa Indonesia yang santun, objektif, empatik, dan memotivasi (Panduan Asesmen BSKAP 2024).',
+  'Gunakan bahasa Indonesia yang santun, objektif, empatik, dan memotivasi (Panduan Pembelajaran & Asesmen BSKAP Kemendikdasmen).',
   'Wajib menyebutkan apresiasi capaian tertinggi/keunggulan nyata siswa berdasarkan data nilai & kehadiran.',
   'Wajib menyebutkan area yang masih perlu pendampingan secara konstruktif (fokus pada langkah perbaikan di sekolah & rumah).',
   'DILARANG melabeli siswa dengan kata negatif/menghakimi (seperti: bodoh, malas, nakal, gagal, tidak mampu).',
@@ -326,9 +352,47 @@ export const NATIONAL_CP_CATALOG: NationalCpEntry[] = [
     },
   },
   {
+    subjectKey: 'koding_kka',
+    subjectName: 'Koding dan Kecerdasan Artifisial (KKA)',
+    aliases: [
+      'koding dan kecerdasan artifisial',
+      'koding & kecerdasan artifisial',
+      'koding',
+      'kecerdasan artifisial',
+      'kka',
+      'basic ai engineer',
+      'basic ai engginer',
+      'ai engineer',
+      'artificial intelligence',
+      'coding',
+    ],
+    phases: {
+      C: {
+        elements: ['Berpikir Komputasional', 'Literasi Digital', 'Literasi dan Etika Kecerdasan Artifisial', 'Pemanfaatan dan Pengembangan Kecerdasan Artifisial'],
+        coreScope: ['Pemecahan Masalah & Pola Sehari-hari', 'Algoritma Sederhana & Koding Visual/Blok', 'Keamanan & Etika Digital Dasar', 'Pengenalan Konsep Kecerdasan Artifisial di Sekitar Kita'],
+        cpSummary: 'Pada akhir Fase C (BSKAP 046/H/KR/2025), peserta didik mampu memecahkan masalah sederhana dengan berpikir komputasional, menyusun instruksi/koding visual dasar, serta mengenal konsep dan etika pemanfaatan KA secara aman.',
+      },
+      D: {
+        elements: ['Berpikir Komputasional', 'Literasi Digital', 'Literasi dan Etika Kecerdasan Artifisial', 'Pemanfaatan dan Pengembangan Kecerdasan Artifisial'],
+        coreScope: ['Dekomposisi, Abstraksi & Algoritma Terstruktur', 'Pemrograman Visual ke Teks Dasar', 'Cara Kerja Data & Mesin Belajar Sederhana', 'Etika, Bias, Privasi, dan Penggunaan KA Generatif yang Bertanggung Jawab'],
+        cpSummary: 'Pada akhir Fase D (BSKAP 046/H/KR/2025), peserta didik merancang algoritma dan program sederhana, memahami peran data dalam sistem KA, serta menerapkan prinsip etika, verifikasi informasi, dan literasi KA.',
+      },
+      E: {
+        elements: ['Berpikir Komputasional', 'Literasi Digital', 'Algoritma dan Pemrograman', 'Analisis Data', 'Literasi dan Etika Kecerdasan Artifisial', 'Pemanfaatan dan Pengembangan Kecerdasan Artifisial'],
+        coreScope: ['Algoritma & Pemrograman Dasar (Python / JavaScript)', 'Pengolahan & Kurasi Data untuk KA', 'Rekayasa Prompt (Prompt Engineering) & Evaluasi Output KA Generatif', 'Konsep Machine Learning (Klasifikasi & Prediksi Dasar)', 'Etika, Hak Cipta, Bias Data, dan Keamanan Sistem KA', 'Proyek Prototipe Solusi Berbasis KA'],
+        cpSummary: 'Pada akhir Fase E (BSKAP 046/H/KR/2025 & Permendikdasmen 13/2025), peserta didik mampu membangun program dasar, mengolah dataset sederhana, merancang prompt efektif, menganalisis prinsip kerja serta etika KA, dan membuat purwarupa solusi kontekstual.',
+      },
+      F: {
+        elements: ['Berpikir Komputasional', 'Algoritma dan Pemrograman', 'Analisis Data', 'Literasi dan Etika Kecerdasan Artifisial', 'Pemanfaatan dan Pengembangan Kecerdasan Artifisial'],
+        coreScope: ['Pemrograman Modular & Integrasi API/Model KA', 'Pipeline Data, Pelatihan & Evaluasi Model Machine Learning', 'Pengembangan Aplikasi Cerdas / Agen AI Sederhana', 'Audit Bias, Keamanan Siber, Privasi & Tata Kelola KA', 'Proyek Capstone Inovasi KA Lintas Bidang'],
+        cpSummary: 'Pada akhir Fase F (BSKAP 046/H/KR/2025 & Permendikdasmen 13/2025), peserta didik merancang, mengimplementasikan, dan mengevaluasi solusi aplikasi berbasis koding dan kecerdasan artifisial secara etis, kritis, dan berdampak nyata.',
+      },
+    },
+  },
+  {
     subjectKey: 'informatika',
     subjectName: 'Informatika',
-    aliases: ['informatika', 'tik', 'komputer', 'koding', 'pemrograman'],
+    aliases: ['informatika', 'tik', 'komputer', 'pemrograman'],
     phases: {
       D: {
         elements: ['Berpikir Komputasional', 'Teknologi Informasi dan Komunikasi', 'Sistem Komputer', 'Jaringan Komputer & Internet', 'Analisis Data', 'Algoritma & Pemrograman', 'Dampak Sosial Informatika'],
@@ -418,6 +482,6 @@ export function findNationalCpReference(
     phase,
     elements: ['Pemahaman Konsep', 'Keterampilan Proses / Penerapan'],
     coreScope: [],
-    cpSummary: `Capaian Pembelajaran Fase ${phase} (${PHASE_DESCRIPTIONS[phase].grades}) mengacu pada Kurikulum Merdeka (BSKAP 032/H/KR/2024).`,
+    cpSummary: `Capaian Pembelajaran Fase ${phase} (${PHASE_DESCRIPTIONS[phase].grades}) mengacu pada Kurikulum Merdeka (Keputusan Kepala BSKAP No. 046/H/KR/2025 & Permendikdasmen No. 13 Tahun 2025).`,
   };
 }

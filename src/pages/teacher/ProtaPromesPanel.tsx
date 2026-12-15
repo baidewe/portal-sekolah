@@ -26,6 +26,7 @@ interface TeachingMaterial {
   title: string;
   targetJP: number;
   cpElement?: string;
+  tp?: string;
 }
 
 interface JPQuota {
@@ -72,8 +73,8 @@ interface PrecisionEffectiveJpResponse {
 
 function formatFrameworkBadge(fw?: string): string {
   if (fw === 'K13') return 'Kurikulum 2013';
-  if (fw === 'MADRASAH_KMA') return 'Kurikulum Merdeka Madrasah (KMA)';
-  return 'Kurikulum Merdeka (BSKAP 2024)';
+  if (fw === 'MADRASAH_KMA') return 'Kurikulum Merdeka Madrasah (KMA / BSKAP 046/2025)';
+  return 'Kurikulum Merdeka (BSKAP 046/2025 & Deep Learning)';
 }
 
 function buildProtaDocId(tenantId: string, teacherUid: string, subject: string, className: string, semesterId: string) {
@@ -95,6 +96,9 @@ export default function ProtaPromesPanel() {
   const [materials, setMaterials] = useState<TeachingMaterial[]>([]);
   const [newTitle, setNewTitle] = useState('');
   const [newJP, setNewJP] = useState<number | ''>('');
+  const [newTp, setNewTp] = useState('');
+  const [editingTpId, setEditingTpId] = useState<string | null>(null);
+  const [editingTpValue, setEditingTpValue] = useState('');
   const [status, setStatus] = useState<'DRAFT' | 'SUBMITTED' | 'VERIFIED'>('DRAFT');
   const [reviewNote, setReviewNote] = useState<string>('');
   const [verifiedBy, setVerifiedBy] = useState<string>('');
@@ -298,10 +302,34 @@ export default function ProtaPromesPanel() {
         id: `mat_${Date.now()}`,
         title: newTitle.trim(),
         targetJP: Number(newJP),
+        ...(newTp.trim() ? { tp: newTp.trim() } : {}),
       },
     ]);
     setNewTitle('');
     setNewJP('');
+    setNewTp('');
+    setFeedback('');
+  };
+
+  const handleStartEditTp = (m: TeachingMaterial) => {
+    setEditingTpId(m.id);
+    setEditingTpValue(m.tp || '');
+  };
+
+  const handleSaveTpEdit = (id: string) => {
+    const trimmed = editingTpValue.trim();
+    setMaterials(
+      materials.map((m) =>
+        m.id === id
+          ? {
+              ...m,
+              tp: trimmed || undefined,
+            }
+          : m
+      )
+    );
+    setEditingTpId(null);
+    setEditingTpValue('');
     setFeedback('');
   };
 
@@ -653,7 +681,7 @@ export default function ProtaPromesPanel() {
                     </div>
                     {precisionData?.groundingPreview?.nationalCpElements && precisionData.groundingPreview.nationalCpElements.length > 0 && (
                       <div className="text-[11px] text-indigo-800 bg-white/70 border border-indigo-100 rounded-lg px-2.5 py-1.5">
-                        <span className="font-semibold">Elemen CP BSKAP 2024: </span>
+                        <span className="font-semibold">Elemen CP BSKAP 046/2025: </span>
                         {precisionData.groundingPreview.nationalCpElements.join(' • ')}
                       </div>
                     )}
@@ -661,7 +689,7 @@ export default function ProtaPromesPanel() {
                       type="text"
                       value={aiNotes}
                       onChange={(e) => setAiNotes(e.target.value)}
-                      placeholder="Opsional: fokus tambahan guru (misal: tekankan praktikum & proyek P5, bagi 5 bab)..."
+                      placeholder="Opsional: fokus tambahan guru (misal: tekankan praktikum, pembelajaran mendalam & kokurikuler, bagi 5 bab)..."
                       className="w-full border border-indigo-200 rounded-lg px-3 py-1.5 text-xs bg-white outline-none focus:ring-2 focus:ring-indigo-500"
                     />
                     {lastAiGrounding && (
@@ -670,7 +698,7 @@ export default function ProtaPromesPanel() {
                         <span className="font-semibold">Terverifikasi Standar:</span>
                         <span>{formatFrameworkBadge(lastAiGrounding.framework)}</span>
                         {lastAiGrounding.phase && <span>• Fase {lastAiGrounding.phase}</span>}
-                        {lastAiGrounding.nationalCpMatched && <span>• CP BSKAP 2024</span>}
+                        {lastAiGrounding.nationalCpMatched && <span>• CP BSKAP 046/2025</span>}
                         {lastAiGrounding.schoolKbApplied && <span>• KOSP/ATP Sekolah</span>}
                       </div>
                     )}
@@ -683,37 +711,51 @@ export default function ProtaPromesPanel() {
                 )}
 
                 {status === 'DRAFT' && (
-                  <form onSubmit={handleAddMaterial} className="flex flex-col sm:flex-row gap-3 mb-6 bg-gray-50 p-4 rounded-xl border border-gray-200">
-                    <div className="flex-1">
-                      <label className="block text-xs font-bold text-gray-700 mb-1">Bab / Materi Pembelajaran</label>
+                  <form onSubmit={handleAddMaterial} className="space-y-3 mb-6 bg-gray-50 p-4 rounded-xl border border-gray-200">
+                    <div className="flex flex-col sm:flex-row gap-3">
+                      <div className="flex-1">
+                        <label className="block text-xs font-bold text-gray-700 mb-1">Bab / Materi Pembelajaran</label>
+                        <input
+                          type="text"
+                          value={newTitle}
+                          onChange={(e) => setNewTitle(e.target.value)}
+                          placeholder="Contoh: Bab 1. Kinematika Gerak..."
+                          className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-blue-500 bg-white"
+                          required
+                        />
+                      </div>
+                      <div className="w-full sm:w-28">
+                        <label className="block text-xs font-bold text-gray-700 mb-1">Alokasi JP</label>
+                        <input
+                          type="number"
+                          value={newJP}
+                          onChange={(e) => setNewJP(e.target.value === '' ? '' : Number(e.target.value))}
+                          min="1"
+                          placeholder="6"
+                          className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-blue-500 bg-white"
+                          required
+                        />
+                      </div>
+                      <div className="flex items-end">
+                        <button
+                          type="submit"
+                          className="w-full sm:w-auto bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-bold hover:bg-blue-700 transition-colors h-[38px]"
+                        >
+                          Tambah
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-600 mb-1">
+                        Tujuan Pembelajaran / TP (Opsional — terisi otomatis saat memakai Asisten AI)
+                      </label>
                       <input
                         type="text"
-                        value={newTitle}
-                        onChange={(e) => setNewTitle(e.target.value)}
-                        placeholder="Contoh: Bab 1. Kinematika Gerak..."
-                        className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-blue-500 bg-white"
-                        required
+                        value={newTp}
+                        onChange={(e) => setNewTp(e.target.value)}
+                        placeholder="Contoh: Peserta didik mampu menganalisis hubungan posisi, kecepatan, dan percepatan melalui percobaan sederhana..."
+                        className="w-full border border-gray-300 rounded-lg px-3 py-1.5 text-xs outline-none focus:border-blue-500 bg-white"
                       />
-                    </div>
-                    <div className="w-full sm:w-28">
-                      <label className="block text-xs font-bold text-gray-700 mb-1">Alokasi JP</label>
-                      <input
-                        type="number"
-                        value={newJP}
-                        onChange={(e) => setNewJP(e.target.value === '' ? '' : Number(e.target.value))}
-                        min="1"
-                        placeholder="6"
-                        className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-blue-500 bg-white"
-                        required
-                      />
-                    </div>
-                    <div className="flex items-end">
-                      <button
-                        type="submit"
-                        className="w-full sm:w-auto bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-bold hover:bg-blue-700 transition-colors h-[38px]"
-                      >
-                        Tambah
-                      </button>
                     </div>
                   </form>
                 )}
@@ -727,18 +769,66 @@ export default function ProtaPromesPanel() {
                     materials.map((m, index) => (
                       <div
                         key={m.id}
-                        className="flex items-center justify-between p-4 border border-gray-100 bg-white rounded-xl shadow-sm hover:border-blue-100 transition-colors"
+                        className="flex items-start justify-between gap-4 p-4 border border-gray-100 bg-white rounded-xl shadow-sm hover:border-blue-100 transition-colors"
                       >
-                        <div className="flex items-center gap-4">
-                          <div className="w-8 h-8 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center font-bold text-sm shrink-0">
+                        <div className="flex items-start gap-4 flex-1 min-w-0">
+                          <div className="w-8 h-8 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center font-bold text-sm shrink-0 mt-0.5">
                             {index + 1}
                           </div>
-                          <div>
+                          <div className="flex-1 min-w-0">
                             <div className="font-medium text-gray-900">{m.title}</div>
                             {m.cpElement && (
                               <span className="inline-block mt-1 text-[11px] font-medium px-2 py-0.5 rounded bg-indigo-50 text-indigo-700">
                                 Elemen: {m.cpElement}
                               </span>
+                            )}
+                            {editingTpId === m.id ? (
+                              <div className="mt-2 space-y-2">
+                                <textarea
+                                  rows={2}
+                                  value={editingTpValue}
+                                  onChange={(e) => setEditingTpValue(e.target.value)}
+                                  placeholder="Tuliskan rumusan Tujuan Pembelajaran (TP) yang operasional..."
+                                  className="w-full border border-indigo-300 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
+                                />
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSaveTpEdit(m.id)}
+                                    className="px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold"
+                                  >
+                                    Simpan TP
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingTpId(null);
+                                      setEditingTpValue('');
+                                    }}
+                                    className="px-2.5 py-1 rounded-md bg-gray-100 hover:bg-gray-200 text-gray-700 text-[11px] font-semibold"
+                                  >
+                                    Batal
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <>
+                                {m.tp && (
+                                  <p className="mt-1.5 text-xs text-gray-600 leading-relaxed bg-slate-50 border border-slate-200/70 rounded-lg px-2.5 py-1.5">
+                                    <span className="font-semibold text-slate-800">TP: </span>
+                                    {m.tp}
+                                  </p>
+                                )}
+                                {status === 'DRAFT' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStartEditTp(m)}
+                                    className="mt-1.5 text-[11px] font-semibold text-indigo-600 hover:text-indigo-800"
+                                  >
+                                    {m.tp ? 'Edit TP' : '+ Tambah Tujuan Pembelajaran (TP)'}
+                                  </button>
+                                )}
+                              </>
                             )}
                           </div>
                         </div>
@@ -748,6 +838,7 @@ export default function ProtaPromesPanel() {
                           </div>
                           {status === 'DRAFT' && (
                             <button
+                              type="button"
                               onClick={() => handleRemoveMaterial(m.id)}
                               className="text-xs text-red-500 hover:text-red-700 font-semibold"
                             >

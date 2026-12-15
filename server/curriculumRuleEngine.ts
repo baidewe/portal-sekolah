@@ -5,6 +5,9 @@ import {
   CurriculumPhase,
   SchoolLevel,
   PHASE_DESCRIPTIONS,
+  EIGHT_GRADUATE_PROFILE_DIMENSIONS,
+  DEEP_LEARNING_PRINCIPLES,
+  DEEP_LEARNING_EXPERIENCE_STAGES,
   FORBIDDEN_LABELING_WORDS,
   findNationalCpReference,
 } from './curriculumKnowledgeBase';
@@ -198,10 +201,10 @@ export async function buildCurriculumGroundingBlock(params: {
 
   const frameworkLabel =
     schoolKb.curriculumFramework === 'K13'
-      ? 'Kurikulum 2013 (KI-KD)'
+      ? 'Kurikulum 2013 (KI-KD) + Pendekatan Pembelajaran Mendalam (Permendikdasmen 13/2025)'
       : schoolKb.curriculumFramework === 'MADRASAH_KMA'
-        ? 'Kurikulum Merdeka Madrasah (KMA / BSKAP 2024)'
-        : 'Kurikulum Merdeka (BSKAP 032/H/KR/2024 & Permendikbudristek 12/2024)';
+        ? 'Kurikulum Merdeka Madrasah (KMA / BSKAP 046/H/KR/2025 & Permendikdasmen 13/2025)'
+        : 'Kurikulum Merdeka (BSKAP 046/H/KR/2025 & Permendikdasmen 13/2025 — Pembelajaran Mendalam)';
 
   const kktp = schoolAtp?.kktp || schoolKb.defaultKktp || 75;
   const schoolKbApplied = Boolean(
@@ -212,11 +215,14 @@ export async function buildCurriculumGroundingBlock(params: {
   );
 
   const lines: string[] = [
-    '=== BASIS PENGETAHUAN & ATURAN KURIKULUM WAJIB (GROUNDING) ===',
+    '=== BASIS PENGETAHUAN & ATURAN KURIKULUM WAJIB (GROUNDING 2025/2026) ===',
     `- Kerangka Kurikulum Sekolah: ${frameworkLabel}`,
     `- Jenjang & Fase: ${schoolKb.schoolLevel} | Kelas ${params.className || '-'} | Fase ${phaseInfo.phase} (${phaseInfo.gradesLabel})`,
     `- Durasi Standar 1 JP: ${phaseInfo.jpMinutes} menit | Ketentuan Kokurikuler: ${phaseInfo.p5RatioHint}`,
     `- KKTP / KKM Acuan: ${kktp}`,
+    `- 8 Dimensi Profil Lulusan (Permendikdasmen 13/2025): ${EIGHT_GRADUATE_PROFILE_DIMENSIONS.join(', ')}`,
+    `- Prinsip Pembelajaran Mendalam (Deep Learning): ${DEEP_LEARNING_PRINCIPLES.join(', ')}`,
+    `- Tahapan Pengalaman Belajar: ${DEEP_LEARNING_EXPERIENCE_STAGES.join(' -> ')}`,
   ];
 
   if (nationalCp.matched) {

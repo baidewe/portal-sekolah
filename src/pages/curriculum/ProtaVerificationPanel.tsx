@@ -21,6 +21,7 @@ interface ProtaMaterial {
   title: string;
   targetJP: number;
   cpElement?: string;
+  tp?: string;
 }
 
 interface ProtaDoc {
@@ -397,15 +398,23 @@ export default function ProtaVerificationPanel({ isReadOnly = false }: ProtaVeri
                         {mats.map((m, idx) => (
                           <div
                             key={m.id || idx}
-                            className="flex items-center justify-between bg-white border border-gray-200/80 rounded-lg px-3.5 py-2.5 text-xs"
+                            className="flex items-start justify-between gap-3 bg-white border border-gray-200/80 rounded-lg px-3.5 py-2.5 text-xs"
                           >
-                            <div>
-                              <span className="font-bold text-blue-700 mr-2">#{idx + 1}</span>
-                              <span className="font-semibold text-gray-900">{m.title}</span>
-                              {m.cpElement && (
-                                <span className="ml-2 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[11px]">
-                                  {m.cpElement}
-                                </span>
+                            <div className="flex-1 min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-bold text-blue-700">#{idx + 1}</span>
+                                <span className="font-semibold text-gray-900">{m.title}</span>
+                                {m.cpElement && (
+                                  <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[11px]">
+                                    {m.cpElement}
+                                  </span>
+                                )}
+                              </div>
+                              {m.tp && (
+                                <p className="mt-1 text-[11px] text-gray-600 leading-relaxed">
+                                  <span className="font-semibold text-gray-700">TP: </span>
+                                  {m.tp}
+                                </p>
                               )}
                             </div>
                             <span className="font-bold text-gray-700 shrink-0">{m.targetJP} JP</span>
