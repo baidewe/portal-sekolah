@@ -25,6 +25,7 @@ import PublicPages from './PublicPages';
 import SaasLanding from '../saas/SaasLanding';
 import SaasSubscribe from '../saas/SaasSubscribe';
 import ActivateSchool from '../saas/ActivateSchool';
+import VerifyLegalDocumentPage from '../VerifyLegalDocumentPage';
 
 const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
   const { user, profile, loading } = useAuth();
@@ -107,9 +108,10 @@ export default function RootRouter() {
             <TenantProvider domainTenantId={customDomainProfile.tenantId}>
               <BrowserRouter>
                 <Routes>
-                  {/* Common Auth Routes */}
+                  {/* Common Auth & Public Verification Routes */}
                   <Route path="/login" element={<Login tenantProfile={customDomainProfile} />} />
                   <Route path="/setup-profile" element={<SetupProfile />} />
+                  <Route path="/verify-doc/:docId" element={<VerifyLegalDocumentPage />} />
                   
                   {/* PPDB Admissions */}
                   <Route path="/ppdb" element={<PPDBLanding tenantProfile={customDomainProfile} />} />
@@ -148,9 +150,10 @@ export default function RootRouter() {
                 {/* Legacy redirect for old /school/:domain pattern */}
                 <Route path="/school/:domain/*" element={<LegacySchoolRedirect />} />
 
-                {/* Authentication */}
+                {/* Authentication & Public Legal Verification */}
                 <Route path="/login" element={<Login />} />
                 <Route path="/setup-profile" element={<SetupProfile />} />
+                <Route path="/verify-doc/:docId" element={<VerifyLegalDocumentPage />} />
                 
                 {/* Platform Admin */}
                 <Route path="/platform/login" element={<PlatformLogin />} />

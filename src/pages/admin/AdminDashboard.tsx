@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Users, BookOpen, LayoutDashboard, Megaphone, DollarSign, CheckCircle2, Trash2 } from 'lucide-react';
+import { Users, BookOpen, LayoutDashboard, Megaphone, DollarSign, CheckCircle2, Trash2, ShieldCheck } from 'lucide-react';
 import { collection, query, where, getDocs, orderBy, addDoc, deleteDoc, doc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
@@ -9,6 +9,7 @@ import { getCurriculumConfig, getMasterCurriculumConfig } from '../../domains/ac
 import AdmissionAdminPanel from './admission/AdmissionAdminPanel';
 import WebsiteAdminPanel from './website/WebsiteAdminPanel';
 import SupervisorDashboardTab from './supervision/SupervisorDashboardTab';
+import LegalDocumentsConsole from '../../components/legal/LegalDocumentsConsole';
 import SetupChecklistWidget from '../../components/onboarding/SetupChecklistWidget';
 
 interface AnnouncementItem {
@@ -46,7 +47,7 @@ export default function AdminDashboard() {
   const { profile, activeRole, hasPermission } = useAuth();
   const hasModule = (code: string) =>
     !entitlement?.activeModules || entitlement.activeModules.includes(code);
-  const [activeTab, setActiveTab] = useState<'overview' | 'admission' | 'website' | 'supervision'>(
+  const [activeTab, setActiveTab] = useState<'overview' | 'admission' | 'website' | 'supervision' | 'legal'>(
     activeRole === 'admission_staff' ? 'admission' : 'overview'
   );
   const [announcements, setAnnouncements] = useState<AnnouncementItem[]>([]);
@@ -263,6 +264,15 @@ export default function AdminDashboard() {
             Supervisi
           </button>
           )}
+          {activeRole !== 'admission_staff' && (
+          <button
+            onClick={() => setActiveTab('legal')}
+            className={`px-6 py-4 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap flex items-center gap-2 ${activeTab === 'legal' ? 'border-blue-600 text-blue-700' : 'border-transparent text-gray-500 hover:text-gray-700 hover:bg-gray-50'}`}
+          >
+            <ShieldCheck className="w-4 h-4" />
+            <span>SK &amp; E-Sign Digital</span>
+          </button>
+          )}
           {hasPermission('admission:read') && hasModule('admission') && (
           <button 
             onClick={() => setActiveTab('admission')}
@@ -285,7 +295,7 @@ export default function AdminDashboard() {
       <SetupChecklistWidget
         currentRole="admin"
         onNavigateTab={(tab) => setActiveTab(tab as any)}
-        supportedTabs={['overview', 'supervision', 'admission', 'website']}
+        supportedTabs={['overview', 'supervision', 'legal', 'admission', 'website']}
       />
 
       {activeTab === 'website' ? (
@@ -294,6 +304,8 @@ export default function AdminDashboard() {
         <AdmissionAdminPanel />
       ) : activeTab === 'supervision' ? (
         <SupervisorDashboardTab roleMode="principal" />
+      ) : activeTab === 'legal' ? (
+        <LegalDocumentsConsole mode="principal" />
       ) : (
       <>
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">

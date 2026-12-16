@@ -18,6 +18,7 @@ import SupervisiAdministrasiPanel from './SupervisiAdministrasiPanel';
 import TeacherTodaySummary from './TeacherTodaySummary';
 import TeacherJournalHistoryPanel from './TeacherJournalHistoryPanel';
 import TeacherLmsPanel from './TeacherLmsPanel';
+import TeacherLegalDocsPanel from './TeacherLegalDocsPanel';
 import { exportToCSV } from '../../lib/exportUtils';
 import {
   groupConsecutiveScheduleSessions,
@@ -78,6 +79,7 @@ export default function TeacherDashboard() {
     { id: 'lms', label: 'Kelas Digital (LMS)', icon: <CheckSquare className="w-5 h-5" /> },
     { id: 'nilai', label: 'Input Nilai', icon: <Award className="w-5 h-5" /> },
     { id: 'supervisi', label: 'Supervisi Admin', icon: <CheckCircle className="w-5 h-5" /> },
+    { id: 'legal', label: 'Berkas Legal', icon: <ShieldCheck className="w-5 h-5" /> },
     { id: 'catatan', label: 'Catatan Khusus', icon: <MessageSquare className="w-5 h-5" /> },
     { id: 'ketersediaan', label: 'Ketersediaan Waktu', icon: <Clock className="w-5 h-5" /> },
     { id: 'tools', label: 'Alat Guru', icon: <Key className="w-5 h-5" /> },
@@ -123,6 +125,7 @@ export default function TeacherDashboard() {
           {activeTab === 'lms' && <TeacherLmsPanel profile={profile} frozen={frozen} />}
           {activeTab === 'nilai' && <NilaiPanel profile={profile} frozen={frozen} />}
           {activeTab === 'supervisi' && <SupervisiAdministrasiPanel />}
+          {activeTab === 'legal' && <TeacherLegalDocsPanel profile={profile} />}
           {activeTab === 'catatan' && <CatatanPanel profile={profile} frozen={frozen} />}
           {activeTab === 'ketersediaan' && <KetersediaanPanel />}
           {activeTab === 'tools' && <TeacherToolsView />}

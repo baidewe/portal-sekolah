@@ -1,0 +1,1470 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ShieldCheck,
+  FileText,
+  Sparkles,
+  Upload,
+  CheckCircle2,
+  XCircle,
+  Eye,
+  PenTool,
+  Award,
+  Search,
+  RefreshCw,
+  Trash2,
+  ShieldAlert,
+  Settings,
+  Plus,
+  Users,
+} from 'lucide-react';
+import { collection, getDocs, query, where } from 'firebase/firestore';
+import { db } from '../../lib/firebase';
+import { useAuth } from '../../contexts/AuthContext';
+import { useTenant } from '../../foundation/tenant/TenantContext';
+import { usePeriod } from '../../contexts/PeriodContext';
+import { getCurriculumMasterResult } from '../../domains/teacher/services';
+import {
+  TeacherLegalDocument,
+  SchoolLetterheadInfo,
+  LegalDocKind,
+  LegalIssuerInstitution,
+  LEGAL_DOC_KIND_META,
+  LEGAL_DOC_STATUS_META,
+  toRomanMonth,
+} from '../../domains/legal/legalDocumentTypes';
+import {
+  listSchoolLegalDocs,
+  loadSchoolLetterhead,
+  savePrincipalESignConfig,
+  createAppGeneratedLegalDoc,
+  signLegalDocument,
+  revokeLegalDocument,
+  uploadExternalLegalDoc,
+  verifyTeacherCertificate,
+  deleteLegalDraft,
+  buildBulkTeachingAssignmentDraftPayloads,
+} from '../../domains/legal/legalDocumentService';
+import LegalDocumentPreviewModal from './LegalDocumentPreviewModal';
+
+interface LegalDocumentsConsoleProps {
+  mode: 'principal' | 'tu';
+}
+
+interface TeacherOption {
+  uid: string;
+  name: string;
+  email: string;
+  nip: string;
+}
+
+export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsoleProps) {
+  const { profile } = useAuth();
+  const { activeTenant } = useTenant();
+  const { activeYear, activeSemester } = usePeriod();
+  const tenantId = activeTenant?.id || 'default';
+
+  // Strict RBAC Segregation of Duties: ONLY Principal console may E-Sign or Revoke SK
+  const canESign = mode === 'principal';
+
+  const [subTab, setSubTab] = useState<'queue' | 'create' | 'bulk_sk' | 'upload_external' | 'certificates' | 'esign_setup'>(
+    canESign ? 'queue' : 'bulk_sk'
+  );
+
+  const [docs, setDocs] = useState<TeacherLegalDocument[]>([]);
+  const [teachers, setTeachers] = useState<TeacherOption[]>([]);
+  const [letterhead, setLetterhead] = useState<SchoolLetterheadInfo>({
+    schoolName: activeTenant?.name || 'Sekolah',
+  });
+  const [currMaster, setCurrMaster] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [statusBanner, setStatusBanner] = useState<string>('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterStatus, setFilterStatus] = useState<string>('ALL');
+  const [previewDoc, setPreviewDoc] = useState<TeacherLegalDocument | null>(null);
+
+  // Single App-Generated Letter/SK Form
+  const [singleKind, setSingleKind] = useState<LegalDocKind>('SURAT_TUGAS');
+  const [singleRecipientUid, setSingleRecipientUid] = useState('');
+  const [singleDocNumber, setSingleDocNumber] = useState('');
+  const [singleTitle, setSingleTitle] = useState('');
+  const [singleIssuedDate, setSingleIssuedDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [singleLegalBasis, setSingleLegalBasis] = useState(
+    'Program Kerja Sekolah dan Peraturan Akademik Tahun Ajaran berjalan.'
+  );
+  const [singleTaskPeriod, setSingleTaskPeriod] = useState('');
+  const [singleTaskLocation, setSingleTaskLocation] = useState('');
+  const [singleContent, setSingleContent] = useState('');
+  const [signImmediately, setSignImmediately] = useState(canESign);
+  const [savingSingle, setSavingSingle] = useState(false);
+
+  // Bulk SK Tugas Mengajar Generator Form
+  const [bulkPrefix, setBulkPrefix] = useState('421.3');
+  const [bulkStartSeq, setBulkStartSeq] = useState(1);
+  const [bulkIssuedDate, setBulkIssuedDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [bulkLegalBasis, setBulkLegalBasis] = useState(
+    '1. Permendikdasmen No. 13 Tahun 2025 tentang Perubahan Kurikulum.\n2. Hasil Rapat Dewan Guru & Penetapan Beban Mengajar Kurikulum.'
+  );
+  const [generatingBulk, setGeneratingBulk] = useState(false);
+
+  // External PDF Upload (SK Yayasan / SK Dinas) Form
+  const [extKind, setExtKind] = useState<LegalDocKind>('SK_YAYASAN');
+  const [extInstitution, setExtInstitution] = useState<LegalIssuerInstitution>('YAYASAN');
+  const [extIssuerLabel, setExtIssuerLabel] = useState('');
+  const [extRecipientUid, setExtRecipientUid] = useState('');
+  const [extDocNumber, setExtDocNumber] = useState('');
+  const [extTitle, setExtTitle] = useState('');
+  const [extIssuedDate, setExtIssuedDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [extFileUrl, setExtFileUrl] = useState('');
+  const [extFileName, setExtFileName] = useState('');
+  const [uploadingExt, setUploadingExt] = useState(false);
+  const [savingExt, setSavingExt] = useState(false);
+  const extFileRef = useRef<HTMLInputElement | null>(null);
+
+  // Principal E-Sign Specimen Config State
+  const [cfgPrincipalName, setCfgPrincipalName] = useState('');
+  const [cfgPrincipalNip, setCfgPrincipalNip] = useState('');
+  const [cfgFoundationName, setCfgFoundationName] = useState('');
+  const [cfgSigUrl, setCfgSigUrl] = useState('');
+  const [uploadingSig, setUploadingSig] = useState(false);
+  const [savingCfg, setSavingCfg] = useState(false);
+  const sigFileRef = useRef<HTMLInputElement | null>(null);
+
+  const showNotice = (msg: string) => {
+    setStatusBanner(msg);
+    setTimeout(() => setStatusBanner(''), 5000);
+  };
+
+  const loadAll = async () => {
+    setLoading(true);
+    try {
+      const [docsList, lh, currRes, usersSnap] = await Promise.all([
+        listSchoolLegalDocs(tenantId),
+        loadSchoolLetterhead(tenantId, activeTenant?.name),
+        getCurriculumMasterResult().catch(() => null),
+        getDocs(query(collection(db, 'users'), where('role', '==', 'teacher'))).catch(() => null),
+      ]);
+
+      setDocs(docsList);
+      setLetterhead(lh);
+      setCfgPrincipalName(lh.principalName || (canESign ? profile?.name || '' : ''));
+      setCfgPrincipalNip(lh.principalNip || '');
+      setCfgFoundationName(lh.foundationName || '');
+      setCfgSigUrl(lh.principalSignatureUrl || '');
+      if (!extIssuerLabel && lh.foundationName) {
+        setExtIssuerLabel(lh.foundationName);
+      }
+
+      if (currRes?.isSuccess) {
+        setCurrMaster(currRes.getValue());
+      }
+
+      const teacherRows: TeacherOption[] = (usersSnap?.docs || [])
+        .map((d) => ({ id: d.id, ...(d.data() as any) }))
+        .filter((u) => !tenantId || tenantId === 'default' || !u.tenantId || u.tenantId === tenantId)
+        .map((u) => ({
+          uid: String(u.uid || u.id),
+          name: String(u.name || u.displayName || u.email || u.id),
+          email: String(u.email || ''),
+          nip: String(u.nip || u.nuptk || ''),
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      setTeachers(teacherRows);
+
+      // Suggest next sequential document number
+      const nextNum = docsList.length + 1;
+      const now = new Date();
+      const shortCode = (activeTenant?.name || 'SEKOLAH')
+        .split(/\s+/)
+        .map((w) => w[0] || '')
+        .join('')
+        .toUpperCase()
+        .slice(0, 6) || 'SCH';
+      if (!singleDocNumber) {
+        setSingleDocNumber(
+          `421.3/${String(nextNum).padStart(3, '0')}/ST/${shortCode}/${toRomanMonth(now.getMonth() + 1)}/${now.getFullYear()}`
+        );
+      }
+      setBulkStartSeq(nextNum);
+    } catch (err) {
+      console.error('Failed loading legal console:', err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadAll();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tenantId]);
+
+  const pendingSignDocs = useMemo(
+    () => docs.filter((d) => d.status === 'PENDING_SIGN' || d.status === 'DRAFT'),
+    [docs]
+  );
+
+  const certificateDocs = useMemo(
+    () => docs.filter((d) => d.kind === 'SERTIFIKAT_PELATIHAN' || d.origin === 'TEACHER_UPLOAD'),
+    [docs]
+  );
+
+  const pendingCertCount = useMemo(
+    () => certificateDocs.filter((c) => c.status === 'PENDING_VERIFY').length,
+    [certificateDocs]
+  );
+
+  const officialArchiveDocs = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return docs.filter((d) => {
+      if (d.origin === 'TEACHER_UPLOAD') return false;
+      if (filterStatus !== 'ALL' && d.status !== filterStatus) return false;
+      if (!q) return true;
+      return [d.title, d.docNumber, d.recipientName, d.issuerLabel, d.academicYear]
+        .join(' ')
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [docs, filterStatus, searchQuery]);
+
+  // Live preview of Bulk SK Pembagian Tugas Mengajar from Curriculum Data
+  const bulkPreview = useMemo(() => {
+    const shortCode = (activeTenant?.name || 'SEKOLAH')
+      .split(/\s+/)
+      .map((w) => w[0] || '')
+      .join('')
+      .toUpperCase()
+      .slice(0, 8) || 'SCH';
+
+    return buildBulkTeachingAssignmentDraftPayloads({
+      tenantId,
+      academicYear: activeYear?.name || '',
+      semester: activeSemester?.name || '',
+      schoolShortCode: shortCode,
+      issuedDate: bulkIssuedDate,
+      startSequenceNumber: bulkStartSeq,
+      docPrefix: bulkPrefix,
+      legalBasis: bulkLegalBasis,
+      teachingLoads: Array.isArray(currMaster?.teachingLoads) ? currMaster.teachingLoads : [],
+      homeroomTeachers: Array.isArray(currMaster?.homeroomTeachers) ? currMaster.homeroomTeachers : [],
+      piketTeachers: Array.isArray(currMaster?.piketTeachers) ? currMaster.piketTeachers : [],
+      teachersList: teachers,
+      existingDocs: docs,
+    });
+  }, [
+    tenantId,
+    activeTenant?.name,
+    activeYear?.name,
+    activeSemester?.name,
+    bulkIssuedDate,
+    bulkStartSeq,
+    bulkPrefix,
+    bulkLegalBasis,
+    currMaster,
+    teachers,
+    docs,
+  ]);
+
+  const handleSignSingle = async (item: TeacherLegalDocument) => {
+    if (!canESign || !profile?.uid) return;
+    if (
+      !window.confirm(
+        `Tanda tangani secara digital (E-Sign SHA-256 + QR) dokumen "${item.title}" untuk ${item.recipientName}?\n\nSetelah disahkan, dokumen langsung muncul di Brankas Legal akun guru tersebut.`
+      )
+    ) {
+      return;
+    }
+    setBusyId(item.id);
+    try {
+      await signLegalDocument(item, {
+        uid: profile.uid,
+        name: letterhead.principalName || profile.name || 'Kepala Sekolah',
+        title: 'Kepala Sekolah',
+        nip: letterhead.principalNip || '',
+        signatureImageUrl: letterhead.principalSignatureUrl || '',
+      });
+      showNotice(`Dokumen "${item.docNumber}" berhasil ditandatangani digital & terkirim ke akun ${item.recipientName}.`);
+      await loadAll();
+    } catch (err) {
+      console.error(err);
+      alert('Gagal menandatangani dokumen.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSignAllPending = async () => {
+    if (!canESign || !profile?.uid) return;
+    const targets = docs.filter((d) => d.status === 'PENDING_SIGN');
+    if (targets.length === 0) return;
+    if (
+      !window.confirm(
+        `Tanda tangani secara digital (E-Sign Massal) seluruh ${targets.length} dokumen dalam antrean?\n\nSetiap dokumen akan menerima Hash SHA-256 unik & QR Verifikasi lalu langsung terdistribusi ke akun masing-masing guru.`
+      )
+    ) {
+      return;
+    }
+    setBusyId('ALL');
+    try {
+      for (const item of targets) {
+        await signLegalDocument(item, {
+          uid: profile.uid,
+          name: letterhead.principalName || profile.name || 'Kepala Sekolah',
+          title: 'Kepala Sekolah',
+          nip: letterhead.principalNip || '',
+          signatureImageUrl: letterhead.principalSignatureUrl || '',
+        });
+      }
+      showNotice(`Berhasil E-Sign massal ${targets.length} dokumen! Seluruh guru penerima kini dapat melihat & mengunduh SK resmi ber-QR.`);
+      await loadAll();
+    } catch (err) {
+      console.error(err);
+      alert('Gagal menyelesaikan E-Sign massal.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRevoke = async (item: TeacherLegalDocument) => {
+    if (!canESign || !profile?.uid) return;
+    const reason = window.prompt(
+      `Masukkan alasan pencabutan SK/Surat "${item.docNumber}" (${item.recipientName}):`,
+      'Diperbarui karena penyesuaian penugasan semester berjalan'
+    );
+    if (reason === null) return;
+    setBusyId(item.id);
+    try {
+      await revokeLegalDocument(
+        item,
+        { uid: profile.uid, name: profile.name || 'Kepala Sekolah' },
+        reason
+      );
+      showNotice(`Dokumen "${item.docNumber}" telah dicabut (REVOKED). Hasil scan QR kini menampilkan status Tidak Berlaku.`);
+      await loadAll();
+    } catch (err) {
+      console.error(err);
+      alert('Gagal mencabut dokumen.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleCreateSingleDoc = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile?.uid || !singleRecipientUid || !singleTitle.trim() || !singleDocNumber.trim()) {
+      alert('Mohon lengkapi guru penerima, nomor surat, dan judul/perihal.');
+      return;
+    }
+    const targetTeacher = teachers.find((t) => t.uid === singleRecipientUid);
+    if (!targetTeacher) return;
+
+    setSavingSingle(true);
+    try {
+      const created = await createAppGeneratedLegalDoc({
+        tenantId,
+        academicYear: activeYear?.name || '',
+        semester: activeSemester?.name || '',
+        kind: singleKind,
+        docNumber: singleDocNumber,
+        title: singleTitle,
+        issuedDate: singleIssuedDate,
+        recipientUid: targetTeacher.uid,
+        recipientName: targetTeacher.name,
+        recipientEmail: targetTeacher.email,
+        recipientNip: targetTeacher.nip,
+        contentText: singleContent || `Menugaskan kepada ${targetTeacher.name} untuk melaksanakan tugas sesuai perihal surat ini dengan penuh tanggung jawab.`,
+        legalBasis: singleLegalBasis,
+        taskPeriod: singleTaskPeriod,
+        taskLocation: singleTaskLocation,
+        actorUid: profile.uid,
+        actorName: profile.name || 'Admin',
+        submitForSign: true,
+      });
+
+      if (canESign && signImmediately) {
+        await signLegalDocument(created, {
+          uid: profile.uid,
+          name: letterhead.principalName || profile.name || 'Kepala Sekolah',
+          title: 'Kepala Sekolah',
+          nip: letterhead.principalNip || '',
+          signatureImageUrl: letterhead.principalSignatureUrl || '',
+        });
+        showNotice(`Surat "${created.docNumber}" langsung diterbitkan & ditandatangani digital untuk ${targetTeacher.name}!`);
+      } else {
+        showNotice(`Draf "${created.docNumber}" berhasil dikirim ke Antrean E-Sign Kepala Sekolah.`);
+      }
+
+      setSingleTitle('');
+      setSingleContent('');
+      setSingleTaskPeriod('');
+      setSingleTaskLocation('');
+      setSingleDocNumber('');
+      setSubTab('queue');
+      await loadAll();
+    } catch (err) {
+      console.error(err);
+      alert('Gagal membuat surat tugas / SK.');
+    } finally {
+      setSavingSingle(false);
+    }
+  };
+
+  const handleGenerateBulkSk = async () => {
+    if (!profile?.uid || bulkPreview.drafts.length === 0) return;
+    if (
+      !window.confirm(
+        `Generate ${bulkPreview.drafts.length} draf SK Pembagian Tugas Mengajar dari data Beban Mengajar Kurikulum sekarang?\n\nSeluruh draf akan masuk ke Antrean E-Sign Kepala Sekolah untuk ditinjau & disahkan.`
+      )
+    ) {
+      return;
+    }
+    setGeneratingBulk(true);
+    try {
+      for (const d of bulkPreview.drafts) {
+        await createAppGeneratedLegalDoc({
+          tenantId,
+          academicYear: activeYear?.name || '',
+          semester: activeSemester?.name || '',
+          kind: 'SK_TUGAS_MENGAJAR',
+          docNumber: d.docNumber,
+          title: d.title,
+          issuedDate: bulkIssuedDate,
+          recipientUid: d.recipientUid,
+          recipientName: d.recipientName,
+          recipientEmail: d.recipientEmail,
+          recipientNip: d.recipientNip,
+          contentText: d.contentText,
+          legalBasis: bulkLegalBasis,
+          teachingAssignments: d.teachingAssignments,
+          homeroomClass: d.homeroomClass,
+          piketDays: d.piketDays,
+          totalJp: d.totalJp,
+          actorUid: profile.uid,
+          actorName: profile.name || (canESign ? 'Kepala Sekolah' : 'Tata Usaha'),
+          submitForSign: true,
+        });
+      }
+      showNotice(
+        `Berhasil membuat ${bulkPreview.drafts.length} draf SK Pembagian Tugas Mengajar! Silakan periksa & lakukan E-Sign di tab Antrean E-Sign.`
+      );
+      setSubTab('queue');
+      await loadAll();
+    } catch (err) {
+      console.error(err);
+      alert('Gagal men-generate massal SK Pembagian Tugas.');
+    } finally {
+      setGeneratingBulk(false);
+    }
+  };
+
+  const handleUploadFile = async (
+    file: File | undefined,
+    folder: string,
+    onSuccess: (url: string, name: string) => void,
+    setFlag: (v: boolean) => void
+  ) => {
+    if (!file) return;
+    if (file.size > 12 * 1024 * 1024) {
+      alert('Ukuran file maksimal 12 MB.');
+      return;
+    }
+    setFlag(true);
+    try {
+      const safeName = file.name.replace(/[^a-zA-Z0-9._\-]/g, '_');
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('path', `${folder}/${tenantId}/${Date.now()}_${safeName}`);
+      const res = await fetch('/api/storage/upload', {
+        method: 'POST',
+        credentials: 'include',
+        body: formData,
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success || !json?.url) {
+        throw new Error(json?.error || 'Gagal mengunggah berkas.');
+      }
+      onSuccess(json.url, file.name);
+    } catch (err: any) {
+      alert(err?.message || 'Gagal mengunggah berkas.');
+    } finally {
+      setFlag(false);
+    }
+  };
+
+  const handleSaveExternalUpload = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile?.uid || !extRecipientUid || !extTitle.trim() || !extDocNumber.trim() || !extFileUrl) {
+      alert('Mohon lengkapi guru penerima, nomor SK, judul, dan file scan PDF/gambar.');
+      return;
+    }
+    const targetTeacher = teachers.find((t) => t.uid === extRecipientUid);
+    if (!targetTeacher) return;
+
+    setSavingExt(true);
+    try {
+      await uploadExternalLegalDoc({
+        tenantId,
+        academicYear: activeYear?.name || '',
+        semester: activeSemester?.name || '',
+        kind: extKind,
+        issuerInstitution: extInstitution,
+        issuerLabel: extIssuerLabel || (extInstitution === 'YAYASAN' ? 'Yayasan Sekolah' : 'Dinas Pendidikan'),
+        docNumber: extDocNumber,
+        title: extTitle,
+        issuedDate: extIssuedDate,
+        recipientUid: targetTeacher.uid,
+        recipientName: targetTeacher.name,
+        recipientEmail: targetTeacher.email,
+        fileUrl: extFileUrl,
+        fileName: extFileName || 'sk_resmi.pdf',
+        actorUid: profile.uid,
+        actorName: profile.name || 'Tata Usaha',
+      });
+      showNotice(`Arsip resmi "${extTitle}" berhasil didistribusikan (Read-Only) ke Brankas Legal ${targetTeacher.name}.`);
+      setExtTitle('');
+      setExtDocNumber('');
+      setExtFileUrl('');
+      setExtFileName('');
+      setSubTab('queue');
+      await loadAll();
+    } catch (err) {
+      console.error(err);
+      alert('Gagal menyimpan berkas legal eksternal.');
+    } finally {
+      setSavingExt(false);
+    }
+  };
+
+  const handleVerifyCert = async (item: TeacherLegalDocument, approve: boolean) => {
+    if (!profile?.uid) return;
+    let note = '';
+    if (!approve) {
+      const input = window.prompt('Alasan penolakan / catatan perbaikan untuk guru:', 'Mohon unggah scan sertifikat yang lebih jelas.');
+      if (input === null) return;
+      note = input;
+    }
+    setBusyId(item.id);
+    try {
+      await verifyTeacherCertificate(
+        item,
+        { uid: profile.uid, name: profile.name || (canESign ? 'Kepala Sekolah' : 'Tata Usaha') },
+        approve,
+        note
+      );
+      showNotice(
+        approve
+          ? `Sertifikat "${item.title}" milik ${item.recipientName} berhasil diverifikasi!`
+          : `Sertifikat "${item.title}" dikembalikan ke guru dengan catatan.`
+      );
+      await loadAll();
+    } catch (err) {
+      console.error(err);
+      alert('Gagal memperbarui status sertifikat.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSaveESignSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canESign) return;
+    setSavingCfg(true);
+    try {
+      await savePrincipalESignConfig(tenantId, {
+        principalName: cfgPrincipalName.trim(),
+        principalNip: cfgPrincipalNip.trim(),
+        foundationName: cfgFoundationName.trim(),
+        principalSignatureUrl: cfgSigUrl.trim(),
+      });
+      showNotice('Profil Kop & Spesimen Tanda Tangan Digital Kepala Sekolah berhasil disimpan.');
+      await loadAll();
+    } catch (err) {
+      console.error(err);
+      alert('Gagal menyimpan konfigurasi E-Sign.');
+    } finally {
+      setSavingCfg(false);
+    }
+  };
+
+  const formatDate = (iso?: string) => {
+    if (!iso) return '-';
+    const d = new Date(`${iso}T00:00:00`);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-blue-700">
+            <ShieldCheck className="w-4 h-4" />
+            {canESign ? 'Otoritas Kepala Sekolah • Corporate E-Sign & QR SHA-256' : 'Tata Usaha • Administrasi Legal & Penomoran SK'}
+          </div>
+          <h3 className="text-xl font-bold text-slate-900 mt-1">
+            {canESign ? 'Persetujuan, E-Sign Digital & Arsip SK Guru' : 'Arsip Legal, Generate SK Kurikulum & Upload SK Yayasan'}
+          </h3>
+          <p className="text-xs text-slate-500 mt-1 max-w-2xl">
+            {canESign
+              ? 'Tinjau draf SK dari TU, tanda tangani secara elektronik dengan Hash SHA-256 + QR Verifikasi, atau buat surat tugas insidental langsung ke akun guru.'
+              : 'Susun draf SK/Surat Tugas, generate massal SK Pembagian Tugas dari Beban Mengajar Kurikulum untuk ditandatangani Kepala Sekolah, atau unggah scan resmi SK Yayasan.'}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="px-3.5 py-2 rounded-xl bg-amber-50 border border-amber-200 text-center">
+            <div className="text-[10px] font-bold uppercase text-amber-700">Antrean E-Sign</div>
+            <div className="text-lg font-extrabold text-amber-900">{pendingSignDocs.length}</div>
+          </div>
+          <div className="px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-center">
+            <div className="text-[10px] font-bold uppercase text-emerald-700">SK / Surat Sah</div>
+            <div className="text-lg font-extrabold text-emerald-900">
+              {docs.filter((d) => d.origin !== 'TEACHER_UPLOAD' && (d.status === 'SIGNED' || d.status === 'VERIFIED')).length}
+            </div>
+          </div>
+          <div className="px-3.5 py-2 rounded-xl bg-indigo-50 border border-indigo-200 text-center">
+            <div className="text-[10px] font-bold uppercase text-indigo-700">Sertifikat Baru</div>
+            <div className="text-lg font-extrabold text-indigo-900">{pendingCertCount}</div>
+          </div>
+        </div>
+      </div>
+
+      {statusBanner && (
+        <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs sm:text-sm font-semibold flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          <span>{statusBanner}</span>
+        </div>
+      )}
+
+      {/* Sub-navigation Tabs */}
+      <div className="flex flex-wrap items-center gap-2 bg-slate-100 p-1.5 rounded-xl">
+        <button
+          type="button"
+          onClick={() => setSubTab('queue')}
+          className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors ${
+            subTab === 'queue' ? 'bg-white text-blue-700 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <FileText className="w-3.5 h-3.5" />
+          {canESign ? 'Antrean E-Sign & Arsip' : 'Status Antrean & Arsip'} ({officialArchiveDocs.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('bulk_sk')}
+          className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors ${
+            subTab === 'bulk_sk' ? 'bg-white text-indigo-700 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          Generate Massal SK Mengajar ({bulkPreview.drafts.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('create')}
+          className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors ${
+            subTab === 'create' ? 'bg-white text-blue-700 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Plus className="w-3.5 h-3.5" />
+          Buat Surat Tugas / SK
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('upload_external')}
+          className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors ${
+            subTab === 'upload_external' ? 'bg-white text-purple-700 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Upload className="w-3.5 h-3.5" />
+          Upload SK Yayasan / Dinas
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('certificates')}
+          className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors ${
+            subTab === 'certificates' ? 'bg-white text-emerald-700 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Award className="w-3.5 h-3.5" />
+          Sertifikat Guru {pendingCertCount > 0 ? `(${pendingCertCount} Baru)` : `(${certificateDocs.length})`}
+        </button>
+        {canESign && (
+          <button
+            type="button"
+            onClick={() => setSubTab('esign_setup')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors ${
+              subTab === 'esign_setup' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Settings className="w-3.5 h-3.5" />
+            Spesimen E-Sign KS
+          </button>
+        )}
+      </div>
+
+      {/* TAB 1: E-SIGN QUEUE & OFFICIAL ARCHIVE */}
+      {subTab === 'queue' && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4 shadow-xs">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative w-full sm:w-64">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Cari nama guru, nomor SK, perihal..."
+                  className="w-full pl-8 pr-3 py-2 text-xs bg-white border border-slate-300 rounded-lg outline-none focus:border-blue-500"
+                />
+              </div>
+              <select
+                value={filterStatus}
+                onChange={(e) => setFilterStatus(e.target.value)}
+                className="border border-slate-300 rounded-lg px-3 py-2 text-xs bg-white font-semibold text-slate-700"
+              >
+                <option value="ALL">Semua Status</option>
+                <option value="PENDING_SIGN">Menunggu E-Sign KS</option>
+                <option value="SIGNED">Sah • E-Signed</option>
+                <option value="VERIFIED">Terverifikasi (Scan Resmi)</option>
+                <option value="REVOKED">Dicabut</option>
+              </select>
+              <button
+                type="button"
+                onClick={loadAll}
+                className="p-2 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600"
+                title="Segarkan"
+              >
+                <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+
+            {canESign && docs.some((d) => d.status === 'PENDING_SIGN') && (
+              <button
+                type="button"
+                disabled={busyId === 'ALL'}
+                onClick={handleSignAllPending}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs"
+              >
+                <PenTool className="w-3.5 h-3.5" />
+                {busyId === 'ALL'
+                  ? 'Menandatangani...'
+                  : `E-Sign Massal (${docs.filter((d) => d.status === 'PENDING_SIGN').length} Antrean)`}
+              </button>
+            )}
+          </div>
+
+          {loading ? (
+            <div className="py-10 flex justify-center">
+              <div className="w-8 h-8 border-4 border-blue-600 border-t-transparent rounded-full animate-spin" />
+            </div>
+          ) : officialArchiveDocs.length === 0 ? (
+            <div className="bg-slate-50 border border-dashed border-slate-300 rounded-xl p-10 text-center text-xs text-slate-500">
+              Belum ada dokumen legal resmi pada filter ini. Gunakan tab <strong>Generate Massal SK Mengajar</strong>,{' '}
+              <strong>Buat Surat Tugas</strong>, atau <strong>Upload SK Yayasan</strong>.
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+              {officialArchiveDocs.map((item) => {
+                const kindMeta = LEGAL_DOC_KIND_META[item.kind] || LEGAL_DOC_KIND_META.LAINNYA;
+                const statusMeta = LEGAL_DOC_STATUS_META[item.status] || LEGAL_DOC_STATUS_META.DRAFT;
+                return (
+                  <div
+                    key={item.id}
+                    className="p-4 bg-white hover:bg-slate-50/70 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${kindMeta.badgeClass}`}>
+                          {kindMeta.shortLabel}
+                        </span>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${statusMeta.badgeClass}`}>
+                          {statusMeta.label}
+                        </span>
+                        <span className="font-mono text-[11px] text-slate-500">{item.docNumber}</span>
+                      </div>
+                      <div className="font-bold text-sm text-slate-900">{item.title}</div>
+                      <div className="text-xs text-slate-600 flex flex-wrap items-center gap-3">
+                        <span>
+                          Penerima: <strong>{item.recipientName}</strong>
+                        </span>
+                        <span>Tanggal: {formatDate(item.issuedDate)}</span>
+                        {item.totalJp != null && item.totalJp > 0 && (
+                          <span className="text-blue-700 font-semibold">{item.totalJp} JP/mgg</span>
+                        )}
+                        {item.homeroomClass && (
+                          <span className="text-amber-700 font-semibold">Wali Kelas {item.homeroomClass}</span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewDoc(item)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold"
+                      >
+                        <Eye className="w-3.5 h-3.5" /> Pratinjau / PDF
+                      </button>
+
+                      {canESign && (item.status === 'PENDING_SIGN' || item.status === 'DRAFT') && (
+                        <button
+                          type="button"
+                          disabled={busyId === item.id}
+                          onClick={() => handleSignSingle(item)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold"
+                        >
+                          <PenTool className="w-3.5 h-3.5" />
+                          {busyId === item.id ? 'Memproses...' : 'E-Sign Digital'}
+                        </button>
+                      )}
+
+                      {canESign && (item.status === 'SIGNED' || item.status === 'VERIFIED') && (
+                        <button
+                          type="button"
+                          disabled={busyId === item.id}
+                          onClick={() => handleRevoke(item)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold"
+                          title="Cabut keabsahan dokumen"
+                        >
+                          <ShieldAlert className="w-3.5 h-3.5" /> Cabut
+                        </button>
+                      )}
+
+                      {(item.status === 'DRAFT' || item.status === 'PENDING_SIGN') && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!window.confirm('Hapus draf dokumen ini?')) return;
+                            await deleteLegalDraft(item.id);
+                            await loadAll();
+                          }}
+                          className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50"
+                          title="Hapus draf"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 2: BULK SK PEMBAGIAN TUGAS MENGAJAR FROM CURRICULUM DATA */}
+      {subTab === 'bulk_sk' && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-5 shadow-xs">
+          <div className="flex flex-col md:flex-row md:items-start justify-between gap-4 border-b border-slate-100 pb-4">
+            <div>
+              <h4 className="font-bold text-slate-900 text-base flex items-center gap-2">
+                <Sparkles className="w-5 h-5 text-indigo-600" />
+                Generate Massal SK Pembagian Tugas Mengajar (Otomatis dari Kurikulum)
+              </h4>
+              <p className="text-xs text-slate-600 mt-1 max-w-2xl">
+                Sistem menarik otomatis seluruh daftar mapel, total JP/minggu, penugasan Wali Kelas, dan Guru Piket dari data Kurikulum TA{' '}
+                <strong>{activeYear?.name || 'Aktif'}</strong> ({activeSemester?.name || 'Semester Aktif'}) tanpa perlu mengetik ulang atau mengunggah PDF satu per satu.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={generatingBulk || bulkPreview.drafts.length === 0}
+              onClick={handleGenerateBulkSk}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold shadow-sm shrink-0"
+            >
+              <Sparkles className="w-4 h-4" />
+              {generatingBulk
+                ? 'Menyusun Draf SK...'
+                : `Generate ${bulkPreview.drafts.length} Draf SK ke Antrean E-Sign`}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Kode Klasifikasi Surat</label>
+              <input
+                type="text"
+                value={bulkPrefix}
+                onChange={(e) => setBulkPrefix(e.target.value)}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 font-mono"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Nomor Urut Awal SK</label>
+              <input
+                type="number"
+                min={1}
+                value={bulkStartSeq}
+                onChange={(e) => setBulkStartSeq(Math.max(1, Number(e.target.value) || 1))}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 font-mono"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Tanggal Ditetapkan</label>
+              <input
+                type="date"
+                value={bulkIssuedDate}
+                onChange={(e) => setBulkIssuedDate(e.target.value)}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2"
+              />
+            </div>
+            <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 flex flex-col justify-center">
+              <span className="text-[11px] text-slate-500">Siap Dibuat / Sudah Punya SK</span>
+              <span className="font-bold text-sm text-slate-900">
+                {bulkPreview.drafts.length} Guru Baru • {bulkPreview.skippedExistingCount} Sudah Ada
+              </span>
+            </div>
+          </div>
+
+          <div className="text-xs">
+            <label className="block font-semibold text-slate-700 mb-1">Dasar Hukum / Menimbang (Tercetak pada SK)</label>
+            <textarea
+              rows={2}
+              value={bulkLegalBasis}
+              onChange={(e) => setBulkLegalBasis(e.target.value)}
+              className="w-full border border-slate-300 rounded-lg px-3 py-2"
+            />
+          </div>
+
+          {bulkPreview.drafts.length === 0 ? (
+            <div className="p-8 rounded-xl bg-slate-50 border border-dashed border-slate-300 text-center text-xs text-slate-500">
+              {bulkPreview.skippedExistingCount > 0
+                ? `Seluruh ${bulkPreview.skippedExistingCount} guru yang memiliki beban mengajar sudah memiliki SK Pembagian Tugas aktif pada periode ini.`
+                : 'Belum ditemukan data Beban Mengajar (teachingLoads) atau Wali Kelas di panel Kurikulum untuk tahun ajaran aktif.'}
+            </div>
+          ) : (
+            <div className="border border-slate-200 rounded-xl overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[11px]">
+                    <tr>
+                      <th className="py-2.5 px-4">Nomor SK (Otomatis)</th>
+                      <th className="py-2.5 px-4">Nama Guru</th>
+                      <th className="py-2.5 px-4">Rincian Mapel &amp; Kelas</th>
+                      <th className="py-2.5 px-4">Tugas Tambahan</th>
+                      <th className="py-2.5 px-4 text-right">Total JP</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {bulkPreview.drafts.map((d) => (
+                      <tr key={d.recipientUid} className="hover:bg-slate-50/70">
+                        <td className="py-2.5 px-4 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                          {d.docNumber}
+                        </td>
+                        <td className="py-2.5 px-4 font-bold text-slate-900 whitespace-nowrap">{d.recipientName}</td>
+                        <td className="py-2.5 px-4 text-slate-700">
+                          {d.teachingAssignments.length > 0
+                            ? d.teachingAssignments.map((a) => `${a.subject} (${a.className}: ${a.hours} JP)`).join(', ')
+                            : '-'}
+                        </td>
+                        <td className="py-2.5 px-4 whitespace-nowrap">
+                          {d.homeroomClass && (
+                            <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-semibold mr-1">
+                              Wali {d.homeroomClass}
+                            </span>
+                          )}
+                          {d.piketDays.length > 0 && (
+                            <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold">
+                              Piket {d.piketDays.join(', ')}
+                            </span>
+                          )}
+                          {!d.homeroomClass && d.piketDays.length === 0 && <span className="text-slate-400">-</span>}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono font-bold text-blue-700 whitespace-nowrap">
+                          {d.totalJp} JP
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: CREATE SINGLE LETTER / SURAT TUGAS */}
+      {subTab === 'create' && (
+        <form onSubmit={handleCreateSingleDoc} className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4 shadow-xs text-xs">
+          <div className="border-b border-slate-100 pb-3">
+            <h4 className="font-bold text-slate-900 text-base">Buat Surat Tugas Khusus / SK Insidental (App-Create)</h4>
+            <p className="text-slate-500 mt-0.5">
+              Cocok untuk Surat Tugas Pembimbing Olimpiade, Panitia Ujian, Tugas MGMP, atau SK Penugasan lainnya. PDF ber-kop sekolah &amp; QR verifikasi dibuat otomatis.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Jenis Dokumen *</label>
+              <select
+                value={singleKind}
+                onChange={(e) => setSingleKind(e.target.value as LegalDocKind)}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
+              >
+                <option value="SURAT_TUGAS">Surat Tugas Khusus / Insidental</option>
+                <option value="SK_WALI_KELAS">SK Penugasan Wali Kelas</option>
+                <option value="SK_TUGAS_MENGAJAR">SK Pembagian Tugas Mengajar</option>
+                <option value="LAINNYA">SK / Surat Resmi Lainnya</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Guru Penerima *</label>
+              <select
+                required
+                value={singleRecipientUid}
+                onChange={(e) => setSingleRecipientUid(e.target.value)}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
+              >
+                <option value="">-- Pilih Guru ({teachers.length} terdaftar) --</option>
+                {teachers.map((t) => (
+                  <option key={t.uid} value={t.uid}>
+                    {t.name} {t.email ? `(${t.email})` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Tanggal Ditetapkan *</label>
+              <input
+                type="date"
+                required
+                value={singleIssuedDate}
+                onChange={(e) => setSingleIssuedDate(e.target.value)}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Nomor Surat / SK *</label>
+              <input
+                type="text"
+                required
+                value={singleDocNumber}
+                onChange={(e) => setSingleDocNumber(e.target.value)}
+                placeholder="Contoh: 421.3/014/ST/SMAS-DW/XII/2026"
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Perihal / Judul Surat *</label>
+              <input
+                type="text"
+                required
+                value={singleTitle}
+                onChange={(e) => setSingleTitle(e.target.value)}
+                placeholder="Contoh: Penugasan Pembimbing Olimpiade Sains Nasional (OSN) Fisika 2026"
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Waktu Pelaksanaan (Opsional)</label>
+              <input
+                type="text"
+                value={singleTaskPeriod}
+                onChange={(e) => setSingleTaskPeriod(e.target.value)}
+                placeholder="Contoh: 18–20 Desember 2026"
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Tempat / Lokasi Tugas (Opsional)</label>
+              <input
+                type="text"
+                value={singleTaskLocation}
+                onChange={(e) => setSingleTaskLocation(e.target.value)}
+                placeholder="Contoh: Universitas Negeri Malang / Kampus Sekolah"
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Dasar / Pertimbangan</label>
+            <textarea
+              rows={2}
+              value={singleLegalBasis}
+              onChange={(e) => setSingleLegalBasis(e.target.value)}
+              className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+            />
+          </div>
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Isi Penugasan *</label>
+            <textarea
+              rows={4}
+              required
+              value={singleContent}
+              onChange={(e) => setSingleContent(e.target.value)}
+              placeholder="Tuliskan rincian penugasan guru secara jelas dan formal..."
+              className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+            />
+          </div>
+
+          <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            {canESign ? (
+              <label className="flex items-center gap-2 text-xs font-semibold text-emerald-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={signImmediately}
+                  onChange={(e) => setSignImmediately(e.target.checked)}
+                  className="w-4 h-4 rounded text-emerald-600"
+                />
+                <span>Langsung Tanda Tangani Digital (E-Sign SHA-256 + QR) &amp; kirim ke akun guru</span>
+              </label>
+            ) : (
+              <span className="text-xs text-slate-500">
+                Sesuai RBAC, draf dari Tata Usaha akan masuk ke antrean <strong>E-Sign Kepala Sekolah</strong> terlebih dahulu.
+              </span>
+            )}
+            <button
+              type="submit"
+              disabled={savingSingle}
+              className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs shadow-sm"
+            >
+              {savingSingle
+                ? 'Menyimpan...'
+                : canESign && signImmediately
+                  ? 'Terbitkan & E-Sign Digital'
+                  : 'Simpan & Kirim ke Antrean E-Sign KS'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* TAB 4: UPLOAD EXTERNAL SK YAYASAN / SK DINAS */}
+      {subTab === 'upload_external' && (
+        <form onSubmit={handleSaveExternalUpload} className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4 shadow-xs text-xs">
+          <div className="border-b border-slate-100 pb-3">
+            <h4 className="font-bold text-slate-900 text-base">Upload Scan Resmi SK Yayasan / SK Dinas / Arsip Lama</h4>
+            <p className="text-slate-500 mt-0.5">
+              Unggah berkas PDF/scan SK yang ditandatangani di luar portal (seperti SK GTY/GTT Yayasan atau SK Dinas) agar tersimpan aman (<em>Read-Only</em>) di Brankas Legal akun guru penerima.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Jenis Berkas *</label>
+              <select
+                value={extKind}
+                onChange={(e) => {
+                  const val = e.target.value as LegalDocKind;
+                  setExtKind(val);
+                  if (val === 'SK_YAYASAN') setExtInstitution('YAYASAN');
+                  else if (val === 'SK_DINAS') setExtInstitution('DINAS');
+                }}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
+              >
+                <option value="SK_YAYASAN">SK Yayasan (GTY / GTT / Pengangkatan)</option>
+                <option value="SK_DINAS">SK Dinas / Pemerintah (PNS / PPPK)</option>
+                <option value="SURAT_TUGAS">Arsip Surat Tugas Scan</option>
+                <option value="LAINNYA">Dokumen Legal Lainnya</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Instansi Penerbit *</label>
+              <input
+                type="text"
+                required
+                value={extIssuerLabel}
+                onChange={(e) => setExtIssuerLabel(e.target.value)}
+                placeholder="Contoh: Yayasan Pendidikan Islam Diponegoro"
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Guru Penerima *</label>
+              <select
+                required
+                value={extRecipientUid}
+                onChange={(e) => setExtRecipientUid(e.target.value)}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
+              >
+                <option value="">-- Pilih Guru --</option>
+                {teachers.map((t) => (
+                  <option key={t.uid} value={t.uid}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Nomor SK *</label>
+              <input
+                type="text"
+                required
+                value={extDocNumber}
+                onChange={(e) => setExtDocNumber(e.target.value)}
+                placeholder="Contoh: 012/YPI-DW/SK-GTY/VII/2026"
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Judul / Perihal SK *</label>
+              <input
+                type="text"
+                required
+                value={extTitle}
+                onChange={(e) => setExtTitle(e.target.value)}
+                placeholder="Contoh: SK Pengangkatan Guru Tetap Yayasan (GTY)"
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Tanggal SK *</label>
+              <input
+                type="date"
+                required
+                value={extIssuedDate}
+                onChange={(e) => setExtIssuedDate(e.target.value)}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Berkas Scan SK (PDF / JPG / PNG, maks 12MB) *</label>
+            <input
+              ref={extFileRef}
+              type="file"
+              accept="application/pdf,image/jpeg,image/png,image/webp"
+              className="hidden"
+              onChange={(e) =>
+                handleUploadFile(
+                  e.target.files?.[0],
+                  'legal-external',
+                  (url, name) => {
+                    setExtFileUrl(url);
+                    setExtFileName(name);
+                  },
+                  setUploadingExt
+                )
+              }
+            />
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                disabled={uploadingExt}
+                onClick={() => extFileRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 font-bold"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                {uploadingExt ? 'Mengunggah...' : 'Pilih File PDF / Scan'}
+              </button>
+              <span className="text-slate-600 truncate">{extFileName ? `✓ ${extFileName}` : 'Belum ada file dipilih'}</span>
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-slate-100 flex justify-end">
+            <button
+              type="submit"
+              disabled={savingExt || uploadingExt || !extFileUrl}
+              className="px-5 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white font-bold text-xs shadow-sm"
+            >
+              {savingExt ? 'Menyimpan...' : 'Simpan & Distribusikan ke Akun Guru'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* TAB 5: TEACHER CERTIFICATES VERIFICATION (FOR AKREDITASI & HR) */}
+      {subTab === 'certificates' && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+            <div>
+              <h4 className="font-bold text-slate-900 text-base flex items-center gap-2">
+                <Award className="w-5 h-5 text-emerald-600" />
+                Verifikasi &amp; Rekap Sertifikat Pelatihan Guru
+              </h4>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Tinjau sertifikat pelatihan eksternal yang diunggah guru untuk bukti pengembangan kompetensi &amp; Akreditasi Sekolah.
+              </p>
+            </div>
+            <div className="px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800">
+              Total JP Terverifikasi Sekolah:{' '}
+              {certificateDocs
+                .filter((c) => c.status === 'VERIFIED')
+                .reduce((s, c) => s + Number(c.trainingHours || 0), 0)}{' '}
+              JP
+            </div>
+          </div>
+
+          {certificateDocs.length === 0 ? (
+            <div className="p-8 rounded-xl bg-slate-50 border border-dashed border-slate-300 text-center text-xs text-slate-500">
+              Belum ada guru yang mengunggah sertifikat pelatihan eksternal.
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+              {certificateDocs.map((cert) => {
+                const stMeta = LEGAL_DOC_STATUS_META[cert.status] || LEGAL_DOC_STATUS_META.PENDING_VERIFY;
+                return (
+                  <div
+                    key={cert.id}
+                    className="p-4 bg-white hover:bg-slate-50/70 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-sm text-slate-900">{cert.title}</span>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${stMeta.badgeClass}`}>
+                          {stMeta.label}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-600 flex flex-wrap items-center gap-3">
+                        <span className="inline-flex items-center gap-1">
+                          <Users className="w-3.5 h-3.5 text-slate-400" />
+                          <strong>{cert.recipientName}</strong>
+                        </span>
+                        <span>Penyelenggara: {cert.trainingOrganizer || cert.issuerLabel}</span>
+                        {cert.trainingHours && (
+                          <span className="font-semibold text-emerald-700">{cert.trainingHours} JP</span>
+                        )}
+                        <span>{formatDate(cert.issuedDate)}</span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewDoc(cert)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold"
+                      >
+                        <Eye className="w-3.5 h-3.5" /> Lihat File
+                      </button>
+                      {cert.status !== 'VERIFIED' && (
+                        <button
+                          type="button"
+                          disabled={busyId === cert.id}
+                          onClick={() => handleVerifyCert(cert, true)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" /> Verifikasi
+                        </button>
+                      )}
+                      {cert.status === 'PENDING_VERIFY' && (
+                        <button
+                          type="button"
+                          disabled={busyId === cert.id}
+                          onClick={() => handleVerifyCert(cert, false)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold"
+                        >
+                          <XCircle className="w-3.5 h-3.5" /> Tolak
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 6: PRINCIPAL E-SIGN SPECIMEN & LETTERHEAD CONFIG */}
+      {subTab === 'esign_setup' && canESign && (
+        <form onSubmit={handleSaveESignSetup} className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4 shadow-xs text-xs">
+          <div className="border-b border-slate-100 pb-3">
+            <h4 className="font-bold text-slate-900 text-base">Konfigurasi Kop Yayasan &amp; Spesimen Tanda Tangan Digital Kepala Sekolah</h4>
+            <p className="text-slate-500 mt-0.5">
+              Nama, NIP, dan gambar tanda tangan PNG transparan ini otomatis dicetak pada setiap SK &amp; Surat Tugas yang Anda E-Sign.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Nama Yayasan (Kop Surat Atas)</label>
+              <input
+                type="text"
+                value={cfgFoundationName}
+                onChange={(e) => setCfgFoundationName(e.target.value)}
+                placeholder="Contoh: YAYASAN PENDIDIKAN ISLAM DIPONEGORO"
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Nama Lengkap &amp; Gelar Kepala Sekolah</label>
+              <input
+                type="text"
+                value={cfgPrincipalName}
+                onChange={(e) => setCfgPrincipalName(e.target.value)}
+                placeholder="Contoh: Drs. H. Ahmad Fauzi, M.Pd."
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">NIP / NUPTK Kepala Sekolah (Opsional)</label>
+              <input
+                type="text"
+                value={cfgPrincipalNip}
+                onChange={(e) => setCfgPrincipalNip(e.target.value)}
+                placeholder="Contoh: 19780512 200501 1 004"
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm font-mono"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center gap-4 pt-2">
+            <div className="w-48 h-24 rounded-xl border border-dashed border-slate-300 bg-slate-50 flex items-center justify-center overflow-hidden p-2">
+              {cfgSigUrl ? (
+                <img src={cfgSigUrl} alt="Spesimen TTD" className="max-h-20 object-contain" />
+              ) : (
+                <span className="text-[11px] text-slate-400">Belum ada spesimen TTD</span>
+              )}
+            </div>
+            <div className="space-y-2">
+              <input
+                ref={sigFileRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                className="hidden"
+                onChange={(e) =>
+                  handleUploadFile(
+                    e.target.files?.[0],
+                    'legal-signatures',
+                    (url) => setCfgSigUrl(url),
+                    setUploadingSig
+                  )
+                }
+              />
+              <button
+                type="button"
+                disabled={uploadingSig}
+                onClick={() => sigFileRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 font-bold"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                {uploadingSig ? 'Mengunggah...' : 'Unggah Spesimen Tanda Tangan (PNG)'}
+              </button>
+              <p className="text-[11px] text-slate-500">
+                Disarankan PNG latar transparan. Meski tanpa gambar TTD, setiap dokumen yang di-E-Sign tetap sah dengan QR Verifikasi &amp; Hash SHA-256.
+              </p>
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-slate-100 flex justify-end">
+            <button
+              type="submit"
+              disabled={savingCfg}
+              className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs shadow-sm"
+            >
+              {savingCfg ? 'Menyimpan...' : 'Simpan Konfigurasi E-Sign'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      <LegalDocumentPreviewModal
+        docItem={previewDoc}
+        letterhead={letterhead}
+        onClose={() => setPreviewDoc(null)}
+      />
+    </div>
+  );
+}
