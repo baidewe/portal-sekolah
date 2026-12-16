@@ -2903,7 +2903,12 @@ function KalenderAkademikPanel({ isReadOnly = false }: { isReadOnly?: boolean })
       }
 
       if (data?.success && Array.isArray(data.events)) {
-        setEvents(data.events);
+        setEvents(
+          data.events.map((ev: any) => ({
+            ...ev,
+            date: formatCalendarDateToIndonesian(ev?.date || ''),
+          }))
+        );
         setStatus('success');
       } else {
         throw new Error(data?.error || 'Gagal memproses gambar kalender.');
@@ -2915,9 +2920,46 @@ function KalenderAkademikPanel({ isReadOnly = false }: { isReadOnly?: boolean })
     }
   };
 
+  const formatSingleIsoToId = (d: string): string => {
+    const m = String(d || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return String(d || '').trim();
+    return `${m[3]}-${m[2]}-${m[1]}`;
+  };
+
+  const formatCalendarDateToIndonesian = (raw: string): string => {
+    const text = String(raw || '').trim();
+    if (!text) return '';
+    const rangeMatch = text.match(/^(\d{4}-\d{2}-\d{2})\s+(?:to|s\/d|-)\s+(\d{4}-\d{2}-\d{2})$/i);
+    if (rangeMatch) {
+      return `${formatSingleIsoToId(rangeMatch[1])} s/d ${formatSingleIsoToId(rangeMatch[2])}`;
+    }
+    return formatSingleIsoToId(text);
+  };
+
+  const parseSingleIdToIso = (d: string): string => {
+    const trimmed = String(d || '').trim();
+    const idMatch = trimmed.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+    if (idMatch) {
+      const dd = idMatch[1].padStart(2, '0');
+      const mm = idMatch[2].padStart(2, '0');
+      return `${idMatch[3]}-${mm}-${dd}`;
+    }
+    return trimmed;
+  };
+
+  const normalizeCalendarDateToIso = (raw: string): string => {
+    const text = String(raw || '').trim();
+    if (!text) return '';
+    const rangeMatch = text.match(/^(\d{1,2}[-/]\d{1,2}[-/]\d{4}|\d{4}-\d{2}-\d{2})\s+(?:s\/d|sd|to|sampai|-)\s+(\d{1,2}[-/]\d{1,2}[-/]\d{4}|\d{4}-\d{2}-\d{2})$/i);
+    if (rangeMatch) {
+      return `${parseSingleIdToIso(rangeMatch[1])} to ${parseSingleIdToIso(rangeMatch[2])}`;
+    }
+    return parseSingleIdToIso(text);
+  };
+
   const handleEventChange = (index: number, field: string, value: any) => {
     const newEvents = [...events];
-    newEvents[index][field] = value;
+    newEvents[index] = { ...newEvents[index], [field]: value };
     setEvents(newEvents);
   };
   
@@ -2936,7 +2978,12 @@ function KalenderAkademikPanel({ isReadOnly = false }: { isReadOnly?: boolean })
     setLoading(true);
     setSaveMessage('');
     try {
-      const res = await updateAcademicCalendar({ academic_calendar: events }, activeTenant?.id);
+      // Persist canonical ISO YYYY-MM-DD / YYYY-MM-DD to YYYY-MM-DD so all backend & JP calendar checks remain 100% consistent
+      const normalizedEvents = events.map((ev) => ({
+        ...ev,
+        date: normalizeCalendarDateToIso(ev.date),
+      }));
+      const res = await updateAcademicCalendar({ academic_calendar: normalizedEvents }, activeTenant?.id);
       if (res.isFailure) throw new Error(res.getError());
       setSaveMessage("Berhasil disimpan!");
       setTimeout(() => setSaveMessage(''), 3000);
@@ -2953,7 +3000,12 @@ function KalenderAkademikPanel({ isReadOnly = false }: { isReadOnly?: boolean })
       setLoading(true);
       const res = await getAcademicCalendar(activeTenant?.id);
       if (res.isSuccess && res.getValue()?.academic_calendar) {
-        setEvents(res.getValue()!.academic_calendar);
+        setEvents(
+          res.getValue()!.academic_calendar.map((ev: any) => ({
+            ...ev,
+            date: formatCalendarDateToIndonesian(ev?.date || ''),
+          }))
+        );
       }
       setLoading(false);
     };
@@ -3024,20 +3076,20 @@ function KalenderAkademikPanel({ isReadOnly = false }: { isReadOnly?: boolean })
           
           <div className="space-y-3">
             {events.map((ev, idx) => (
-              <div key={idx} className="flex space-x-3 items-center">
+              <div key={idx} className="flex flex-col sm:flex-row gap-2.5 sm:items-center">
                 <input 
                   type="text" 
                   value={ev.date}
                   onChange={e => handleEventChange(idx, 'date', e.target.value)}
-                  placeholder="Tanggal (ex: 2026-07-15)"
-                  className="w-48 border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500"
+                  placeholder="DD-MM-YYYY (atau DD-MM-YYYY s/d DD-MM-YYYY)"
+                  className="w-full sm:w-64 border border-gray-300 rounded-lg px-3 py-2 text-sm font-mono outline-none focus:border-blue-500"
                 />
                 <input 
                   type="text" 
                   value={ev.description}
                   onChange={e => handleEventChange(idx, 'description', e.target.value)}
                   placeholder="Deskripsi Kegiatan"
-                  className="flex-1 border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500"
+                  className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-blue-500"
                 />
                 <label className="flex items-center space-x-2 text-sm text-gray-700 bg-gray-50 px-3 py-2 rounded-lg border border-gray-200 cursor-pointer hover:bg-gray-100">
                   <input 

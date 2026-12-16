@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTenant } from '../../foundation/tenant/TenantContext';
-import { Award, TrendingUp, Calendar, BookOpen, User, QrCode, CreditCard, PlusCircle, CheckCircle2, Clock, XCircle, Trash2, Upload } from 'lucide-react';
+import { Award, TrendingUp, Calendar, BookOpen, User, QrCode, CreditCard, PlusCircle, CheckCircle2, Clock, XCircle, Trash2, Upload, Lock } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { doc, getDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
@@ -15,6 +15,7 @@ import StudentCardPreview from '../../components/student/StudentCardPreview';
 import StudentLmsPanel from './StudentLmsPanel';
 import AlumniBookShelfView from './AlumniBookShelfView';
 import AccountSecurityCard from '../../components/auth/AccountSecurityCard';
+import PassportPhotoCropperModal from '../../components/shared/PassportPhotoCropperModal';
 import { StudentCardTemplateConfig, createDefaultStudentCardConfig } from '../../lib/studentCardRenderer';
 
 export default function StudentDashboard() {
@@ -626,11 +627,19 @@ function ProfileTab({ profile, refreshProfile }: { profile: any; refreshProfile:
   const [loading, setLoading] = useState(true);
   const [isEditing, setIsEditing] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [pendingCropFile, setPendingCropFile] = useState<File | null>(null);
+  const [photoLockedBySchool, setPhotoLockedBySchool] = useState(false);
   const [editData, setEditData] = useState({ name: '', phone: '', address: '', photoUrl: '' });
   const photoInputRef = useRef<HTMLInputElement>(null);
 
+  const handlePhotoSelected = (file: File | undefined) => {
+    if (!file || !profile?.uid || photoLockedBySchool) return;
+    setPendingCropFile(file);
+    if (photoInputRef.current) photoInputRef.current.value = '';
+  };
+
   const handlePhotoUpload = async (file: File | undefined) => {
-    if (!file || !profile?.uid) return;
+    if (!file || !profile?.uid || photoLockedBySchool) return;
     setUploadingPhoto(true);
     try {
       const safeName = file.name.replace(/[^a-zA-Z0-9._\-]/g, '_');
@@ -664,11 +673,15 @@ function ProfileTab({ profile, refreshProfile }: { profile: any; refreshProfile:
     if (!profile?.uid) return;
     setLoading(true);
     try {
-      const parentRes = await getConnectedParents(profile?.parentWaNumber || profile?.phone || profile?.uid);
+      const [parentRes, codeRes, settingsRes] = await Promise.all([
+        getConnectedParents(profile?.parentWaNumber || profile?.phone || profile?.uid),
+        getOrGenerateParentLinkCode(profile.uid),
+        getGlobalSettings().catch(() => null),
+      ]);
       setParents(parentRes || []);
-      
-      const codeRes = await getOrGenerateParentLinkCode(profile.uid);
       setParentCode(codeRes || '');
+      const gSettings = settingsRes?.isSuccess ? settingsRes.getValue() : null;
+      setPhotoLockedBySchool(Boolean(gSettings?.lockStudentProfilePhoto));
       setEditData({
          name: profile.name || '',
          phone: profile.phone || profile.waNumber || '',
@@ -685,7 +698,10 @@ function ProfileTab({ profile, refreshProfile }: { profile: any; refreshProfile:
   const handleSave = async () => {
     if (!profile?.uid) return;
     try {
-      await updateStudentProfile(profile.uid, editData);
+      const payload = photoLockedBySchool
+        ? { name: editData.name, phone: editData.phone, address: editData.address }
+        : editData;
+      await updateStudentProfile(profile.uid, payload);
       await refreshProfile();
       setIsEditing(false);
       alert('Profil berhasil diperbarui');
@@ -731,31 +747,64 @@ function ProfileTab({ profile, refreshProfile }: { profile: any; refreshProfile:
               />
             </div>
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Pas Foto 3×4 (Untuk Kartu Pelajar)</label>
-              <div className="flex flex-wrap items-center gap-3">
-                <input
-                  ref={photoInputRef}
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  className="hidden"
-                  onChange={(e) => handlePhotoUpload(e.target.files?.[0])}
-                />
-                <button
-                  type="button"
-                  onClick={() => photoInputRef.current?.click()}
-                  disabled={uploadingPhoto}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 text-xs font-semibold disabled:opacity-50"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  {uploadingPhoto ? 'Mengunggah...' : 'Upload Foto'}
-                </button>
-                <input 
-                  type="text" 
-                  value={editData.photoUrl} 
-                  onChange={e => setEditData({...editData, photoUrl: e.target.value})} 
-                  className="flex-1 min-w-[200px] p-2 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 text-sm" 
-                  placeholder="Atau tempel URL foto..."
-                />
+              <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                Pas Foto 3×4 (Untuk Absensi &amp; Kartu Pelajar)
+              </label>
+              <div className="flex items-start gap-4">
+                <div className="w-20 aspect-[3/4] rounded-xl border border-slate-200 bg-slate-100 overflow-hidden flex items-center justify-center shrink-0">
+                  {editData.photoUrl ? (
+                    <img
+                      src={editData.photoUrl}
+                      alt="Pratinjau Pas Foto 3x4"
+                      className="w-full h-full object-cover object-[50%_20%]"
+                    />
+                  ) : (
+                    <User className="w-7 h-7 text-slate-400" />
+                  )}
+                </div>
+
+                {photoLockedBySchool ? (
+                  <div className="flex-1 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 space-y-1">
+                    <div className="font-bold flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5 text-amber-700" />
+                      Pas Foto Resmi Dikelola Sekolah
+                    </div>
+                    <p className="text-amber-800/90 leading-relaxed">
+                      Sekolah menerapkan standar pas foto resmi untuk Absensi &amp; Kartu Pelajar. Hubungi Tata Usaha jika ingin memperbarui foto Anda.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="flex-1 space-y-2">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <input
+                        ref={photoInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        className="hidden"
+                        onChange={(e) => handlePhotoSelected(e.target.files?.[0])}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => photoInputRef.current?.click()}
+                        disabled={uploadingPhoto}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 text-xs font-semibold disabled:opacity-50"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        {uploadingPhoto ? 'Mengunggah...' : 'Pilih & Potong Pas Foto 3×4'}
+                      </button>
+                      <input
+                        type="text"
+                        value={editData.photoUrl}
+                        onChange={(e) => setEditData({ ...editData, photoUrl: e.target.value })}
+                        className="flex-1 min-w-[200px] p-2 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 text-sm"
+                        placeholder="Atau tempel URL foto..."
+                      />
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      Foto yang diunggah akan otomatis disesuaikan ke bingkai pas foto portrait 3×4 (450×600px).
+                    </p>
+                  </div>
+                )}
               </div>
             </div>
             <div>
@@ -775,34 +824,58 @@ function ProfileTab({ profile, refreshProfile }: { profile: any; refreshProfile:
             </div>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <div className="text-xs text-gray-500 mb-1">Nama Lengkap</div>
-              <div className="font-medium text-gray-900">{profile?.name || '-'}</div>
+          <div className="flex flex-col sm:flex-row gap-6 items-start">
+            <div className="w-24 aspect-[3/4] rounded-xl border border-slate-200 bg-slate-100 overflow-hidden flex items-center justify-center shrink-0 shadow-2xs">
+              {profile?.photoUrl ? (
+                <img
+                  src={profile.photoUrl}
+                  alt={profile.name}
+                  className="w-full h-full object-cover object-[50%_20%]"
+                />
+              ) : (
+                <User className="w-8 h-8 text-slate-400" />
+              )}
             </div>
-            <div>
-              <div className="text-xs text-gray-500 mb-1">Email</div>
-              <div className="font-medium text-gray-900">{profile?.email || '-'}</div>
-            </div>
-            <div>
-              <div className="text-xs text-gray-500 mb-1">Nomor Induk Siswa (NIS)</div>
-              <div className="font-medium text-gray-900">{profile?.nis || '-'}</div>
-            </div>
-            <div>
-              <div className="text-xs text-gray-500 mb-1">Status</div>
-              <div className="font-medium text-green-600">{profile?.status || 'Aktif'}</div>
-            </div>
-            <div>
-              <div className="text-xs text-gray-500 mb-1">Nomor Telepon</div>
-              <div className="font-medium text-gray-900">{profile?.phone || '-'}</div>
-            </div>
-            <div>
-              <div className="text-xs text-gray-500 mb-1">Alamat</div>
-              <div className="font-medium text-gray-900">{profile?.address || '-'}</div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 flex-1 w-full">
+              <div>
+                <div className="text-xs text-gray-500 mb-1">Nama Lengkap</div>
+                <div className="font-medium text-gray-900">{profile?.name || '-'}</div>
+              </div>
+              <div>
+                <div className="text-xs text-gray-500 mb-1">Email</div>
+                <div className="font-medium text-gray-900">{profile?.email || '-'}</div>
+              </div>
+              <div>
+                <div className="text-xs text-gray-500 mb-1">NISN / NIS</div>
+                <div className="font-medium text-gray-900 font-mono">{profile?.nisn || profile?.nis || '-'}</div>
+              </div>
+              <div>
+                <div className="text-xs text-gray-500 mb-1">Status</div>
+                <div className="font-medium text-green-600">{profile?.status || 'Aktif'}</div>
+              </div>
+              <div>
+                <div className="text-xs text-gray-500 mb-1">Nomor Telepon</div>
+                <div className="font-medium text-gray-900">{profile?.phone || profile?.waNumber || '-'}</div>
+              </div>
+              <div>
+                <div className="text-xs text-gray-500 mb-1">Alamat</div>
+                <div className="font-medium text-gray-900">{profile?.address || '-'}</div>
+              </div>
             </div>
           </div>
         )}
       </div>
+
+      <PassportPhotoCropperModal
+        file={pendingCropFile}
+        title="Sesuaikan Pas Foto 3×4 Anda"
+        subtitle="Posisikan wajah & bahu di tengah bingkai agar tampil rapi di Absensi Guru dan Kartu Pelajar."
+        onCancel={() => setPendingCropFile(null)}
+        onConfirm={(croppedFile) => {
+          setPendingCropFile(null);
+          handlePhotoUpload(croppedFile);
+        }}
+      />
 
       <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
         <h3 className="text-lg font-bold text-gray-900 mb-4 flex items-center">

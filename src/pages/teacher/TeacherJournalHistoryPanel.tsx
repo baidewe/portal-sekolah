@@ -85,6 +85,8 @@ export default function TeacherJournalHistoryPanel({ profile }: TeacherJournalHi
         Kelas: l.className || '-',
         'Mata Pelajaran': l.subject || '-',
         Pertemuan: l.pertemuan || '-',
+        'Sesi Jam': l.periodRange || '-',
+        'Jumlah JP': l.jpCount || 1,
         Materi: l.materi || '-',
         'Batas Akhir Materi': l.lastTaughtNote || '-',
         'RPP / LKPD Terkait': Array.isArray(l.linkedDocs) && l.linkedDocs.length > 0
@@ -207,6 +209,11 @@ export default function TeacherJournalHistoryPanel({ profile }: TeacherJournalHi
                     <td className="px-4 py-3 whitespace-nowrap text-xs font-mono text-gray-600">
                       <div>{l.tanggal || l.date || '-'}</div>
                       <div className="text-gray-400">Pertemuan ke-{l.pertemuan || '-'}</div>
+                      {(l.periodRange || l.jpCount) && (
+                        <div className="mt-1 inline-block px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-sans font-semibold">
+                          {l.periodRange ? `${l.periodRange} • ` : ''}{l.jpCount || 1} JP
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3 whitespace-nowrap">
                       <div className="font-bold text-gray-900">{l.className || '-'}</div>

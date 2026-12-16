@@ -20,6 +20,7 @@ import { db } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTenant } from '../../foundation/tenant/TenantContext';
 import StudentCardPreview from '../../components/student/StudentCardPreview';
+import PassportPhotoCropperModal from '../../components/shared/PassportPhotoCropperModal';
 import {
   StudentCardData,
   StudentCardTemplateConfig,
@@ -39,6 +40,7 @@ export default function StudentCardStudioPanel() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [uploadingField, setUploadingField] = useState<'front' | 'back' | 'logo' | 'studentPhoto' | null>(null);
+  const [pendingStudentCropFile, setPendingStudentCropFile] = useState<File | null>(null);
 
   const [config, setConfig] = useState<StudentCardTemplateConfig>(() =>
     createDefaultStudentCardConfig({ tenantId, schoolName: activeTenant?.name })
@@ -309,6 +311,12 @@ export default function StudentCardStudioPanel() {
       address: st.address || '',
       photoUrl: st.photoUrl || '',
     });
+  };
+
+  const handleSelectStudentPhotoFile = (file: File | undefined) => {
+    if (!file || !editingStudent) return;
+    setPendingStudentCropFile(file);
+    if (studentPhotoInputRef.current) studentPhotoInputRef.current.value = '';
   };
 
   const handleUploadStudentPhoto = async (file: File | undefined) => {
@@ -964,9 +972,9 @@ export default function StudentCardStudioPanel() {
 
             <div className="p-5 space-y-4">
               <div className="flex items-center gap-4">
-                <div className="w-20 h-24 rounded-lg border border-gray-300 bg-gray-100 overflow-hidden flex items-center justify-center shrink-0">
+                <div className="w-20 aspect-[3/4] rounded-lg border border-gray-300 bg-gray-100 overflow-hidden flex items-center justify-center shrink-0">
                   {editForm.photoUrl ? (
-                    <img src={editForm.photoUrl} alt="Foto 3x4" className="w-full h-full object-cover" />
+                    <img src={editForm.photoUrl} alt="Foto 3x4" className="w-full h-full object-cover object-[50%_20%]" />
                   ) : (
                     <ImageIcon className="w-6 h-6 text-gray-400" />
                   )}
@@ -977,7 +985,7 @@ export default function StudentCardStudioPanel() {
                     type="file"
                     accept="image/png,image/jpeg,image/webp"
                     className="hidden"
-                    onChange={(e) => handleUploadStudentPhoto(e.target.files?.[0])}
+                    onChange={(e) => handleSelectStudentPhotoFile(e.target.files?.[0])}
                   />
                   <button
                     type="button"
@@ -986,9 +994,9 @@ export default function StudentCardStudioPanel() {
                     className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-orange-50 text-orange-700 border border-orange-200 hover:bg-orange-100 text-xs font-bold"
                   >
                     <Upload className="w-3.5 h-3.5" />
-                    {uploadingField === 'studentPhoto' ? 'Mengunggah...' : 'Upload Pas Foto 3×4'}
+                    {uploadingField === 'studentPhoto' ? 'Mengunggah...' : 'Pilih & Crop Pas Foto 3×4'}
                   </button>
-                  <p className="text-[11px] text-gray-500">Otomatis dipotong proporsional 3×4 di kartu pelajar.</p>
+                  <p className="text-[11px] text-gray-500">Otomatis dipotong seragam 3×4 (450×600px) untuk Kartu Pelajar &amp; Absensi Guru.</p>
                 </div>
               </div>
 
@@ -1045,6 +1053,17 @@ export default function StudentCardStudioPanel() {
           </div>
         </div>
       )}
+
+      <PassportPhotoCropperModal
+        file={pendingStudentCropFile}
+        title={`Crop Pas Foto 3×4 — ${editingStudent?.name || 'Siswa'}`}
+        subtitle="Sesuaikan posisi wajah & bahu agar pas foto resmi seragam di Kartu Pelajar dan Absensi Guru."
+        onCancel={() => setPendingStudentCropFile(null)}
+        onConfirm={(croppedFile) => {
+          setPendingStudentCropFile(null);
+          handleUploadStudentPhoto(croppedFile);
+        }}
+      />
     </div>
   );
 }

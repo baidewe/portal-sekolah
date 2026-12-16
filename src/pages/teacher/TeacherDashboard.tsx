@@ -8,7 +8,7 @@ import {
 import { collection, query, where, getDocs, addDoc, deleteDoc, doc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import Papa from 'papaparse';
-import { Users, FileText, CheckSquare, Award, MessageSquare, AlertCircle, X, Edit2, Eye, Clock, FileDown, RefreshCw, Trash2, Key, Calendar, BookOpen, CheckCircle, Search, Upload, Link as LinkIcon, Sparkles, Copy, Printer, StickyNote, ShieldCheck } from 'lucide-react';
+import { Users, FileText, CheckSquare, Award, MessageSquare, AlertCircle, X, Edit2, Eye, Clock, FileDown, RefreshCw, Trash2, Key, Calendar, BookOpen, CheckCircle, Search, Upload, Link as LinkIcon, Sparkles, Copy, Printer, StickyNote, ShieldCheck, LayoutGrid, List } from 'lucide-react';
 import KetersediaanPanel from './KetersediaanPanel';
 import TeacherToolsView from './TeacherToolsView';
 import PiketPanel from './PiketPanel';
@@ -19,6 +19,11 @@ import TeacherTodaySummary from './TeacherTodaySummary';
 import TeacherJournalHistoryPanel from './TeacherJournalHistoryPanel';
 import TeacherLmsPanel from './TeacherLmsPanel';
 import { exportToCSV } from '../../lib/exportUtils';
+import {
+  groupConsecutiveScheduleSessions,
+  formatSessionOptionLabel,
+  isSessionAlreadyLogged,
+} from '../../lib/scheduleSessionUtils';
 import { getAcademicCalendar, getExamSchedules, getAssessments, saveAssessment, saveGrade } from '../../domains/academic/services';
 import { isAcademicFrozen } from '../../domains/academic/freezeService';
 import { useVirtualMode } from '../../contexts/VirtualModeContext';
@@ -132,17 +137,44 @@ function AbsensiPanel({ profile, frozen }: any) {
   
   const [students, setStudents] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [attendanceViewMode, setAttendanceViewMode] = useState<'grid' | 'list'>(() => {
+    try {
+      return localStorage.getItem('teacher_attendance_view_mode') === 'list' ? 'list' : 'grid';
+    } catch {
+      return 'grid';
+    }
+  });
+  const [studentSearch, setStudentSearch] = useState('');
   const [showReminder, setShowReminder] = useState(true);
   const [holidayName, setHolidayName] = useState<string | null>(null);
   
   const [todaySchedules, setTodaySchedules] = useState<any[]>([]);
   const [todayExamSchedules, setTodayExamSchedules] = useState<any[]>([]);
   const [mergedTimeline, setMergedTimeline] = useState<any[]>([]);
+  const [todayAttendanceLogs, setTodayAttendanceLogs] = useState<any[]>([]);
   const [selectedScheduleId, setSelectedScheduleId] = useState<string>('');
   const [selectedClass, setSelectedClass] = useState<string>('');
   const [selectedSubject, setSelectedSubject] = useState<string>('');
   const [isClassSelected, setIsClassSelected] = useState(false);
-  const isExamMode = mergedTimeline.find(s => s.id === selectedScheduleId)?.isExam || false;
+  const activeTimelineSession = mergedTimeline.find(s => s.id === selectedScheduleId) || null;
+  const isExamMode = activeTimelineSession?.isExam || false;
+
+  const refreshTodayAttendanceLogs = async (targetDate: string) => {
+    if (!profile?.uid) return;
+    try {
+      const snap = await getDocs(query(collection(db, 'attendance_logs'), where('teacherId', '==', profile.uid)));
+      const logs = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as any) }))
+        .filter((l) => String(l.tanggal || l.date || '') === targetDate);
+      setTodayAttendanceLogs(logs);
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    refreshTodayAttendanceLogs(tanggal);
+  }, [profile?.uid, tanggal]);
   
   const [lastSessionInfo, setLastSessionInfo] = useState<{
     pertemuan: number;
@@ -223,17 +255,20 @@ function AbsensiPanel({ profile, frozen }: any) {
            todayScheds = [];
         }
 
-        // Merge and sort by startTime (fallback to periodIndex when schedule has no startTime string)
+        // Group consecutive JP slots of the same class & subject into ONE teaching session (e.g., Jam ke-1–2 = 2 JP)
+        const groupedSessions = groupConsecutiveScheduleSessions(todayScheds);
+
+        // Merge grouped regular KBM sessions with exam sessions and sort chronologically
         const timeline = [
-          ...todayScheds.map(s => ({ ...s, isExam: false, displayTime: s.startTime || `Jam ${Number(s.periodIndex ?? 0) + 1}` })),
+          ...groupedSessions,
           ...examScheds.map(e => ({ ...e, isExam: true, displayTime: e.startTime || '00:00' }))
-        ].sort((a, b) => {
+        ].sort((a: any, b: any) => {
           const aKey = a.startTime || String(a.periodIndex ?? 0).padStart(2, '0');
           const bKey = b.startTime || String(b.periodIndex ?? 0).padStart(2, '0');
           return String(aKey).localeCompare(String(bKey));
         });
         
-        setTodaySchedules(todayScheds);
+        setTodaySchedules(groupedSessions);
         setTodayExamSchedules(examScheds);
         setMergedTimeline(timeline);
 
@@ -394,8 +429,94 @@ function AbsensiPanel({ profile, frozen }: any) {
   };
 
   const setStudentStatus = (id: string, newStatus: string) => {
-    setStudents(students.map(s => s.uid === id ? { ...s, status: newStatus } : s));
+    if (frozen) return;
+    setStudents((prev) => prev.map((s) => (s.uid === id ? { ...s, status: newStatus } : s)));
   };
+
+  const handleSwitchAttendanceView = (mode: 'grid' | 'list') => {
+    setAttendanceViewMode(mode);
+    try {
+      localStorage.setItem('teacher_attendance_view_mode', mode);
+    } catch {
+      // ignore
+    }
+  };
+
+  const ATTENDANCE_STATUS_OPTIONS = [
+    {
+      id: 'H',
+      label: 'Hadir',
+      shortLabel: 'Hadir',
+      bar: 'bg-emerald-500',
+      badge: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+      activeBtn: 'bg-emerald-600 text-white shadow-2xs',
+      idleBtn: 'bg-white text-slate-500 border border-slate-200/80 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-200',
+      cardRing: '',
+    },
+    {
+      id: 'T',
+      label: 'Terlambat',
+      shortLabel: 'Telat',
+      bar: 'bg-amber-500',
+      badge: 'bg-amber-50 text-amber-800 border-amber-200',
+      activeBtn: 'bg-amber-500 text-white shadow-2xs',
+      idleBtn: 'bg-white text-slate-500 border border-slate-200/80 hover:bg-amber-50 hover:text-amber-700 hover:border-amber-200',
+      cardRing: 'ring-1 ring-amber-300/80',
+    },
+    {
+      id: 'I',
+      label: 'Izin',
+      shortLabel: 'Izin',
+      bar: 'bg-sky-500',
+      badge: 'bg-sky-50 text-sky-700 border-sky-200',
+      activeBtn: 'bg-sky-600 text-white shadow-2xs',
+      idleBtn: 'bg-white text-slate-500 border border-slate-200/80 hover:bg-sky-50 hover:text-sky-700 hover:border-sky-200',
+      cardRing: 'ring-1 ring-sky-300/80',
+    },
+    {
+      id: 'S',
+      label: 'Sakit',
+      shortLabel: 'Sakit',
+      bar: 'bg-violet-500',
+      badge: 'bg-violet-50 text-violet-700 border-violet-200',
+      activeBtn: 'bg-violet-600 text-white shadow-2xs',
+      idleBtn: 'bg-white text-slate-500 border border-slate-200/80 hover:bg-violet-50 hover:text-violet-700 hover:border-violet-200',
+      cardRing: 'ring-1 ring-violet-300/80',
+    },
+    {
+      id: 'A',
+      label: 'Alfa (Tanpa Keterangan)',
+      shortLabel: 'Alfa',
+      bar: 'bg-rose-500',
+      badge: 'bg-rose-50 text-rose-700 border-rose-200',
+      activeBtn: 'bg-rose-600 text-white shadow-2xs',
+      idleBtn: 'bg-white text-slate-500 border border-slate-200/80 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200',
+      cardRing: 'ring-1 ring-rose-300/80',
+    },
+  ] as const;
+
+  const filteredStudents = useMemo(() => {
+    const q = studentSearch.trim().toLowerCase();
+    if (!q) return students;
+    return students.filter((s) => {
+      const name = String(s.name || '').toLowerCase();
+      const nisn = String(s.nisn || s.nis || '').toLowerCase();
+      return name.includes(q) || nisn.includes(q);
+    });
+  }, [students, studentSearch]);
+
+  const getLoggedRecordForSession = (session: any) => {
+    if (!session || session.isExam) return null;
+    const samePairCount = mergedTimeline.filter(
+      (t) =>
+        !t.isExam &&
+        String(t.className || '').trim().toLowerCase() === String(session.className || '').trim().toLowerCase() &&
+        String(t.subject || '').trim().toLowerCase() === String(session.subject || '').trim().toLowerCase()
+    ).length;
+    return isSessionAlreadyLogged(session, samePairCount, todayAttendanceLogs);
+  };
+
+  const activeSessionLoggedRecord = getLoggedRecordForSession(activeTimelineSession);
 
   const handleRequestSave = () => {
     if (frozen) {
@@ -405,6 +526,13 @@ function AbsensiPanel({ profile, frozen }: any) {
     if (isExamMode) {
       executeSaveAttendance();
       return;
+    }
+    if (activeSessionLoggedRecord) {
+      const rangeText = activeTimelineSession?.periodRangeLabel || 'sesi ini';
+      const proceed = window.confirm(
+        `Perhatian: ${rangeText} (${selectedClass} — ${selectedSubject}) sudah tercatat diabsen hari ini pada Pertemuan ke-${activeSessionLoggedRecord.pertemuan || '-'}.\n\nApakah Anda yakin tetap ingin menyimpan absensi/jurnal tambahan lagi? (Tekan Batal agar tidak terjadi absen ganda)`
+      );
+      if (!proceed) return;
     }
     // Pre-fill lastTaughtNote gently if empty and materi is filled
     if (!lastTaughtNote.trim() && materi.trim()) {
@@ -486,6 +614,10 @@ function AbsensiPanel({ profile, frozen }: any) {
           className: selectedClass,
           subject: selectedSubject,
           pertemuan: Number(pertemuan),
+          jpCount: activeTimelineSession?.jpCount || 1,
+          periodRange: activeTimelineSession?.periodRangeLabel || `Jam ke-${Number(activeTimelineSession?.periodIndex ?? 0) + 1}`,
+          sessionKey: activeTimelineSession?.sessionKey || '',
+          slotIds: activeTimelineSession?.slotIds || [],
           materi: materi.trim(),
           lastTaughtNote: lastTaughtNote.trim() || materi.trim() || null,
           linkedDocIds: chosenDocs.map((d) => d.id),
@@ -508,8 +640,11 @@ function AbsensiPanel({ profile, frozen }: any) {
         const res = await submitStudentAttendanceResult({ log, studentsToUpdate });
         if (res.isFailure) throw new Error(res.getError());
 
-        // Refetch last session info & refresh RPP/LKPD relation for next meeting
-        const nextMeta = await fetchLastSession(selectedClass, selectedSubject);
+        // Refetch last session info, today's logged sessions, & refresh RPP/LKPD relation for next meeting
+        const [nextMeta] = await Promise.all([
+          fetchLastSession(selectedClass, selectedSubject),
+          refreshTodayAttendanceLogs(tanggal),
+        ]);
         await fetchDocsForClassSubject(selectedClass, selectedSubject, nextMeta.nextPertemuan, nextMeta.prevSession);
         setLastTaughtNote('');
       }
@@ -528,8 +663,11 @@ function AbsensiPanel({ profile, frozen }: any) {
       if (izinCount > 0) rekapAbsensi += `\n💌 Izin: ${izinCount}`;
       if (alfaCount > 0) rekapAbsensi += `\n❌ Alfa: ${alfaCount}`;
 
+      const sessionRangeLine = activeTimelineSession?.periodRangeLabel
+        ? `\n⏱️ Sesi: ${activeTimelineSession.periodRangeLabel} (${activeTimelineSession.jpCount || 1} JP)`
+        : '';
       const reportMessage = `*LAPORAN AKTIVITAS GURU*
-📁 Kelas: ${selectedClass} (${selectedSubject})
+📁 Kelas: ${selectedClass} (${selectedSubject})${sessionRangeLine}
 📅 ${formattedDateTime}
 📚 Pertemuan ke: ${pertemuan}
 📝 Materi: ${materi || '-'}
@@ -690,27 +828,49 @@ Sistem Administrasi Sekolah 🚀`;
         </p>
         
         {mergedTimeline.length > 1 ? (
-          <div className="flex flex-col sm:flex-row items-center gap-4">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3">
             <select 
               value={selectedScheduleId}
               onChange={(e) => {
                 const schedule = mergedTimeline.find(s => s.id === e.target.value);
                 if (schedule) handleScheduleSelect(schedule, e.target.value);
               }}
-              className="border border-indigo-300 rounded-lg px-4 py-2 outline-none focus:border-indigo-500 w-full sm:w-auto bg-white font-medium text-gray-700 shadow-sm"
+              className="border border-indigo-300 rounded-lg px-4 py-2 outline-none focus:border-indigo-500 w-full sm:w-auto bg-white font-medium text-gray-800 shadow-sm"
             >
-              {mergedTimeline.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.isExam ? `[UJIAN] ${s.roomName || s.className}` : `Jam ke-${(s.periodIndex ?? 0) + 1}: ${s.className}`} - {s.subject}
-                </option>
-              ))}
+              {mergedTimeline.map((s) => {
+                const logged = getLoggedRecordForSession(s);
+                return (
+                  <option key={s.id} value={s.id}>
+                    {formatSessionOptionLabel(s)}{logged ? '  ✓ Sudah Diabsen' : ''}
+                  </option>
+                );
+              })}
             </select>
+            {activeSessionLoggedRecord && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold">
+                <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />
+                Sudah Diabsen (Pertemuan ke-{activeSessionLoggedRecord.pertemuan || '-'})
+              </span>
+            )}
           </div>
         ) : (
-          <div className="bg-white px-4 py-3 rounded-lg border border-indigo-100 inline-block">
-            <span className="font-semibold text-gray-800">Kelas: {selectedClass}</span>
-            <span className="mx-2 text-gray-300">|</span>
-            <span className="text-gray-600">{selectedSubject}</span>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="bg-white px-4 py-2.5 rounded-lg border border-indigo-100 inline-flex flex-wrap items-center gap-2 shadow-2xs">
+              {activeTimelineSession && !activeTimelineSession.isExam && (
+                <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-bold">
+                  {activeTimelineSession.periodRangeLabel} ({activeTimelineSession.jpCount || 1} JP)
+                </span>
+              )}
+              <span className="font-bold text-gray-900 text-sm">Kelas: {selectedClass}</span>
+              <span className="text-gray-300">|</span>
+              <span className="text-gray-700 font-medium text-sm">{selectedSubject}</span>
+            </div>
+            {activeSessionLoggedRecord && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold">
+                <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />
+                Sudah Diabsen Hari Ini (Pertemuan ke-{activeSessionLoggedRecord.pertemuan || '-'})
+              </span>
+            )}
           </div>
         )}
       </div>
@@ -1002,57 +1162,261 @@ Sistem Administrasi Sekolah 🚀`;
           <p className="text-sm text-gray-400 mt-1">Grid kartu absensi akan muncul otomatis setelah siswa membuat akun.</p>
         </div>
       ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 mb-20">
-          {students.map(student => (
-            <div key={student.uid} className="border border-gray-200 rounded-xl overflow-hidden shadow-sm bg-white hover:shadow-md transition-shadow flex flex-col">
-              <div className={`h-32 bg-gray-200 relative ${student.status === 'H' ? 'bg-blue-600' : 'bg-gray-200'}`}>
-                {student.photoUrl ? (
-                  <img src={student.photoUrl} alt={student.name} className="w-full h-full object-cover object-top mix-blend-multiply" />
-                ) : (
-                  <div className="w-full h-full flex items-center justify-center bg-gray-100 text-gray-400">
-                    <Users className="w-12 h-12 opacity-50" />
-                  </div>
-                )}
-                {!frozen && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setQuickNoteStudent(student);
-                      setQuickNoteText('');
-                    }}
-                    className="absolute top-2 right-2 bg-white/95 hover:bg-amber-50 text-amber-700 border border-amber-200 rounded-lg p-1.5 shadow-xs transition-colors"
-                    title="Tambah Catatan Cepat (1-Klik)"
-                  >
-                    <StickyNote className="w-3.5 h-3.5" />
-                  </button>
-                )}
+        <div className="space-y-4 mb-24">
+          {/* Corporate Roster Toolbar */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50/90 border border-slate-200/80 rounded-xl px-4 py-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="text-sm font-bold text-slate-800">
+                Daftar Siswa <span className="text-slate-500 font-medium">({filteredStudents.length}/{students.length})</span>
               </div>
-              <div className="p-3 text-center border-b border-gray-100 flex-1">
-                <h4 className="font-semibold text-gray-900 text-sm leading-tight line-clamp-2">{student.name}</h4>
-                <p className="text-xs text-gray-500 mt-1">{student.nis || '-'}</p>
-              </div>
-              
-              <div className="flex divide-x divide-gray-100 border-t border-gray-100">
-                {[
-                  { id: 'H', label: 'Hadir', color: 'bg-green-100 text-green-700', active: 'bg-green-500 text-white' },
-                  { id: 'T', label: 'Telat', color: 'bg-yellow-100 text-yellow-700', active: 'bg-yellow-500 text-white' },
-                  { id: 'I', label: 'Izin', color: 'bg-blue-100 text-blue-700', active: 'bg-blue-500 text-white' },
-                  { id: 'S', label: 'Sakit', color: 'bg-purple-100 text-purple-700', active: 'bg-purple-500 text-white' },
-                  { id: 'A', label: 'Alfa', color: 'bg-red-100 text-red-700', active: 'bg-red-500 text-white' },
-                ].map((s) => (
-                  <button
-                    key={s.id}
-                    onClick={() => setStudentStatus(student.uid, s.id)}
-                    className={`flex-1 py-2 text-xs font-bold transition-colors ${
-                      student.status === s.id ? s.active : `text-gray-400 hover:${s.color}`
-                    }`}
-                  >
-                    {s.id}
-                  </button>
-                ))}
+              <div className="relative w-full sm:w-64">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={studentSearch}
+                  onChange={(e) => setStudentSearch(e.target.value)}
+                  placeholder="Cari nama atau NISN siswa..."
+                  className="w-full pl-8 pr-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg outline-none focus:border-blue-500"
+                />
               </div>
             </div>
-          ))}
+
+            <div className="flex items-center gap-2 self-end sm:self-auto">
+              {!frozen && (
+                <button
+                  type="button"
+                  onClick={() => setStudents((prev) => prev.map((s) => ({ ...s, status: 'H' })))}
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 transition-colors"
+                >
+                  Semua Hadir
+                </button>
+              )}
+              <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 shadow-2xs">
+                <button
+                  type="button"
+                  onClick={() => handleSwitchAttendanceView('grid')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
+                    attendanceViewMode === 'grid'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  <span>Pas Foto 3×4</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSwitchAttendanceView('list')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
+                    attendanceViewMode === 'list'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <List className="w-3.5 h-3.5" />
+                  <span>Ringkas</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {filteredStudents.length === 0 ? (
+            <div className="bg-white border border-dashed border-slate-300 rounded-xl p-8 text-center text-sm text-slate-500">
+              Tidak ada siswa yang cocok dengan pencarian &ldquo;{studentSearch}&rdquo;.
+            </div>
+          ) : attendanceViewMode === 'grid' ? (
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+              {filteredStudents.map((student, idx) => {
+                const statusMeta =
+                  ATTENDANCE_STATUS_OPTIONS.find((opt) => opt.id === student.status) || ATTENDANCE_STATUS_OPTIONS[0];
+                const nisDisplay = student.nisn || student.nis || '';
+                const initials = String(student.name || 'S')
+                  .trim()
+                  .split(/\s+/)
+                  .slice(0, 2)
+                  .map((w: string) => w[0]?.toUpperCase() || '')
+                  .join('');
+
+                return (
+                  <div
+                    key={student.uid}
+                    className={`rounded-xl overflow-hidden bg-white border border-slate-200/90 shadow-2xs hover:shadow-md transition-all flex flex-col ${statusMeta.cardRing}`}
+                  >
+                    {/* Subtle corporate status accent stripe */}
+                    <div className={`h-1.5 w-full ${statusMeta.bar}`} />
+
+                    {/* Portrait 3:4 Pas-Foto Frame (natural framing, zero tinting) */}
+                    <div className="aspect-[3/4] w-full bg-slate-100 relative overflow-hidden border-b border-slate-100">
+                      {student.photoUrl ? (
+                        <img
+                          src={student.photoUrl}
+                          alt={student.name}
+                          loading="lazy"
+                          className="w-full h-full object-cover object-[50%_20%]"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-b from-slate-50 to-slate-100 text-slate-400">
+                          <div className="w-14 h-14 rounded-full bg-slate-200/80 text-slate-600 font-bold text-lg flex items-center justify-center tracking-wide">
+                            {initials || 'S'}
+                          </div>
+                          <span className="text-[10px] text-slate-400 mt-2 font-medium">Belum ada pas foto</span>
+                        </div>
+                      )}
+
+                      {/* Roll-call index badge */}
+                      <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-slate-900/60 backdrop-blur-xs text-white text-[10px] font-mono font-semibold">
+                        #{idx + 1}
+                      </span>
+
+                      {/* Clean status badge in bottom-left */}
+                      <span
+                        className={`absolute bottom-2 left-2 px-2 py-0.5 rounded-full text-[10px] font-bold border shadow-2xs ${statusMeta.badge}`}
+                      >
+                        {statusMeta.shortLabel}
+                      </span>
+                    </div>
+
+                    {/* Identity & Quick Note Row */}
+                    <div className="px-3 pt-2.5 pb-2 flex-1 flex flex-col justify-between gap-1.5">
+                      <h4
+                        className="font-bold text-slate-900 text-[13px] leading-snug line-clamp-2 min-h-[2.25rem]"
+                        title={student.name}
+                      >
+                        {student.name}
+                      </h4>
+
+                      <div className="flex items-center justify-between gap-1.5 pt-0.5">
+                        <span
+                          className="text-[11px] font-mono text-slate-500 truncate"
+                          title={nisDisplay ? `NISN/NIS: ${nisDisplay}` : 'NISN belum diisi'}
+                        >
+                          {nisDisplay || 'NISN —'}
+                        </span>
+                        {!frozen && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setQuickNoteStudent(student);
+                              setQuickNoteText('');
+                            }}
+                            className="p-1 rounded-md text-slate-400 hover:text-amber-700 hover:bg-amber-50 border border-transparent hover:border-amber-200 transition-colors shrink-0"
+                            title="Tambah Catatan Cepat Siswa"
+                          >
+                            <StickyNote className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Corporate Segmented Attendance Pill Bar */}
+                    <div className="p-1.5 bg-slate-50/90 border-t border-slate-100 grid grid-cols-5 gap-1">
+                      {ATTENDANCE_STATUS_OPTIONS.map((s) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          disabled={frozen}
+                          onClick={() => setStudentStatus(student.uid, s.id)}
+                          title={s.label}
+                          className={`py-1.5 rounded-md text-xs font-bold transition-colors disabled:opacity-60 ${
+                            student.status === s.id ? s.activeBtn : s.idleBtn
+                          }`}
+                        >
+                          {s.id}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            /* Corporate Compact Table Mode (Ideal for large 36+ classes) */
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                      <th className="py-3 px-4 w-12">No</th>
+                      <th className="py-3 px-4">Siswa</th>
+                      <th className="py-3 px-4 text-center">Status Kehadiran</th>
+                      <th className="py-3 px-4 w-24 text-right">Catatan</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-sm">
+                    {filteredStudents.map((student, idx) => {
+                      const nisDisplay = student.nisn || student.nis || 'NISN —';
+                      const initials = String(student.name || 'S')
+                        .trim()
+                        .split(/\s+/)
+                        .slice(0, 2)
+                        .map((w: string) => w[0]?.toUpperCase() || '')
+                        .join('');
+                      return (
+                        <tr key={student.uid} className="hover:bg-slate-50/70 transition-colors">
+                          <td className="py-2.5 px-4 font-mono text-xs text-slate-400">{idx + 1}</td>
+                          <td className="py-2.5 px-4">
+                            <div className="flex items-center gap-3">
+                              <div className="w-9 h-12 rounded-md overflow-hidden border border-slate-200 bg-slate-100 shrink-0 flex items-center justify-center">
+                                {student.photoUrl ? (
+                                  <img
+                                    src={student.photoUrl}
+                                    alt={student.name}
+                                    loading="lazy"
+                                    className="w-full h-full object-cover object-[50%_20%]"
+                                  />
+                                ) : (
+                                  <span className="text-xs font-bold text-slate-500">{initials || 'S'}</span>
+                                )}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="font-semibold text-slate-900 leading-tight">{student.name}</div>
+                                <div className="text-xs font-mono text-slate-500 mt-0.5">{nisDisplay}</div>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-4">
+                            <div className="flex items-center justify-center gap-1.5">
+                              {ATTENDANCE_STATUS_OPTIONS.map((s) => (
+                                <button
+                                  key={s.id}
+                                  type="button"
+                                  disabled={frozen}
+                                  onClick={() => setStudentStatus(student.uid, s.id)}
+                                  title={s.label}
+                                  className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors disabled:opacity-60 ${
+                                    student.status === s.id ? s.activeBtn : s.idleBtn
+                                  }`}
+                                >
+                                  <span className="hidden md:inline">{s.shortLabel}</span>
+                                  <span className="md:hidden">{s.id}</span>
+                                </button>
+                              ))}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-4 text-right">
+                            {!frozen && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setQuickNoteStudent(student);
+                                  setQuickNoteText('');
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 transition-colors"
+                                title="Tambah Catatan Cepat"
+                              >
+                                <StickyNote className="w-3.5 h-3.5" />
+                                <span className="hidden sm:inline">Catat</span>
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       )}
       

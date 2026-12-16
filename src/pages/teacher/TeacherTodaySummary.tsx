@@ -18,6 +18,11 @@ import {
   getTeacherDocumentsResult,
 } from '../../domains/teacher/services';
 import { useTenant } from '../../foundation/tenant/TenantContext';
+import {
+  groupConsecutiveScheduleSessions,
+  isSessionAlreadyLogged,
+  GroupedTeachingSession,
+} from '../../lib/scheduleSessionUtils';
 
 interface TeacherTodaySummaryProps {
   profile: any;
@@ -31,7 +36,7 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
   const { activeTenant } = useTenant();
   const tenantId = activeTenant?.id || '';
 
-  const [todaySchedules, setTodaySchedules] = useState<any[]>([]);
+  const [todaySchedules, setTodaySchedules] = useState<GroupedTeachingSession[]>([]);
   const [completedCount, setCompletedCount] = useState(0);
   const [piketToday, setPiketToday] = useState<{ teacherId: string; teacherName: string } | null>(null);
   const [openAbsencesCount, setOpenAbsencesCount] = useState(0);
@@ -74,19 +79,23 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
       ]);
 
       const allScheds = schedRes.isSuccess ? schedRes.getValue() || [] : [];
-      const myTodayScheds = allScheds
-        .filter((s: any) => s.dayIndex === todayIdx)
-        .sort((a: any, b: any) => (a.periodIndex ?? 0) - (b.periodIndex ?? 0));
-      setTodaySchedules(myTodayScheds);
+      const rawTodayScheds = allScheds.filter((s: any) => s.dayIndex === todayIdx);
+      const groupedToday = groupConsecutiveScheduleSessions(rawTodayScheds);
+      setTodaySchedules(groupedToday);
 
-      // Count how many of today's classes have already been logged
-      const todayLoggedKeys = new Set(
-        attSnap.docs
-          .map((d) => d.data() as any)
-          .filter((a) => String(a.tanggal || a.date || '') === todayIso)
-          .map((a) => `${a.className}::${a.subject}`)
-      );
-      const done = myTodayScheds.filter((s: any) => todayLoggedKeys.has(`${s.className}::${s.subject}`)).length;
+      // Count how many of today's grouped sessions have already been logged
+      const todayLogs = attSnap.docs
+        .map((d) => d.data() as any)
+        .filter((a) => String(a.tanggal || a.date || '') === todayIso);
+
+      const done = groupedToday.filter((session) => {
+        const samePairCount = groupedToday.filter(
+          (other) =>
+            other.className.toLowerCase() === session.className.toLowerCase() &&
+            other.subject.toLowerCase() === session.subject.toLowerCase()
+        ).length;
+        return Boolean(isSessionAlreadyLogged(session, samePairCount, todayLogs));
+      }).length;
       setCompletedCount(done);
 
       if (masterRes.isSuccess && masterRes.getValue()) {
@@ -131,12 +140,14 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
 
   const isMePiketToday = Boolean(piketToday && piketToday.teacherId === profile?.uid);
 
+  const totalTodayJp = todaySchedules.reduce((sum, s) => sum + (s.jpCount || 1), 0);
+
   const openLeaveForm = () => {
     setLeaveSuccess('');
     if (todaySchedules.length > 0) {
       setLeaveClass(todaySchedules[0].className || '');
       setLeaveSubject(todaySchedules[0].subject || '');
-      setLeavePeriod(`Jam ke-${(todaySchedules[0].periodIndex ?? 0) + 1}`);
+      setLeavePeriod(`${todaySchedules[0].periodRangeLabel} (${todaySchedules[0].jpCount} JP)`);
     } else if (schoolClasses.length > 0) {
       setLeaveClass(schoolClasses[0]);
     }
@@ -211,7 +222,7 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
                   {loading
                     ? 'Memuat jadwal...'
                     : todaySchedules.length > 0
-                      ? `${todaySchedules.length} Sesi Mengajar Hari Ini`
+                      ? `${todaySchedules.length} Sesi Mengajar (${totalTodayJp} JP) Hari Ini`
                       : 'Tidak Ada Jadwal KBM Hari Ini'}
                 </h4>
               </div>

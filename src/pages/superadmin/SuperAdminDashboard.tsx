@@ -157,7 +157,8 @@ function SystemSettingsPanel() {
     pinPrincipal: '123456',
     pinTU: '4321',
     pinSuperAdmin: '999999',
-    isAcademicFrozen: false
+    isAcademicFrozen: false,
+    lockStudentProfilePhoto: false
   });
   const [freezeConfirm, setFreezeConfirm] = useState('');
   const [showFreezeModal, setShowFreezeModal] = useState(false);
@@ -288,6 +289,39 @@ function SystemSettingsPanel() {
             <label className="block text-sm font-medium text-gray-700 mb-1">URL Logo Sekolah</label>
             <input type="text" value={settings.schoolLogo} onChange={e => handleChange('schoolLogo', e.target.value)} placeholder="Masukkan URL logo sekolah" className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:ring-blue-500 focus:border-blue-500" />
             <p className="text-xs text-gray-500 mt-1">Gunakan URL gambar valid atau path ke file lokal.</p>
+          </div>
+
+          <div className="pt-2">
+            <div className="flex items-start justify-between gap-4 p-4 rounded-xl border border-slate-200 bg-slate-50/80">
+              <div className="space-y-1">
+                <div className="text-sm font-bold text-slate-900">
+                  Standar Pas Foto Resmi Sekolah (Kunci Foto Profil Siswa)
+                </div>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Jika diaktifkan, pas foto 3×4 siswa hanya dapat diunggah atau diubah oleh <strong>Tata Usaha</strong> (menu Kartu Pelajar) agar foto di Absensi Guru dan Kartu Pelajar seragam. Siswa tetap bisa mengedit nomor HP dan alamat.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean((settings as any).lockStudentProfilePhoto)}
+                onClick={() =>
+                  setSettings((prev) => ({
+                    ...prev,
+                    lockStudentProfilePhoto: !(prev as any).lockStudentProfilePhoto,
+                  }))
+                }
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                  (settings as any).lockStudentProfilePhoto ? 'bg-blue-600' : 'bg-gray-300'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                    (settings as any).lockStudentProfilePhoto ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
           </div>
           
           <div className="pt-4 flex justify-end">
