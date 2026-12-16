@@ -9,8 +9,17 @@ import {
   getExamRooms, getAssessments, getGrades, getClasses, 
   saveExamRoom, deleteExamRoom, getExamSchedules, saveExamSchedule, 
   deleteExamSchedule, publishExamSchedule, getUsersByRoles, getStudents,
-  getMasterCurriculumConfig, getCurriculumConfig
+  getMasterCurriculumConfig, getCurriculumConfig,
+  getAcademicCalendar, updateAcademicCalendar
 } from '../../domains/academic/services';
+import {
+  getCalendarExamPeriods,
+  getEventsOnDate,
+  upsertExamDateIntoCalendar,
+  inferGradesFromClassList,
+  formatSingleIsoToId,
+  formatAffectedGradesLabel,
+} from '../../lib/academicCalendarUtils';
 import { useVirtualMode } from '../../contexts/VirtualModeContext';
 import { useTenant } from '../../foundation/tenant/TenantContext';
 import { usePeriod } from '../../contexts/PeriodContext';
@@ -1310,6 +1319,10 @@ function ExamSchedulesManager({
   const [rooms, setRooms] = useState<ExamRoom[]>([]);
   const [teachers, setTeachers] = useState<any[]>([]);
   const [subjectsList, setSubjectsList] = useState<string[]>(STANDARD_EXAM_SUBJECTS);
+  const [calendarEvents, setCalendarEvents] = useState<any[]>([]);
+  const [syncToCalendarOnPublish, setSyncToCalendarOnPublish] = useState<boolean>(true);
+  const [syncGradeScope, setSyncGradeScope] = useState<'ALL' | 'AUTO'>('AUTO');
+  const [calendarSyncNotice, setCalendarSyncNotice] = useState<string>('');
   const [loading, setLoading] = useState(true);
 
   // Form State
@@ -1338,6 +1351,16 @@ function ExamSchedulesManager({
       }
       const sc = await getExamSchedules(tenantId || undefined);
       setSchedules(sc || []);
+
+      // 1b. Fetch Academic Calendar for holiday validation & exam period shortcuts
+      try {
+        const calRes = await getAcademicCalendar(tenantId || undefined);
+        if (calRes.isSuccess && Array.isArray(calRes.getValue()?.academic_calendar)) {
+          setCalendarEvents(calRes.getValue()!.academic_calendar);
+        }
+      } catch (e) {
+        console.warn('Could not fetch academic calendar for exam panel:', e);
+      }
 
       // 2. Fetch Strictly REAL Teachers from Database & System (No fake fallback dummy data)
       const teacherMap = new Map<string, any>();
@@ -1535,6 +1558,16 @@ function ExamSchedulesManager({
       }
     }
 
+    // Holiday conflict guard from Academic Calendar
+    const dateCalEvents = getEventsOnDate(calendarEvents, date);
+    const holidayConflict = dateCalEvents.find((ev) => ev.eventType === 'HOLIDAY');
+    if (holidayConflict) {
+      const proceedHoliday = window.confirm(
+        `Peringatan Kalender Akademik: Tanggal ${formatSingleIsoToId(date)} tercatat sebagai Libur Resmi ("${holidayConflict.description}").\n\nTetap simpan jadwal ujian pada tanggal ini?`
+      );
+      if (!proceedHoliday) return;
+    }
+
     const targetRooms = applyToAllRooms ? rooms : rooms.filter(r => r.id === targetRoomId);
 
     if (targetRooms.length === 0) {
@@ -1575,14 +1608,95 @@ function ExamSchedulesManager({
     }
   };
 
+  const syncPublishedExamDatesToCalendar = async (publishedSchedules: ExamSchedule[]) => {
+    if (!syncToCalendarOnPublish || publishedSchedules.length === 0) return;
+    try {
+      const calRes = await getAcademicCalendar(tenantId || undefined);
+      let currentCal: any[] =
+        calRes.isSuccess && Array.isArray(calRes.getValue()?.academic_calendar)
+          ? calRes.getValue()!.academic_calendar
+          : [...calendarEvents];
+
+      const uniqueDates = Array.from(new Set(publishedSchedules.map((s) => s.date).filter(Boolean)));
+      let addedCount = 0;
+
+      for (const isoDate of uniqueDates) {
+        let affectedGrades: string[] = ['ALL'];
+        if (syncGradeScope === 'AUTO') {
+          const dayRoomIds = new Set(
+            publishedSchedules.filter((s) => s.date === isoDate).map((s) => s.roomId)
+          );
+          const dayClasses = rooms
+            .filter((r) => dayRoomIds.has(String(r.id)))
+            .flatMap((r) => (r.students || []).map((st: any) => String(st.className || '')).filter(Boolean));
+          const inferred = inferGradesFromClassList(dayClasses);
+          // If only 1 or 2 specific grades participate (e.g. Grade XII Final Exam), scope specifically to them
+          if (inferred.length > 0 && inferred.length < 3) {
+            affectedGrades = inferred;
+          }
+        }
+
+        const semLabel = viewingSemester?.name ? ` (${viewingSemester.name})` : '';
+        const merged = upsertExamDateIntoCalendar(currentCal, {
+          isoDate,
+          examTitle: `Pelaksanaan Ujian / Asesmen${semLabel}`,
+          affectedGrades,
+        });
+        if (merged.added) {
+          currentCal = merged.events;
+          addedCount++;
+        }
+      }
+
+      if (addedCount > 0) {
+        await updateAcademicCalendar({ academic_calendar: currentCal }, tenantId || undefined);
+        setCalendarEvents(currentCal);
+        setCalendarSyncNotice(
+          `${addedCount} tanggal ujian otomatis disinkronkan ke Kalender Akademik (Pekan Ujian / Non-KBM).`
+        );
+        setTimeout(() => setCalendarSyncNotice(''), 5000);
+      }
+    } catch (syncErr) {
+      console.warn('Exam calendar sync warning:', syncErr);
+    }
+  };
+
   const handlePublish = async (id: string) => {
     if (!confirm('Setelah diterbitkan, jadwal ini akan aktif dan muncul di Berita Acara & Jadwal Guru Pengawas. Lanjutkan?')) return;
     try {
+      const targetSched = schedules.find((s) => s.id === id);
       await publishExamSchedule(id);
+      if (targetSched) {
+        await syncPublishedExamDatesToCalendar([targetSched]);
+      }
       fetchData();
     } catch (e) {
       console.error(e);
       alert('Gagal menerbitkan jadwal.');
+    }
+  };
+
+  const handlePublishDay = async (dateStr: string) => {
+    const drafts = schedules.filter((s) => s.date === dateStr && s.status === 'draft');
+    if (drafts.length === 0) return;
+    if (
+      !confirm(
+        `Terbitkan seluruh ${drafts.length} sesi ujian pada ${formatSingleIsoToId(dateStr)} sekaligus${
+          syncToCalendarOnPublish ? ' dan sinkronkan ke Kalender Akademik' : ''
+        }?`
+      )
+    ) {
+      return;
+    }
+    try {
+      for (const s of drafts) {
+        if (s.id) await publishExamSchedule(s.id);
+      }
+      await syncPublishedExamDatesToCalendar(drafts);
+      fetchData();
+    } catch (e) {
+      console.error(e);
+      alert('Gagal menerbitkan sebagian jadwal ujian.');
     }
   };
 
@@ -1619,6 +1733,11 @@ function ExamSchedulesManager({
     )
   ).sort() as string[];
 
+  const calendarExamPeriods = getCalendarExamPeriods(calendarEvents);
+  const selectedDateCalEvents = getEventsOnDate(calendarEvents, date);
+  const selectedDateHoliday = selectedDateCalEvents.find((ev) => ev.eventType === 'HOLIDAY');
+  const selectedDateExamEvent = selectedDateCalEvents.find((ev) => ev.eventType === 'EXAM');
+
   return (
     <div className="grid grid-cols-1 xl:grid-cols-12 gap-6" id="exam-schedules-manager">
       {/* Left Column: Form Multi-Session Schedule Builder */}
@@ -1637,6 +1756,44 @@ function ExamSchedulesManager({
         </div>
 
         <div className="space-y-4">
+          {/* Acuan Periode Ujian dari Kalender Akademik */}
+          {calendarExamPeriods.length > 0 && (
+            <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2">
+              <div className="text-xs font-bold text-amber-950 flex items-center gap-1.5">
+                <CalendarDays className="w-4 h-4 text-amber-700" />
+                Acuan Periode Ujian dari Kalender Akademik (Klik Tanggal untuk Pilih Cepat)
+              </div>
+              <div className="space-y-2">
+                {calendarExamPeriods.map((period, idx) => (
+                  <div key={idx} className="bg-white/90 border border-amber-200/80 rounded-lg p-2.5 space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
+                      <span className="font-bold text-gray-900">{period.description}</span>
+                      <span className="text-[11px] font-medium text-amber-800 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200">
+                        {period.displayRangeId} • {formatAffectedGradesLabel(period.affectedGrades)}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {period.dates.slice(0, 12).map((iso) => (
+                        <button
+                          key={iso}
+                          type="button"
+                          onClick={() => setDate(iso)}
+                          className={`px-2 py-0.5 rounded text-[11px] font-mono font-semibold border transition-colors ${
+                            date === iso
+                              ? 'bg-blue-600 text-white border-blue-600'
+                              : 'bg-gray-50 hover:bg-blue-50 text-gray-700 border-gray-200'
+                          }`}
+                        >
+                          {formatSingleIsoToId(iso)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Tanggal & Ruangan Target */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
@@ -1669,6 +1826,27 @@ function ExamSchedulesManager({
               </select>
             </div>
           </div>
+
+          {selectedDateHoliday && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <div>
+                <strong>Peringatan Bentrok Libur Kalender:</strong> Tanggal{' '}
+                <span className="font-mono font-bold">{formatSingleIsoToId(date)}</span> tercatat sebagai{' '}
+                <strong>{selectedDateHoliday.description}</strong>. Sebaiknya pilih hari efektif lain.
+              </div>
+            </div>
+          )}
+
+          {!selectedDateHoliday && selectedDateExamEvent && (
+            <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>
+                Sesuai Kalender Akademik: <strong>{selectedDateExamEvent.description}</strong> (
+                {formatAffectedGradesLabel(selectedDateExamEvent.affectedGrades)}).
+              </span>
+            </div>
+          )}
 
           {/* Opsi Terapkan ke Semua Ruangan */}
           <div className="flex items-center justify-between p-2.5 bg-gray-50 rounded-xl border border-gray-200">
@@ -1930,6 +2108,42 @@ function ExamSchedulesManager({
           )}
         </div>
 
+        {/* Pengaturan Sinkronisasi Publikasi ke Kalender Akademik */}
+        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <label className="flex items-start gap-2 text-xs text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={syncToCalendarOnPublish}
+              onChange={(e) => setSyncToCalendarOnPublish(e.target.checked)}
+              className="mt-0.5 w-4 h-4 rounded text-blue-600 border-slate-300"
+            />
+            <span>
+              <strong className="text-slate-900">Sinkronkan ke Kalender saat Terbitkan</strong>
+              <span className="block text-[11px] text-slate-500">
+                Otomatis tandai sebagai Pekan Ujian (Non-KBM) agar guru langsung masuk Mode Pengawas &amp; JP Prota akurat.
+              </span>
+            </span>
+          </label>
+          {syncToCalendarOnPublish && (
+            <select
+              value={syncGradeScope}
+              onChange={(e) => setSyncGradeScope(e.target.value as 'ALL' | 'AUTO')}
+              className="text-xs font-semibold border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white text-slate-800 shrink-0"
+              title="Cakupan tingkat kelas untuk penangguhan KBM reguler"
+            >
+              <option value="AUTO">Cakupan: Otomatis Sesuai Peserta Ruangan</option>
+              <option value="ALL">Cakupan: Semua Kelas (Serentak)</option>
+            </select>
+          )}
+        </div>
+
+        {calendarSyncNotice && (
+          <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{calendarSyncNotice}</span>
+          </div>
+        )}
+
         {Object.keys(grouped).length === 0 ? (
           <div className="bg-white border-2 border-dashed border-gray-200 rounded-2xl p-12 text-center space-y-3">
             <div className="w-12 h-12 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center mx-auto">
@@ -1952,9 +2166,20 @@ function ExamSchedulesManager({
                       {new Date(d).toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
                     </h4>
                   </div>
-                  <span className="text-xs font-semibold text-gray-500 bg-white px-2 py-0.5 rounded-md border border-gray-200">
-                    {grouped[d].length} Sesi
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-semibold text-gray-500 bg-white px-2 py-0.5 rounded-md border border-gray-200">
+                      {grouped[d].length} Sesi
+                    </span>
+                    {grouped[d].some((s) => s.status === 'draft') && (
+                      <button
+                        type="button"
+                        onClick={() => handlePublishDay(d)}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition-colors"
+                      >
+                        Terbitkan Semua ({grouped[d].filter((s) => s.status === 'draft').length})
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <div className="divide-y divide-gray-100">
                   {grouped[d]

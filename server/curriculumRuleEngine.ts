@@ -347,12 +347,47 @@ export async function computePrecisionEffectiveJP(params: {
     }
   };
 
+  const extractGradePrefix = (cls: string): string => {
+    const clean = String(cls || '').toUpperCase().replace(/^KELAS\s+/i, '').trim();
+    if (/^(XII|12)\b|^12[-_\s]|^XII[-_\s]/.test(clean)) return 'XII';
+    if (/^(XI|11)\b|^11[-_\s]|^XI[-_\s]/.test(clean)) return 'XI';
+    if (/^(X|10)\b|^10[-_\s]|^X[-_\s]/.test(clean)) return 'X';
+    if (/^(IX|9)\b|^9[-_\s]|^IX[-_\s]/.test(clean)) return 'IX';
+    if (/^(VIII|8)\b|^8[-_\s]|^VIII[-_\s]/.test(clean)) return 'VIII';
+    if (/^(VII|7)\b|^7[-_\s]|^VII[-_\s]/.test(clean)) return 'VII';
+    if (/^(VI|6)\b|^6[-_\s]|^VI[-_\s]/.test(clean)) return 'VI';
+    return '';
+  };
+
+  const targetClassGrade = extractGradePrefix(params.className);
+  const targetClassUpper = String(params.className || '').trim().toUpperCase();
+
   for (const ev of calendarEvents) {
     const desc = String(ev?.description || '');
-    const isNonEffective =
-      Boolean(ev?.isHoliday) ||
-      /libur|cuti|rapor|pas|sas|pts|sts|ujian|asesmen akhir|mpla|mpls/i.test(desc);
+    const evType = ev?.eventType;
+    let isNonEffective = false;
+    if (typeof ev?.suspendKbm === 'boolean') {
+      isNonEffective = ev.suspendKbm;
+    } else if (evType === 'HOLIDAY' || evType === 'EXAM') {
+      isNonEffective = true;
+    } else if (evType === 'INFO') {
+      isNonEffective = false;
+    } else {
+      isNonEffective =
+        Boolean(ev?.isHoliday) ||
+        /libur|cuti|rapor|pas|sas|pts|sts|kts|asat|ujian|asesmen akhir|mpla|mpls/i.test(desc);
+    }
     if (!isNonEffective) continue;
+
+    // Respect per-grade scope (e.g., Grade XII Final Exam only deducts JP for Grade XII classes!)
+    const grades: string[] = Array.isArray(ev?.affectedGrades)
+      ? ev.affectedGrades.map((g: any) => String(g || '').trim().toUpperCase()).filter(Boolean)
+      : [];
+    if (grades.length > 0 && !grades.includes('ALL') && targetClassUpper) {
+      const affectsThisClass = grades.some((g) => g === targetClassGrade || g === targetClassUpper);
+      if (!affectsThisClass) continue;
+    }
+
     const rawDate = String(ev?.date || '').trim();
     if (!rawDate) continue;
     if (rawDate.includes(' to ')) {

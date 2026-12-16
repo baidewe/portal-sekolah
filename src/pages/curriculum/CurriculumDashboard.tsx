@@ -21,6 +21,14 @@ import SupervisorDashboardTab from '../admin/supervision/SupervisorDashboardTab'
 import { exportToCSV } from '../../lib/exportUtils';
 import SetupChecklistWidget from '../../components/onboarding/SetupChecklistWidget';
 import { useTenant } from '../../foundation/tenant/TenantContext';
+import {
+  CalendarEventType,
+  CALENDAR_EVENT_TYPE_META,
+  GRADE_SCOPE_OPTIONS,
+  formatCalendarDateToIndonesian,
+  normalizeCalendarDateToIso,
+  normalizeCalendarEvent,
+} from '../../lib/academicCalendarUtils';
 
 interface Teacher {
   uid: string;
@@ -2904,10 +2912,14 @@ function KalenderAkademikPanel({ isReadOnly = false }: { isReadOnly?: boolean })
 
       if (data?.success && Array.isArray(data.events)) {
         setEvents(
-          data.events.map((ev: any) => ({
-            ...ev,
-            date: formatCalendarDateToIndonesian(ev?.date || ''),
-          }))
+          data.events.map((ev: any) => {
+            const norm = normalizeCalendarEvent(ev);
+            return {
+              ...norm,
+              date: formatCalendarDateToIndonesian(norm.date),
+              source: 'ai',
+            };
+          })
         );
         setStatus('success');
       } else {
@@ -2920,51 +2932,35 @@ function KalenderAkademikPanel({ isReadOnly = false }: { isReadOnly?: boolean })
     }
   };
 
-  const formatSingleIsoToId = (d: string): string => {
-    const m = String(d || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    if (!m) return String(d || '').trim();
-    return `${m[3]}-${m[2]}-${m[1]}`;
-  };
-
-  const formatCalendarDateToIndonesian = (raw: string): string => {
-    const text = String(raw || '').trim();
-    if (!text) return '';
-    const rangeMatch = text.match(/^(\d{4}-\d{2}-\d{2})\s+(?:to|s\/d|-)\s+(\d{4}-\d{2}-\d{2})$/i);
-    if (rangeMatch) {
-      return `${formatSingleIsoToId(rangeMatch[1])} s/d ${formatSingleIsoToId(rangeMatch[2])}`;
-    }
-    return formatSingleIsoToId(text);
-  };
-
-  const parseSingleIdToIso = (d: string): string => {
-    const trimmed = String(d || '').trim();
-    const idMatch = trimmed.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
-    if (idMatch) {
-      const dd = idMatch[1].padStart(2, '0');
-      const mm = idMatch[2].padStart(2, '0');
-      return `${idMatch[3]}-${mm}-${dd}`;
-    }
-    return trimmed;
-  };
-
-  const normalizeCalendarDateToIso = (raw: string): string => {
-    const text = String(raw || '').trim();
-    if (!text) return '';
-    const rangeMatch = text.match(/^(\d{1,2}[-/]\d{1,2}[-/]\d{4}|\d{4}-\d{2}-\d{2})\s+(?:s\/d|sd|to|sampai|-)\s+(\d{1,2}[-/]\d{1,2}[-/]\d{4}|\d{4}-\d{2}-\d{2})$/i);
-    if (rangeMatch) {
-      return `${parseSingleIdToIso(rangeMatch[1])} to ${parseSingleIdToIso(rangeMatch[2])}`;
-    }
-    return parseSingleIdToIso(text);
-  };
-
   const handleEventChange = (index: number, field: string, value: any) => {
     const newEvents = [...events];
-    newEvents[index] = { ...newEvents[index], [field]: value };
+    const current = { ...newEvents[index], [field]: value };
+    if (field === 'eventType') {
+      const nextType = value as CalendarEventType;
+      current.eventType = nextType;
+      current.isHoliday = nextType === 'HOLIDAY';
+      current.suspendKbm = CALENDAR_EVENT_TYPE_META[nextType].defaultSuspendKbm;
+      if (nextType === 'HOLIDAY' || nextType === 'INFO') {
+        current.affectedGrades = ['ALL'];
+      }
+    }
+    newEvents[index] = current;
     setEvents(newEvents);
   };
   
   const addEvent = () => {
-    setEvents([...events, { date: '', description: '', isHoliday: false }]);
+    setEvents([
+      ...events,
+      {
+        date: '',
+        description: '',
+        eventType: 'INFO',
+        isHoliday: false,
+        suspendKbm: false,
+        affectedGrades: ['ALL'],
+        source: 'manual',
+      },
+    ]);
   };
   
   const removeEvent = (index: number) => {
@@ -2978,11 +2974,22 @@ function KalenderAkademikPanel({ isReadOnly = false }: { isReadOnly?: boolean })
     setLoading(true);
     setSaveMessage('');
     try {
-      // Persist canonical ISO YYYY-MM-DD / YYYY-MM-DD to YYYY-MM-DD so all backend & JP calendar checks remain 100% consistent
-      const normalizedEvents = events.map((ev) => ({
-        ...ev,
-        date: normalizeCalendarDateToIso(ev.date),
-      }));
+      // Persist canonical ISO dates & structured 4-type metadata (backward-compatible with `isHoliday`)
+      const normalizedEvents = events.map((ev) => {
+        const norm = normalizeCalendarEvent({
+          ...ev,
+          date: normalizeCalendarDateToIso(ev.date),
+        });
+        return {
+          date: norm.date,
+          description: norm.description,
+          eventType: norm.eventType,
+          suspendKbm: norm.suspendKbm,
+          isHoliday: norm.eventType === 'HOLIDAY',
+          affectedGrades: norm.affectedGrades,
+          ...(ev.source ? { source: ev.source } : {}),
+        };
+      });
       const res = await updateAcademicCalendar({ academic_calendar: normalizedEvents }, activeTenant?.id);
       if (res.isFailure) throw new Error(res.getError());
       setSaveMessage("Berhasil disimpan!");
@@ -3001,10 +3008,13 @@ function KalenderAkademikPanel({ isReadOnly = false }: { isReadOnly?: boolean })
       const res = await getAcademicCalendar(activeTenant?.id);
       if (res.isSuccess && res.getValue()?.academic_calendar) {
         setEvents(
-          res.getValue()!.academic_calendar.map((ev: any) => ({
-            ...ev,
-            date: formatCalendarDateToIndonesian(ev?.date || ''),
-          }))
+          res.getValue()!.academic_calendar.map((ev: any) => {
+            const norm = normalizeCalendarEvent(ev);
+            return {
+              ...norm,
+              date: formatCalendarDateToIndonesian(norm.date),
+            };
+          })
         );
       }
       setLoading(false);
@@ -3067,44 +3077,128 @@ function KalenderAkademikPanel({ isReadOnly = false }: { isReadOnly?: boolean })
 
       {events.length > 0 && (
         <div className="bg-white border border-gray-200 rounded-xl p-6">
-          <div className="flex justify-between items-center mb-4">
-            <h4 className="font-bold text-gray-900">Hasil Analisis & Editor Agenda</h4>
-            <button onClick={addEvent} className="text-sm font-medium text-blue-600 flex items-center hover:text-blue-700">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+            <div>
+              <h4 className="font-bold text-gray-900">Hasil Analisis &amp; Editor Agenda</h4>
+              <div className="flex flex-wrap gap-1.5 mt-1.5">
+                {(['HOLIDAY', 'EXAM', 'ACTIVITY', 'INFO'] as CalendarEventType[]).map((t) => {
+                  const cnt = events.filter((e) => (e.eventType || normalizeCalendarEvent(e).eventType) === t).length;
+                  return (
+                    <span
+                      key={t}
+                      className={`text-[11px] font-semibold px-2 py-0.5 rounded-full border ${CALENDAR_EVENT_TYPE_META[t].badgeClass}`}
+                    >
+                      {CALENDAR_EVENT_TYPE_META[t].shortLabel}: {cnt}
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={isReadOnly}
+              onClick={addEvent}
+              className="text-sm font-medium text-blue-600 flex items-center hover:text-blue-700 disabled:opacity-50 shrink-0"
+            >
               <Plus className="w-4 h-4 mr-1" /> Tambah Agenda
             </button>
           </div>
           
-          <div className="space-y-3">
-            {events.map((ev, idx) => (
-              <div key={idx} className="flex flex-col sm:flex-row gap-2.5 sm:items-center">
-                <input 
-                  type="text" 
-                  value={ev.date}
-                  onChange={e => handleEventChange(idx, 'date', e.target.value)}
-                  placeholder="DD-MM-YYYY (atau DD-MM-YYYY s/d DD-MM-YYYY)"
-                  className="w-full sm:w-64 border border-gray-300 rounded-lg px-3 py-2 text-sm font-mono outline-none focus:border-blue-500"
-                />
-                <input 
-                  type="text" 
-                  value={ev.description}
-                  onChange={e => handleEventChange(idx, 'description', e.target.value)}
-                  placeholder="Deskripsi Kegiatan"
-                  className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-blue-500"
-                />
-                <label className="flex items-center space-x-2 text-sm text-gray-700 bg-gray-50 px-3 py-2 rounded-lg border border-gray-200 cursor-pointer hover:bg-gray-100">
+          <div className="space-y-2.5">
+            {events.map((ev, idx) => {
+              const evType: CalendarEventType = ev.eventType || normalizeCalendarEvent(ev).eventType;
+              const currentGrade =
+                Array.isArray(ev.affectedGrades) && ev.affectedGrades.length > 0 ? ev.affectedGrades[0] : 'ALL';
+              const showGradeScope = evType === 'EXAM' || evType === 'ACTIVITY';
+
+              return (
+                <div
+                  key={idx}
+                  className="flex flex-col lg:flex-row gap-2 lg:items-center p-2.5 rounded-xl border border-gray-200/80 bg-gray-50/40"
+                >
                   <input 
-                    type="checkbox" 
-                    checked={!!ev.isHoliday}
-                    onChange={e => handleEventChange(idx, 'isHoliday', e.target.checked)}
-                    className="w-4 h-4 text-blue-600 rounded border-gray-300 focus:ring-blue-500"
+                    type="text" 
+                    value={ev.date}
+                    disabled={isReadOnly}
+                    onChange={e => handleEventChange(idx, 'date', e.target.value)}
+                    placeholder="DD-MM-YYYY (atau DD-MM-YYYY s/d DD-MM-YYYY)"
+                    className="w-full lg:w-56 border border-gray-300 rounded-lg px-3 py-2 text-xs font-mono bg-white outline-none focus:border-blue-500"
                   />
-                  <span>Libur KBM</span>
-                </label>
-                <button onClick={() => removeEvent(idx)} className="p-2 text-red-500 hover:bg-red-50 rounded-lg">
-                  <Trash2 className="w-5 h-5" />
-                </button>
-              </div>
-            ))}
+                  <input 
+                    type="text" 
+                    value={ev.description}
+                    disabled={isReadOnly}
+                    onChange={e => handleEventChange(idx, 'description', e.target.value)}
+                    placeholder="Deskripsi Kegiatan"
+                    className="flex-1 min-w-[180px] border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white outline-none focus:border-blue-500"
+                  />
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <select
+                      value={evType}
+                      disabled={isReadOnly}
+                      onChange={(e) => handleEventChange(idx, 'eventType', e.target.value)}
+                      className={`text-xs font-semibold rounded-lg px-2.5 py-2 border outline-none cursor-pointer ${CALENDAR_EVENT_TYPE_META[evType].badgeClass}`}
+                    >
+                      <option value="HOLIDAY">Libur Resmi / Cuti</option>
+                      <option value="EXAM">Pekan Ujian / Asesmen</option>
+                      <option value="ACTIVITY">Kegiatan Non-KBM</option>
+                      <option value="INFO">Info (KBM Normal)</option>
+                    </select>
+
+                    {showGradeScope && (
+                      <select
+                        value={currentGrade}
+                        disabled={isReadOnly}
+                        onChange={(e) => handleEventChange(idx, 'affectedGrades', [e.target.value])}
+                        title="Cakupan tingkat kelas yang terdampak agenda ini"
+                        className="text-xs font-medium rounded-lg px-2.5 py-2 border border-gray-300 bg-white text-gray-700 outline-none focus:border-blue-500"
+                      >
+                        {GRADE_SCOPE_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    {evType === 'ACTIVITY' && (
+                      <label
+                        className="flex items-center gap-1.5 text-xs text-gray-700 bg-white px-2.5 py-2 rounded-lg border border-gray-200 cursor-pointer"
+                        title="Centang jika kegiatan ini menangguhkan KBM reguler dan memotong JP efektif"
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={isReadOnly}
+                          checked={Boolean(ev.suspendKbm)}
+                          onChange={(e) => handleEventChange(idx, 'suspendKbm', e.target.checked)}
+                          className="w-3.5 h-3.5 text-indigo-600 rounded border-gray-300"
+                        />
+                        <span>Potong KBM</span>
+                      </label>
+                    )}
+
+                    {ev.source === 'exam_sync' && (
+                      <span
+                        className="text-[10px] font-bold px-2 py-1 rounded bg-amber-100 text-amber-800 border border-amber-200"
+                        title="Tersinkron otomatis dari publikasi Manajemen Ujian"
+                      >
+                        Sync Ujian
+                      </span>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={isReadOnly}
+                      onClick={() => removeEvent(idx)}
+                      className="p-2 text-red-500 hover:bg-red-50 rounded-lg disabled:opacity-40"
+                      title="Hapus agenda"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
 
           <div className="mt-6 flex justify-end items-center space-x-4">

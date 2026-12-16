@@ -1,6 +1,7 @@
 import React from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
+import { useVirtualMode } from '../contexts/VirtualModeContext';
 import { useTenant } from '../foundation/tenant/TenantContext';
 import StudentDashboard from './student/StudentDashboard';
 import TeacherDashboard from './teacher/TeacherDashboard';
@@ -17,7 +18,8 @@ import { OnboardingProvider } from '../contexts/OnboardingContext';
 import SchoolOnboardingWizard from '../components/onboarding/SchoolOnboardingWizard';
 
 export default function DashboardRouter() {
-  const { profile, activeRole, hasPermission } = useAuth();
+  const { profile, activeRole } = useAuth();
+  const { isVirtualMode } = useVirtualMode();
   const { activeTenant, loading } = useTenant();
   
   if (!profile) return <Navigate to="/setup-profile" replace />;
@@ -47,60 +49,64 @@ export default function DashboardRouter() {
     );
   }
 
+  // Scope React subtree key to effective user + role + sandbox mode so switching Virtual Persona
+  // guarantees 100% clean state isolation with zero leftover tabs/homeroom/student selections.
+  const dashboardIdentityKey = `${profile.uid}_${activeRole || 'none'}_${isVirtualMode ? 'virtual' : 'live'}`;
+
   const getDashboardByRole = () => {
     switch (activeRole) {
       case 'student': 
         return (
-          <PermissionGuard permission="dashboard:access" fallback={<div>Akses Ditolak</div>}>
+          <PermissionGuard key={dashboardIdentityKey} permission="dashboard:access" fallback={<div>Akses Ditolak</div>}>
             <ModuleGuard moduleCode="student"><StudentDashboard /></ModuleGuard>
           </PermissionGuard>
         );
       case 'teacher': 
         return (
-          <PermissionGuard permission="dashboard:access" fallback={<div>Akses Ditolak</div>}>
+          <PermissionGuard key={dashboardIdentityKey} permission="dashboard:access" fallback={<div>Akses Ditolak</div>}>
             <ModuleGuard moduleCode="teacher"><TeacherDashboard /></ModuleGuard>
           </PermissionGuard>
         );
       case 'curriculum': 
         return (
-          <PermissionGuard permission="dashboard:access" fallback={<div>Akses Ditolak</div>}>
+          <PermissionGuard key={dashboardIdentityKey} permission="dashboard:access" fallback={<div>Akses Ditolak</div>}>
             <ModuleGuard moduleCode="academic"><CurriculumDashboard /></ModuleGuard>
           </PermissionGuard>
         );
       case 'admin':
         return (
-          <PermissionGuard permission="dashboard:access" fallback={<div>Akses Ditolak</div>}>
+          <PermissionGuard key={dashboardIdentityKey} permission="dashboard:access" fallback={<div>Akses Ditolak</div>}>
             <ModuleGuard moduleCode="admin"><AdminDashboard /></ModuleGuard>
           </PermissionGuard>
         );
       case 'admission_staff':
         return (
-          <PermissionGuard permission="dashboard:access" fallback={<div>Akses Ditolak</div>}>
+          <PermissionGuard key={dashboardIdentityKey} permission="dashboard:access" fallback={<div>Akses Ditolak</div>}>
             <ModuleGuard moduleCode="admission"><AdminDashboard /></ModuleGuard>
           </PermissionGuard>
         );
       case 'tu': 
         return (
-          <PermissionGuard permission="dashboard:access" fallback={<div>Akses Ditolak</div>}>
+          <PermissionGuard key={dashboardIdentityKey} permission="dashboard:access" fallback={<div>Akses Ditolak</div>}>
             <ModuleGuard moduleCode="tu"><TUDashboard /></ModuleGuard>
           </PermissionGuard>
         );
       case 'parent': 
          return (
-          <PermissionGuard permission="dashboard:access" fallback={<div>Akses Ditolak</div>}>
+          <PermissionGuard key={dashboardIdentityKey} permission="dashboard:access" fallback={<div>Akses Ditolak</div>}>
             <ModuleGuard moduleCode="parent"><ParentDashboard /></ModuleGuard>
           </PermissionGuard>
         );
 
       case 'bendahara': 
         return (
-          <PermissionGuard permission="dashboard:access" fallback={<div>Akses Ditolak</div>}>
+          <PermissionGuard key={dashboardIdentityKey} permission="dashboard:access" fallback={<div>Akses Ditolak</div>}>
             <ModuleGuard moduleCode="finance"><BendaharaDashboard /></ModuleGuard>
           </PermissionGuard>
         );
       case 'super_admin':
       case 'platform_admin':
-        return <SuperAdminDashboard />;
+        return <SuperAdminDashboard key={dashboardIdentityKey} />;
 
       default: return <div>Role not recognized</div>;
     }

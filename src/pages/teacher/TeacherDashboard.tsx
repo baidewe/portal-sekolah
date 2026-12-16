@@ -24,6 +24,12 @@ import {
   formatSessionOptionLabel,
   isSessionAlreadyLogged,
 } from '../../lib/scheduleSessionUtils';
+import {
+  getEventsOnDate,
+  doesEventAffectClass,
+  formatAffectedGradesLabel,
+  NormalizedCalendarEvent,
+} from '../../lib/academicCalendarUtils';
 import { getAcademicCalendar, getExamSchedules, getAssessments, saveAssessment, saveGrade } from '../../domains/academic/services';
 import { isAcademicFrozen } from '../../domains/academic/freezeService';
 import { useVirtualMode } from '../../contexts/VirtualModeContext';
@@ -38,17 +44,30 @@ export default function TeacherDashboard() {
   const [homeroomClass, setHomeroomClass] = useState<string | null>(null);
 
   React.useEffect(() => { 
+    let cancelled = false;
+    setHomeroomClass(null);
     (async () => { 
       const {isAcademicFrozen} = await import('../../domains/academic/freezeService'); 
-      setFrozen(await isAcademicFrozen()); 
+      const isFrz = await isAcademicFrozen();
+      if (cancelled) return;
+      setFrozen(isFrz); 
       
       const masterRes = await getCurriculumMasterResult();
-      if (masterRes.isSuccess && masterRes.getValue()?.homeroomTeachers) {
-        const ht = masterRes.getValue()!.homeroomTeachers!.find((h: any) => h.teacherId === profile?.uid);
-        if (ht) setHomeroomClass(ht.className);
+      if (cancelled) return;
+      const homerooms = masterRes.isSuccess && Array.isArray(masterRes.getValue()?.homeroomTeachers)
+        ? masterRes.getValue()!.homeroomTeachers!
+        : [];
+      const ht = homerooms.find((h: any) => h.teacherId === profile?.uid);
+      const nextHomeroom = ht?.className || null;
+      setHomeroomClass(nextHomeroom);
+      if (!nextHomeroom) {
+        setActiveTab((prev) => (prev === 'walikelas' ? 'absensi' : prev));
       }
     })(); 
-  }, [profile?.uid]);
+    return () => {
+      cancelled = true;
+    };
+  }, [profile?.uid, isVirtualMode]);
 
   const tabs = [
     { id: 'absensi', label: 'Absensi & Jurnal', icon: <Users className="w-5 h-5" /> },
@@ -147,6 +166,7 @@ function AbsensiPanel({ profile, frozen }: any) {
   const [studentSearch, setStudentSearch] = useState('');
   const [showReminder, setShowReminder] = useState(true);
   const [holidayName, setHolidayName] = useState<string | null>(null);
+  const [todayCalendarEvents, setTodayCalendarEvents] = useState<NormalizedCalendarEvent[]>([]);
   
   const [todaySchedules, setTodaySchedules] = useState<any[]>([]);
   const [todayExamSchedules, setTodayExamSchedules] = useState<any[]>([]);
@@ -190,75 +210,65 @@ function AbsensiPanel({ profile, frozen }: any) {
     if (!profile?.uid) return;
     const fetchSchedulesAndDetect = async () => {
       try {
-        // Cek kalender akademik untuk hari libur KBM
-        const calRes = await getAcademicCalendar();
-        if (calRes.isSuccess && calRes.getValue()?.academic_calendar) {
-          const events = calRes.getValue()!.academic_calendar;
-          const curr = new Date();
-          const yyyy = curr.getFullYear();
-          const mm = String(curr.getMonth() + 1).padStart(2, '0');
-          const dd = String(curr.getDate()).padStart(2, '0');
-          const dateStr = `${yyyy}-${mm}-${dd}`;
-          
-          let foundHoliday = null;
-          for (const ev of events) {
-            if (ev.isHoliday) {
-              if (ev.date === dateStr) {
-                foundHoliday = ev.description; break;
-              }
-              if (ev.date.includes(' to ')) {
-                const [start, end] = ev.date.split(' to ');
-                if (dateStr >= start && dateStr <= end) {
-                  foundHoliday = ev.description; break;
-                }
-              }
-            }
-          }
-          if (foundHoliday) {
-            setHolidayName(foundHoliday);
-            setLoading(false);
-            return; // Berhenti eksekusi jadwal jika libur
-          }
-        }
-
-        let scheds: any[] = [];
-        let examScheds: any[] = [];
-        
         const curr = new Date();
         const yyyy = curr.getFullYear();
         const mm = String(curr.getMonth() + 1).padStart(2, '0');
         const dd = String(curr.getDate()).padStart(2, '0');
         const dateStr = `${yyyy}-${mm}-${dd}`;
 
+        // 1. Cek kalender akademik (4 tipe agenda + cakupan tingkat kelas)
+        let activeCalEvents: NormalizedCalendarEvent[] = [];
+        const calRes = await getAcademicCalendar(activeTenant?.id);
+        if (calRes.isSuccess && Array.isArray(calRes.getValue()?.academic_calendar)) {
+          activeCalEvents = getEventsOnDate(calRes.getValue()!.academic_calendar, dateStr);
+        }
+        setTodayCalendarEvents(activeCalEvents);
+
+        const holidayEv = activeCalEvents.find((ev) => ev.eventType === 'HOLIDAY');
+        if (holidayEv) {
+          setHolidayName(holidayEv.description || 'Hari Libur Resmi');
+          setTodaySchedules([]);
+          setTodayExamSchedules([]);
+          setMergedTimeline([]);
+          setIsClassSelected(false);
+          setLoading(false);
+          return;
+        } else {
+          setHolidayName(null);
+        }
+
+        let scheds: any[] = [];
+        let examScheds: any[] = [];
+
         if (isVirtualMode) {
           scheds = vSchedules.filter(s => s.teacherId === profile.uid);
         } else {
           const res = await getTeacherSchedulesResult(profile.uid);
           if (res.isSuccess) scheds = res.getValue();
-          
-          const examRes = await getTeacherExamSchedulesResult(profile.uid);
-          if (examRes.isSuccess) {
-            // Filter exams for today and that are published
-            examScheds = examRes.getValue().filter((e: any) => e.date === dateStr && e.status === 'published');
-          }
+        }
+
+        // Load published exam supervisor schedules in BOTH Live & Virtual Mode
+        const examRes = await getTeacherExamSchedulesResult(profile.uid);
+        if (examRes.isSuccess) {
+          examScheds = (examRes.getValue() || []).filter((e: any) => e.date === dateStr && e.status === 'published');
         }
         
         // 2. Detect current day (0 = Senin, 1 = Selasa...)
         const dayMap = [6, 0, 1, 2, 3, 4, 5]; // Date.getDay() 0=Sunday, 1=Monday
         const todayIdx = dayMap[new Date().getDay()];
         
-        // Match today's regular schedules
-        let todayScheds = scheds.filter((s: any) => s.dayIndex === todayIdx);
-        
-        // If it's a holiday, clear regular schedules (but keep exams if any)
-        if (holidayName) {
-           todayScheds = [];
-        }
+        // Match today's regular schedules, suspending ONLY classes covered by EXAM / ACTIVITY (suspendKbm) blocks
+        const suspendingBlocks = activeCalEvents.filter((ev) => ev.suspendKbm);
+        const todayScheds = scheds.filter((s: any) => {
+          if (s.dayIndex !== todayIdx) return false;
+          const suspendedForClass = suspendingBlocks.some((ev) => doesEventAffectClass(ev, s.className));
+          return !suspendedForClass;
+        });
 
         // Group consecutive JP slots of the same class & subject into ONE teaching session (e.g., Jam ke-1–2 = 2 JP)
         const groupedSessions = groupConsecutiveScheduleSessions(todayScheds);
 
-        // Merge grouped regular KBM sessions with exam sessions and sort chronologically
+        // Merge grouped regular KBM sessions with published exam supervisor sessions and sort chronologically
         const timeline = [
           ...groupedSessions,
           ...examScheds.map(e => ({ ...e, isExam: true, displayTime: e.startTime || '00:00' }))
@@ -275,6 +285,7 @@ function AbsensiPanel({ profile, frozen }: any) {
         if (timeline.length > 0) {
           handleScheduleSelect(timeline[0], timeline[0].id);
         } else {
+          setIsClassSelected(false);
           setLoading(false);
         }
       } catch (e) {
@@ -283,7 +294,7 @@ function AbsensiPanel({ profile, frozen }: any) {
       }
     };
     fetchSchedulesAndDetect();
-  }, [profile?.uid]);
+  }, [profile?.uid, activeTenant?.id, isVirtualMode, vSchedules]);
 
   const handleScheduleSelect = async (schedule: any, scheduleId: string) => {
     setSelectedScheduleId(scheduleId);
@@ -758,6 +769,9 @@ Sistem Administrasi Sekolah 🚀`;
     );
   }
 
+  const todayExamCalendarEvent = todayCalendarEvents.find((ev) => ev.eventType === 'EXAM' && ev.suspendKbm);
+  const todayActivityCalendarEvent = todayCalendarEvents.find((ev) => ev.eventType === 'ACTIVITY' && ev.suspendKbm);
+
   if (!isClassSelected && !loading) {
     return (
       <div className="space-y-6">
@@ -778,13 +792,42 @@ Sistem Administrasi Sekolah 🚀`;
             </button>
           </div>
         </div>
-        <div className="bg-gray-50 p-10 rounded-2xl border border-gray-200 text-center">
-          <Clock className="w-16 h-16 text-gray-300 mx-auto mb-4" />
-          <h3 className="text-xl font-bold text-gray-800 mb-2">
-            {holidayName ? `Hari Libur KBM: ${holidayName}` : 'Tidak Ada Jadwal Mengajar Hari Ini'}
+        <div
+          className={`p-10 rounded-2xl border text-center ${
+            todayExamCalendarEvent
+              ? 'bg-amber-50/70 border-amber-200'
+              : todayActivityCalendarEvent
+                ? 'bg-indigo-50/70 border-indigo-200'
+                : 'bg-gray-50 border-gray-200'
+          }`}
+        >
+          <Clock
+            className={`w-14 h-14 mx-auto mb-3 ${
+              todayExamCalendarEvent
+                ? 'text-amber-500'
+                : todayActivityCalendarEvent
+                  ? 'text-indigo-500'
+                  : 'text-gray-300'
+            }`}
+          />
+          <h3 className="text-xl font-bold text-gray-900 mb-2">
+            {holidayName
+              ? `Hari Libur Resmi: ${holidayName}`
+              : todayExamCalendarEvent
+                ? `Pekan Ujian Aktif: ${todayExamCalendarEvent.description}`
+                : todayActivityCalendarEvent
+                  ? `Agenda Sekolah: ${todayActivityCalendarEvent.description}`
+                  : 'Tidak Ada Jadwal Mengajar Hari Ini'}
           </h3>
-          <p className="text-gray-500 text-sm">
-            Anda tidak memiliki jadwal KBM pada hari ini berdasarkan kurikulum sistem. Anda tetap dapat melihat riwayat jurnal mengajar di tab <strong>Riwayat Jurnal KBM Saya</strong>.
+          <p className="text-gray-600 text-sm max-w-xl mx-auto">
+            {holidayName
+              ? 'Kegiatan belajar mengajar diliburkan sesuai Kalender Akademik sekolah.'
+              : todayExamCalendarEvent
+                ? `KBM reguler ditangguhkan (${formatAffectedGradesLabel(todayExamCalendarEvent.affectedGrades)}) selama pelaksanaan ujian, dan Anda tidak terjadwal sebagai pengawas ujian pada hari ini.`
+                : todayActivityCalendarEvent
+                  ? `KBM reguler tatap muka ditangguhkan (${formatAffectedGradesLabel(todayActivityCalendarEvent.affectedGrades)}) untuk agenda sekolah.`
+                  : 'Anda tidak memiliki jadwal KBM pada hari ini berdasarkan kurikulum sistem.'}{' '}
+            Anda tetap dapat melihat riwayat jurnal mengajar di tab <strong>Riwayat Jurnal KBM Saya</strong>.
           </p>
         </div>
       </div>

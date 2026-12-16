@@ -17,6 +17,7 @@ import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { getTeacherSchedulesResult, getCurriculumMasterResult } from '../../domains/teacher/services';
 import { getAcademicCalendar } from '../../domains/academic/services';
+import { normalizeCalendarEvent } from '../../lib/academicCalendarUtils';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTenant } from '../../foundation/tenant/TenantContext';
 import { usePeriod } from '../../contexts/PeriodContext';
@@ -138,13 +139,14 @@ export default function ProtaPromesPanel() {
         let holidayDaysCount = 0;
         if (calRes.isSuccess && Array.isArray(calRes.getValue()?.academic_calendar)) {
           const events = calRes.getValue()!.academic_calendar;
-          for (const ev of events) {
-            if (!ev?.isHoliday) continue;
+          for (const rawEv of events) {
+            const ev = normalizeCalendarEvent(rawEv);
+            if (!ev.suspendKbm) continue;
             if (String(ev.date || '').includes(' to ')) {
               const [start, end] = String(ev.date).split(' to ');
               const diff = Math.round((Date.parse(end) - Date.parse(start)) / (24 * 60 * 60 * 1000)) + 1;
               if (diff > 0 && diff < 60) holidayDaysCount += diff;
-            } else {
+            } else if (ev.date) {
               holidayDaysCount += 1;
             }
           }

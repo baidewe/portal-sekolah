@@ -16,13 +16,23 @@ import {
   getTeacherSchedulesResult,
   getCurriculumMasterResult,
   getTeacherDocumentsResult,
+  getTeacherExamSchedulesResult,
 } from '../../domains/teacher/services';
+import { getAcademicCalendar } from '../../domains/academic/services';
 import { useTenant } from '../../foundation/tenant/TenantContext';
 import {
   groupConsecutiveScheduleSessions,
   isSessionAlreadyLogged,
   GroupedTeachingSession,
 } from '../../lib/scheduleSessionUtils';
+import {
+  getEventsOnDate,
+  getUpcomingExamAlerts,
+  doesEventAffectClass,
+  formatAffectedGradesLabel,
+  UpcomingExamAlert,
+  NormalizedCalendarEvent,
+} from '../../lib/academicCalendarUtils';
 
 interface TeacherTodaySummaryProps {
   profile: any;
@@ -37,6 +47,9 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
   const tenantId = activeTenant?.id || '';
 
   const [todaySchedules, setTodaySchedules] = useState<GroupedTeachingSession[]>([]);
+  const [todayExamsCount, setTodayExamsCount] = useState(0);
+  const [todayCalEvents, setTodayCalEvents] = useState<NormalizedCalendarEvent[]>([]);
+  const [upcomingExamAlerts, setUpcomingExamAlerts] = useState<UpcomingExamAlert[]>([]);
   const [completedCount, setCompletedCount] = useState(0);
   const [piketToday, setPiketToday] = useState<{ teacherId: string; teacherName: string } | null>(null);
   const [openAbsencesCount, setOpenAbsencesCount] = useState(0);
@@ -69,17 +82,40 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
     }
     setLoading(true);
     try {
-      const [schedRes, masterRes, docsRes, attSnap, absSnap, annSnap] = await Promise.all([
+      const [schedRes, masterRes, docsRes, attSnap, absSnap, annSnap, calRes, examRes] = await Promise.all([
         getTeacherSchedulesResult(profile.uid),
         getCurriculumMasterResult(),
         getTeacherDocumentsResult(profile.uid),
         getDocs(query(collection(db, 'attendance_logs'), where('teacherId', '==', profile.uid))),
         getDocs(query(collection(db, 'teacher_absences'), where('date', '==', todayIso))),
         getDocs(collection(db, 'school_announcements')),
+        getAcademicCalendar(tenantId || undefined),
+        getTeacherExamSchedulesResult(profile.uid),
       ]);
 
       const allScheds = schedRes.isSuccess ? schedRes.getValue() || [] : [];
-      const rawTodayScheds = allScheds.filter((s: any) => s.dayIndex === todayIdx);
+      const teacherClasses = Array.from(new Set(allScheds.map((s: any) => String(s.className || '')).filter(Boolean))) as string[];
+
+      const calEventsRaw = calRes.isSuccess && Array.isArray(calRes.getValue()?.academic_calendar)
+        ? calRes.getValue()!.academic_calendar
+        : [];
+      const activeTodayCal = getEventsOnDate(calEventsRaw, todayIso);
+      setTodayCalEvents(activeTodayCal);
+      setUpcomingExamAlerts(getUpcomingExamAlerts(calEventsRaw, todayIso, 14, teacherClasses));
+
+      const todayPublishedExams = examRes.isSuccess
+        ? (examRes.getValue() || []).filter((e: any) => e.date === todayIso && e.status === 'published')
+        : [];
+      setTodayExamsCount(todayPublishedExams.length);
+
+      const isOfficialHoliday = activeTodayCal.some((ev) => ev.eventType === 'HOLIDAY');
+      const suspendingBlocks = activeTodayCal.filter((ev) => ev.suspendKbm);
+      const rawTodayScheds = isOfficialHoliday
+        ? []
+        : allScheds.filter((s: any) => {
+            if (s.dayIndex !== todayIdx) return false;
+            return !suspendingBlocks.some((ev) => doesEventAffectClass(ev, s.className));
+          });
       const groupedToday = groupConsecutiveScheduleSessions(rawTodayScheds);
       setTodaySchedules(groupedToday);
 
@@ -208,6 +244,38 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
         </div>
       )}
 
+      {upcomingExamAlerts.length > 0 && (
+        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs sm:text-sm flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <Calendar className="w-4 h-4 text-amber-700 shrink-0" />
+            <div>
+              {upcomingExamAlerts[0].isOngoing ? (
+                <span>
+                  <strong>Pekan Ujian Sedang Berlangsung:</strong> {upcomingExamAlerts[0].description} (
+                  {upcomingExamAlerts[0].displayRangeId} • {formatAffectedGradesLabel(upcomingExamAlerts[0].affectedGrades)})
+                  {todayExamsCount > 0 ? ` — Anda terjadwal mengawas ${todayExamsCount} sesi hari ini.` : ''}
+                </span>
+              ) : (
+                <span>
+                  <strong>Radar Ujian (H-{upcomingExamAlerts[0].daysUntil}):</strong> {upcomingExamAlerts[0].description}{' '}
+                  mulai <span className="font-mono font-bold">{upcomingExamAlerts[0].displayStartId}</span> (
+                  {formatAffectedGradesLabel(upcomingExamAlerts[0].affectedGrades)}) — pastikan materi &amp; asesmen formatif kelas Anda siap.
+                </span>
+              )}
+            </div>
+          </div>
+          {upcomingExamAlerts[0].isOngoing && todayExamsCount > 0 && (
+            <button
+              type="button"
+              onClick={() => onNavigateTab('absensi')}
+              className="text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white px-3 py-1 rounded-lg transition-colors"
+            >
+              Buka Mode Pengawas →
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {/* CARD 1: AGENDA MENGAJAR HARI INI */}
         <div className="bg-white rounded-2xl border border-gray-200 p-4 shadow-xs flex flex-col justify-between gap-3">
@@ -221,9 +289,17 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
                 <h4 className="font-bold text-gray-900 text-sm">
                   {loading
                     ? 'Memuat jadwal...'
-                    : todaySchedules.length > 0
-                      ? `${todaySchedules.length} Sesi Mengajar (${totalTodayJp} JP) Hari Ini`
-                      : 'Tidak Ada Jadwal KBM Hari Ini'}
+                    : todayExamsCount > 0 && todaySchedules.length === 0
+                      ? `${todayExamsCount} Sesi Mengawas Ujian Hari Ini`
+                      : todaySchedules.length > 0
+                        ? `${todaySchedules.length} Sesi Mengajar (${totalTodayJp} JP) Hari Ini${todayExamsCount > 0 ? ` + ${todayExamsCount} Ujian` : ''}`
+                        : todayCalEvents.find((ev) => ev.eventType === 'HOLIDAY')
+                          ? `Libur: ${todayCalEvents.find((ev) => ev.eventType === 'HOLIDAY')!.description}`
+                          : todayCalEvents.find((ev) => ev.eventType === 'EXAM' && ev.suspendKbm)
+                            ? `Pekan Ujian: ${todayCalEvents.find((ev) => ev.eventType === 'EXAM' && ev.suspendKbm)!.description}`
+                            : todayCalEvents.find((ev) => ev.eventType === 'ACTIVITY' && ev.suspendKbm)
+                              ? `Agenda: ${todayCalEvents.find((ev) => ev.eventType === 'ACTIVITY' && ev.suspendKbm)!.description}`
+                              : 'Tidak Ada Jadwal KBM Hari Ini'}
                 </h4>
               </div>
             </div>

@@ -143,6 +143,22 @@ export default function VirtualModeBanner() {
       }
     });
 
+    // Prefer active academic year curriculum_data doc for homeroomTeachers so old 'master' docs never conflict
+    const yearsTable = sandboxedTables['academic_years'] || {};
+    const activeYearDoc: any = Object.values(yearsTable).find((y: any) => y?.isActive || y?.status === 'active');
+    const primaryCurrDoc =
+      (activeYearDoc?.id && currMap[activeYearDoc.id]) ||
+      currMap['master'] ||
+      Object.entries(currMap).find(([id]) => !id.startsWith('academic_calendar'))?.[1];
+
+    if (primaryCurrDoc && Array.isArray(primaryCurrDoc.homeroomTeachers)) {
+      primaryCurrDoc.homeroomTeachers.forEach((h: any) => {
+        if (h?.teacherId && h?.className) {
+          homeroomByTeacher.set(String(h.teacherId), String(h.className));
+        }
+      });
+    }
+
     Object.entries(currMap).forEach(([docId, d]: [string, any]) => {
       if (docId.startsWith('academic_calendar') || !d) return;
       if (activeTenantId && d.tenantId && d.tenantId !== 'default' && d.tenantId !== activeTenantId) return;
@@ -152,13 +168,6 @@ export default function VirtualModeBanner() {
           const tid = String(l.teacherId);
           if (!teacherSubjectsMap.has(tid)) teacherSubjectsMap.set(tid, new Set());
           teacherSubjectsMap.get(tid)!.add(l.className ? `${l.subject} (${l.className})` : String(l.subject));
-        });
-      }
-      if (Array.isArray(d.homeroomTeachers)) {
-        d.homeroomTeachers.forEach((h: any) => {
-          if (h?.teacherId && h?.className) {
-            homeroomByTeacher.set(String(h.teacherId), String(h.className));
-          }
         });
       }
     });
