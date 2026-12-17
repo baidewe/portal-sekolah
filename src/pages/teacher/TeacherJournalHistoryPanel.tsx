@@ -4,6 +4,9 @@ import { collection, query, where, getDocs } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { useTenant } from '../../foundation/tenant/TenantContext';
 import { exportToCSV } from '../../lib/exportUtils';
+import OfficialSchoolLetterhead from '../../components/common/OfficialSchoolLetterhead';
+import { loadSchoolLetterhead } from '../../domains/legal/legalDocumentService';
+import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
 
 interface TeacherJournalHistoryPanelProps {
   profile: any;
@@ -15,6 +18,14 @@ export default function TeacherJournalHistoryPanel({ profile }: TeacherJournalHi
   const [loading, setLoading] = useState(true);
   const [classFilter, setClassFilter] = useState('all');
   const [monthFilter, setMonthFilter] = useState(new Date().toISOString().slice(0, 7));
+  const [letterhead, setLetterhead] = useState<SchoolLetterheadInfo>({
+    schoolName: activeTenant?.name || 'SEKOLAH',
+    logoUrl: '/logo.png',
+  });
+
+  useEffect(() => {
+    loadSchoolLetterhead(activeTenant?.id || 'default', activeTenant?.name).then(setLetterhead);
+  }, [activeTenant?.id, activeTenant?.name]);
 
   const loadHistory = async () => {
     if (!profile?.uid) {
@@ -107,7 +118,18 @@ export default function TeacherJournalHistoryPanel({ profile }: TeacherJournalHi
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+      {/* Official Kop Surat appears automatically when printing Jurnal KBM */}
+      <div className="hidden print:block space-y-2 mb-4">
+        <OfficialSchoolLetterhead letterhead={letterhead} compact />
+        <div className="text-center pt-1">
+          <h2 className="text-sm font-extrabold uppercase">Rekapitulasi Jurnal Kegiatan Belajar Mengajar (KBM)</h2>
+          <p className="text-xs text-slate-700">
+            Guru: {profile?.displayName || profile?.name || '-'} • Periode: {monthFilter || 'Semua Bulan'}
+          </p>
+        </div>
+      </div>
+
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 print:hidden">
         <div>
           <h4 className="font-bold text-gray-900 text-base flex items-center gap-2">
             <BookOpen className="w-5 h-5 text-blue-600" />

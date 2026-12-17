@@ -1,126 +1,166 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
-  Clock,
-  CheckCircle,
-  AlertTriangle,
-  Layers,
-  CalendarDays,
+  Calendar,
+  Plus,
+  Trash2,
   Save,
-  RotateCcw,
+  Send,
+  AlertCircle,
+  CheckCircle2,
+  Clock,
   Sparkles,
+  Loader2,
   ShieldCheck,
   ChevronDown,
   ChevronUp,
+  Download,
+  Minus,
+  ArrowLeftRight,
+  Table2,
+  ListChecks,
+  Lock,
+  RotateCcw,
 } from 'lucide-react';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
-import { getTeacherSchedulesResult, getCurriculumMasterResult } from '../../domains/teacher/services';
-import { getAcademicCalendar } from '../../domains/academic/services';
-import { normalizeCalendarEvent } from '../../lib/academicCalendarUtils';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTenant } from '../../foundation/tenant/TenantContext';
 import { usePeriod } from '../../contexts/PeriodContext';
+import {
+  getTeacherSchedulesResult,
+  getCurriculumMasterResult,
+} from '../../domains/teacher/services';
+import { getAcademicCalendar } from '../../domains/academic/services';
+import { normalizeCalendarEvent } from '../../lib/academicCalendarUtils';
+import { loadSchoolLetterhead } from '../../domains/legal/legalDocumentService';
+import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
+import {
+  AnnualCalcSummary,
+  ProtaApprovalStatus,
+  ProtaChapterItem,
+  ProtaPromesDocument,
+  ProtaSemesterKey,
+  PROTA_STATUS_META,
+  buildAnnualProtaDocId,
+  buildPromesAllocation,
+  flattenChaptersToLegacyMaterials,
+  migrateLegacyMaterialsToChapters,
+} from '../../domains/academic/protaPromesTypes';
+import { downloadProtaAnnualPdf, downloadPromesMatrixPdf } from '../../domains/academic/protaPromesPdf';
 
-interface TeachingMaterial {
-  id: string;
-  title: string;
-  targetJP: number;
-  cpElement?: string;
-  tp?: string;
+interface ProtaPromesPanelProps {
+  profile?: any;
+  frozen?: boolean;
 }
 
-interface JPQuota {
+interface SubjectClassQuota {
   subject: string;
   className: string;
   jpPerWeek: number;
-  effectiveWeeks: number;
-  holidayDeductedJP: number;
-  availableJP: number;
+  fallbackMeetings: number;
+  fallbackAvailableJP: number;
 }
 
-interface PrecisionEffectiveJpResponse {
-  phaseInfo: {
-    phase: string;
-    gradeNumber: number | null;
-    gradesLabel: string;
-    jpMinutes: number;
-    p5RatioHint: string;
-  };
-  jpCalc: {
-    jpPerWeek: number;
-    teachingDays: number[];
-    effectiveWeeks: number;
-    effectiveMeetings: number;
-    holidayMeetingsCut: number;
-    holidayDatesCut: { date: string; description: string }[];
-    holidayDeductedJP: number;
-    availableJP: number;
-    semesterRange: { start: string; end: string; semesterName: string };
-    source: 'calendar_precision' | 'teaching_load_fallback';
-  };
+interface PrecisionApiPayload {
+  phaseInfo: { phase: string; gradesLabel: string; jpMinutes: number; p5RatioHint: string };
+  annualCalc: AnnualCalcSummary;
   groundingPreview: {
     framework: string;
     schoolLevel: string;
     phase: string;
     kktp: number;
     nationalCpMatched: boolean;
-    nationalCpSubject?: string;
     nationalCpElements: string[];
-    schoolAtpApplied: boolean;
-    schoolKospApplied: boolean;
+    schoolKbApplied: boolean;
   };
 }
 
-function formatFrameworkBadge(fw?: string): string {
-  if (fw === 'K13') return 'Kurikulum 2013';
-  if (fw === 'MADRASAH_KMA') return 'Kurikulum Merdeka Madrasah (KMA / BSKAP 046/2025)';
-  return 'Kurikulum Merdeka (BSKAP 046/2025 & Deep Learning)';
+function buildLegacyProtaDocId(
+  tenantId: string,
+  teacherId: string,
+  subject: string,
+  className: string,
+  semesterKey: string
+) {
+  const slug = (s: string) =>
+    String(s || 'default')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 40);
+  return `prota_${slug(tenantId)}_${slug(teacherId)}_${slug(subject)}_${slug(className)}_${slug(semesterKey)}`;
 }
 
-function buildProtaDocId(tenantId: string, teacherUid: string, subject: string, className: string, semesterId: string) {
-  const safe = (v: string) => v.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 40);
-  return `pp_${safe(tenantId)}_${safe(teacherUid)}_${safe(subject)}_${safe(className)}_${safe(semesterId || 'active')}`;
-}
-
-export default function ProtaPromesPanel() {
-  const { profile } = useAuth();
+export default function ProtaPromesPanel({ profile: propProfile, frozen }: ProtaPromesPanelProps) {
+  const { profile: authProfile } = useAuth();
+  const profile = propProfile || authProfile;
   const { activeTenant } = useTenant();
-  const { activeYear, activeSemester } = usePeriod();
+  const { activeYear, activeSemester, viewingYear, viewingSemester, isReadOnly } = usePeriod();
+  const effectiveYear = viewingYear || activeYear;
+  const effectiveSemester = viewingSemester || activeSemester;
+  const tenantId = activeTenant?.id || 'default';
+  const academicYearKey = effectiveYear?.id || effectiveYear?.name || 'current_year';
+  const legacySemesterKey = effectiveSemester?.id || effectiveSemester?.name || 'current';
+  const activeSemKey: ProtaSemesterKey = String(effectiveSemester?.name || '')
+    .toLowerCase()
+    .includes('genap')
+    ? 'genap'
+    : 'ganjil';
 
-  const [quotas, setQuotas] = useState<JPQuota[]>([]);
-  const [selectedQuota, setSelectedQuota] = useState<JPQuota | null>(null);
-  const [precisionData, setPrecisionData] = useState<PrecisionEffectiveJpResponse | null>(null);
+  const [quotas, setQuotas] = useState<SubjectClassQuota[]>([]);
+  const [selectedQuota, setSelectedQuota] = useState<SubjectClassQuota | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadingDoc, setLoadingDoc] = useState(false);
+
+  // Sub-tabs & semester filter
+  const [viewTab, setViewTab] = useState<'prota' | 'promes'>('prota');
+  const [promesSemester, setPromesSemester] = useState<ProtaSemesterKey>(activeSemKey);
+
+  // Precision Calendar Annual Calc (Ganjil + Genap)
+  const [precisionData, setPrecisionData] = useState<PrecisionApiPayload | null>(null);
   const [loadingPrecision, setLoadingPrecision] = useState(false);
   const [showHolidayDetails, setShowHolidayDetails] = useState(false);
 
-  const [materials, setMaterials] = useState<TeachingMaterial[]>([]);
-  const [newTitle, setNewTitle] = useState('');
-  const [newJP, setNewJP] = useState<number | ''>('');
-  const [newTp, setNewTp] = useState('');
+  // Unified School Letterhead for PDF export
+  const [letterhead, setLetterhead] = useState<SchoolLetterheadInfo>({
+    schoolName: activeTenant?.name || 'SEKOLAH',
+    logoUrl: '/logo.png',
+  });
+
+  // Document state
+  const [chapters, setChapters] = useState<ProtaChapterItem[]>([]);
+  const [docMeta, setDocMeta] = useState<Partial<ProtaPromesDocument>>({});
+  const [status, setStatus] = useState<ProtaApprovalStatus>('DRAFT');
+  const [saving, setSaving] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState<'prota' | 'promes' | null>(null);
+  const [feedback, setFeedback] = useState('');
+
+  // Add Chapter form state
+  const [newBabSemester, setNewBabSemester] = useState<ProtaSemesterKey>(activeSemKey);
+  const [newBabTitle, setNewBabTitle] = useState('');
+  const [newBabTp, setNewBabTp] = useState('');
+  const [newBabMeetings, setNewBabMeetings] = useState('2');
+
+  // Inline editing state for TP / Bab
   const [editingTpId, setEditingTpId] = useState<string | null>(null);
-  const [editingTpValue, setEditingTpValue] = useState('');
-  const [status, setStatus] = useState<'DRAFT' | 'SUBMITTED' | 'VERIFIED'>('DRAFT');
-  const [reviewNote, setReviewNote] = useState<string>('');
-  const [verifiedBy, setVerifiedBy] = useState<string>('');
-  const [loading, setLoading] = useState(true);
-  const [loadingDoc, setLoadingDoc] = useState(false);
-  const [isSaving, setIsSaving] = useState(false);
-  const [aiGenerating, setAiGenerating] = useState(false);
+  const [editingTpText, setEditingTpText] = useState('');
+
+  // AI Roadmap Assistant
   const [aiNotes, setAiNotes] = useState('');
-  const [feedback, setFeedback] = useState<string>('');
-  const [aiError, setAiError] = useState<string>('');
-  const [lastAiGrounding, setLastAiGrounding] = useState<{
-    framework?: string;
-    phase?: string;
-    nationalCpMatched?: boolean;
-    schoolKbApplied?: boolean;
-    kktp?: number;
-  } | null>(null);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState('');
 
-  const tenantId = activeTenant?.id || 'default';
-  const semesterKey = activeSemester?.id || activeYear?.id || 'current';
+  useEffect(() => {
+    setPromesSemester(activeSemKey);
+    setNewBabSemester(activeSemKey);
+  }, [activeSemKey]);
 
+  useEffect(() => {
+    loadSchoolLetterhead(tenantId, activeTenant?.name).then(setLetterhead);
+  }, [tenantId, activeTenant?.name]);
+
+  // 1. Load teacher's official assigned subject-class list (strict RBAC from schedules / teachingLoads)
   useEffect(() => {
     async function loadQuotas() {
       if (!profile?.uid) {
@@ -132,76 +172,63 @@ export default function ProtaPromesPanel() {
         const [schedRes, masterRes, calRes] = await Promise.all([
           getTeacherSchedulesResult(profile.uid),
           getCurriculumMasterResult(),
-          getAcademicCalendar(),
+          getAcademicCalendar(activeTenant?.id),
         ]);
 
-        // Initial local fallback estimate before server precision calculator responds
         let holidayDaysCount = 0;
         if (calRes.isSuccess && Array.isArray(calRes.getValue()?.academic_calendar)) {
-          const events = calRes.getValue()!.academic_calendar;
-          for (const rawEv of events) {
+          for (const rawEv of calRes.getValue()!.academic_calendar) {
             const ev = normalizeCalendarEvent(rawEv);
             if (!ev.suspendKbm) continue;
-            if (String(ev.date || '').includes(' to ')) {
-              const [start, end] = String(ev.date).split(' to ');
-              const diff = Math.round((Date.parse(end) - Date.parse(start)) / (24 * 60 * 60 * 1000)) + 1;
-              if (diff > 0 && diff < 60) holidayDaysCount += diff;
-            } else if (ev.date) {
-              holidayDaysCount += 1;
-            }
+            holidayDaysCount += 1;
           }
         }
-        const effectiveWeeks = Math.max(12, Math.min(20, 18 - Math.floor(holidayDaysCount / 10)));
-        const holidayWeeksEstimate = Math.min(3, Math.floor(holidayDaysCount / 6));
+        const fallbackMeetings = Math.max(12, Math.min(20, 18 - Math.floor(holidayDaysCount / 6)));
 
         const grouping: Record<string, { subject: string; className: string; jpPerWeek: number }> = {};
 
-        // 1) Primary source: published schedules
         if (schedRes.isSuccess) {
-          const scheds = schedRes.getValue() || [];
-          scheds.forEach((sch: any) => {
-            if (!sch.subject || !sch.className) return;
+          for (const sch of schedRes.getValue() || []) {
+            if (!sch.subject || !sch.className) continue;
             const key = `${sch.subject}::${sch.className}`;
             if (!grouping[key]) {
               grouping[key] = { subject: sch.subject, className: sch.className, jpPerWeek: 0 };
             }
             grouping[key].jpPerWeek += Number(sch.duration || 1);
-          });
+          }
         }
 
-        // 2) Fallback source: teachingLoads in curriculum_data (if timetable isn't published yet)
-        if (Object.keys(grouping).length === 0 && masterRes.isSuccess && Array.isArray(masterRes.getValue()?.teachingLoads)) {
+        if (
+          Object.keys(grouping).length === 0 &&
+          masterRes.isSuccess &&
+          Array.isArray(masterRes.getValue()?.teachingLoads)
+        ) {
           const myLoads = masterRes.getValue().teachingLoads.filter((l: any) => l.teacherId === profile.uid);
-          myLoads.forEach((l: any) => {
-            if (!l.subject || !l.className) return;
+          for (const l of myLoads) {
+            if (!l.subject || !l.className) continue;
             const key = `${l.subject}::${l.className}`;
             grouping[key] = {
               subject: l.subject,
               className: l.className,
               jpPerWeek: Number(l.hours || 2),
             };
-          });
+          }
         }
 
-        const quotaList: JPQuota[] = Object.values(grouping).map((g) => {
-          const grossJP = g.jpPerWeek * effectiveWeeks;
-          const holidayDeductedJP = Math.min(Math.floor(grossJP * 0.25), holidayWeeksEstimate * Math.max(1, Math.round(g.jpPerWeek / 2)));
-          return {
-            subject: g.subject,
-            className: g.className,
-            jpPerWeek: g.jpPerWeek,
-            effectiveWeeks,
-            holidayDeductedJP,
-            availableJP: Math.max(g.jpPerWeek, grossJP - holidayDeductedJP),
-          };
-        });
+        const list: SubjectClassQuota[] = Object.values(grouping).map((g) => ({
+          subject: g.subject,
+          className: g.className,
+          jpPerWeek: g.jpPerWeek,
+          fallbackMeetings,
+          fallbackAvailableJP: fallbackMeetings * g.jpPerWeek,
+        }));
 
-        setQuotas(quotaList);
-        if (quotaList.length > 0) {
-          setSelectedQuota(quotaList[0]);
+        setQuotas(list);
+        if (list.length > 0) {
+          setSelectedQuota(list[0]);
         }
       } catch (e) {
-        console.error('Failed to load Prota/Promes quotas', e);
+        console.error('Failed loading Prota/Promes quotas:', e);
       } finally {
         setLoading(false);
       }
@@ -209,10 +236,10 @@ export default function ProtaPromesPanel() {
     loadQuotas();
   }, [profile?.uid]);
 
-  // Fetch deterministic Precision Calendar Effective JP + Phase & CP Grounding from Rule Engine
+  // 2. Fetch deterministic 1-Year Precision Calendar × Schedule slots
   useEffect(() => {
     let cancelled = false;
-    async function loadPrecisionJp() {
+    async function loadPrecision() {
       if (!profile?.uid || !selectedQuota) {
         setPrecisionData(null);
         return;
@@ -232,10 +259,10 @@ export default function ProtaPromesPanel() {
           }),
         });
         const json = await res.json().catch(() => null);
-        if (!cancelled && res.ok && json?.success) {
+        if (!cancelled && res.ok && json?.success && json?.annualCalc) {
           setPrecisionData({
             phaseInfo: json.phaseInfo,
-            jpCalc: json.jpCalc,
+            annualCalc: json.annualCalc,
             groundingPreview: json.groundingPreview,
           });
         } else if (!cancelled) {
@@ -247,105 +274,239 @@ export default function ProtaPromesPanel() {
         if (!cancelled) setLoadingPrecision(false);
       }
     }
-    loadPrecisionJp();
+    loadPrecision();
     return () => {
       cancelled = true;
     };
   }, [profile?.uid, selectedQuota?.subject, selectedQuota?.className, activeTenant?.id]);
 
-  // Load saved Prota/Promes document whenever selectedQuota changes
+  // 3. Load saved Annual Prota/Promes document (with seamless fallback migration from legacy per-semester doc)
   useEffect(() => {
-    async function loadSavedProta() {
+    async function loadSavedDoc() {
       if (!profile?.uid || !selectedQuota) return;
       setLoadingDoc(true);
       setFeedback('');
-      setLastAiGrounding(null);
+      setAiError('');
       try {
-        const docId = buildProtaDocId(tenantId, profile.uid, selectedQuota.subject, selectedQuota.className, semesterKey);
-        const snap = await getDoc(doc(db, 'prota_promes', docId));
+        const annualId = buildAnnualProtaDocId(
+          tenantId,
+          profile.uid,
+          selectedQuota.subject,
+          selectedQuota.className,
+          academicYearKey
+        );
+        const snap = await getDoc(doc(db, 'prota_promes', annualId));
         if (snap.exists()) {
-          const data = snap.data() as any;
-          setMaterials(Array.isArray(data.materials) ? data.materials : []);
+          const data = { id: snap.id, ...(snap.data() as any) } as ProtaPromesDocument;
+          setDocMeta(data);
           setStatus(data.status || 'DRAFT');
-          setReviewNote(String(data.reviewNote || ''));
-          setVerifiedBy(String(data.verifiedBy || ''));
+          if (Array.isArray(data.chapters) && data.chapters.length > 0) {
+            setChapters(data.chapters);
+          } else if (Array.isArray(data.materials) && data.materials.length > 0) {
+            setChapters(migrateLegacyMaterialsToChapters(data.materials, activeSemKey, selectedQuota.jpPerWeek));
+          } else {
+            setChapters([]);
+          }
+          return;
+        }
+
+        // Backward-compat: check legacy semester doc if annual doc doesn't exist yet
+        const legacyId = buildLegacyProtaDocId(
+          tenantId,
+          profile.uid,
+          selectedQuota.subject,
+          selectedQuota.className,
+          legacySemesterKey
+        );
+        const legacySnap = await getDoc(doc(db, 'prota_promes', legacyId));
+        if (legacySnap.exists()) {
+          const legacyData = { id: legacySnap.id, ...(legacySnap.data() as any) } as ProtaPromesDocument;
+          setDocMeta(legacyData);
+          setStatus(legacyData.status || 'DRAFT');
+          if (Array.isArray(legacyData.chapters) && legacyData.chapters.length > 0) {
+            setChapters(legacyData.chapters);
+          } else if (Array.isArray(legacyData.materials) && legacyData.materials.length > 0) {
+            setChapters(migrateLegacyMaterialsToChapters(legacyData.materials, activeSemKey, selectedQuota.jpPerWeek));
+          } else {
+            setChapters([]);
+          }
         } else {
-          setMaterials([]);
+          setDocMeta({});
+          setChapters([]);
           setStatus('DRAFT');
-          setReviewNote('');
-          setVerifiedBy('');
         }
       } catch (err) {
-        console.error('Error loading saved prota_promes:', err);
-        setMaterials([]);
+        console.error('Error loading prota_promes:', err);
+        setChapters([]);
         setStatus('DRAFT');
       } finally {
         setLoadingDoc(false);
       }
     }
-    loadSavedProta();
-  }, [profile?.uid, selectedQuota?.subject, selectedQuota?.className, tenantId, semesterKey]);
+    loadSavedDoc();
+  }, [profile?.uid, selectedQuota?.subject, selectedQuota?.className, tenantId, academicYearKey, legacySemesterKey, activeSemKey]);
 
-  const effectiveJPPerWeek = precisionData?.jpCalc?.jpPerWeek ?? selectedQuota?.jpPerWeek ?? 0;
-  const effectiveWeeks = precisionData?.jpCalc?.effectiveWeeks ?? selectedQuota?.effectiveWeeks ?? 18;
-  const effectiveHolidayDeductedJP = precisionData?.jpCalc?.holidayDeductedJP ?? selectedQuota?.holidayDeductedJP ?? 0;
-  const effectiveAvailableJP = precisionData?.jpCalc?.availableJP ?? selectedQuota?.availableJP ?? 0;
+  const ganjilCalc = precisionData?.annualCalc?.ganjil || null;
+  const genapCalc = precisionData?.annualCalc?.genap || null;
 
-  const totalPlannedJP = materials.reduce((acc, curr) => acc + curr.targetJP, 0);
-  const remainingJP = selectedQuota ? effectiveAvailableJP - totalPlannedJP : 0;
+  const fallbackJpPerMeeting = selectedQuota?.jpPerWeek || 2;
+  const ganjilAlloc = useMemo(
+    () =>
+      buildPromesAllocation({
+        semester: 'ganjil',
+        chapters,
+        meetingSlots: ganjilCalc?.meetingSlots || [],
+        blockedSlots: ganjilCalc?.blockedSlots || [],
+        fallbackJpPerMeeting,
+        fallbackAvailableMeetings: selectedQuota?.fallbackMeetings || 18,
+        fallbackAvailableJP: selectedQuota?.fallbackAvailableJP,
+      }),
+    [chapters, ganjilCalc, fallbackJpPerMeeting, selectedQuota]
+  );
 
-  const handleAddMaterial = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newTitle.trim() || !newJP || Number(newJP) <= 0) return;
+  const genapAlloc = useMemo(
+    () =>
+      buildPromesAllocation({
+        semester: 'genap',
+        chapters,
+        meetingSlots: genapCalc?.meetingSlots || [],
+        blockedSlots: genapCalc?.blockedSlots || [],
+        fallbackJpPerMeeting,
+        fallbackAvailableMeetings: Math.max(12, (selectedQuota?.fallbackMeetings || 18) - 2),
+        fallbackAvailableJP: Math.max(12, (selectedQuota?.fallbackMeetings || 18) - 2) * fallbackJpPerMeeting,
+      }),
+    [chapters, genapCalc, fallbackJpPerMeeting, selectedQuota]
+  );
 
-    setMaterials([
-      ...materials,
-      {
-        id: `mat_${Date.now()}`,
-        title: newTitle.trim(),
-        targetJP: Number(newJP),
-        ...(newTp.trim() ? { tp: newTp.trim() } : {}),
-      },
-    ]);
-    setNewTitle('');
-    setNewJP('');
-    setNewTp('');
-    setFeedback('');
-  };
+  const activePromesAlloc = promesSemester === 'ganjil' ? ganjilAlloc : genapAlloc;
 
-  const handleStartEditTp = (m: TeachingMaterial) => {
-    setEditingTpId(m.id);
-    setEditingTpValue(m.tp || '');
-  };
+  // Map tpId -> allocated row for real-time meeting range & JP display inside Prota cards
+  const allocByTpId = useMemo(() => {
+    const map = new Map<string, (typeof ganjilAlloc.rows)[number]>();
+    for (const r of [...ganjilAlloc.rows, ...genapAlloc.rows]) {
+      map.set(r.tpId, r);
+    }
+    return map;
+  }, [ganjilAlloc.rows, genapAlloc.rows]);
 
-  const handleSaveTpEdit = (id: string) => {
-    const trimmed = editingTpValue.trim();
-    setMaterials(
-      materials.map((m) =>
-        m.id === id
-          ? {
-              ...m,
-              tp: trimmed || undefined,
+  const isLocked = Boolean(frozen || isReadOnly || status === 'SUBMITTED' || status === 'CURRICULUM_VERIFIED' || status === 'APPROVED' || status === 'VERIFIED');
+
+  // --- Mutators (All respect locked state) ---
+  const handleAdjustTpMeetings = (chapterId: string, tpId: string, delta: number) => {
+    if (isLocked) return;
+    setChapters((prev) =>
+      prev.map((c) =>
+        c.id !== chapterId
+          ? c
+          : {
+              ...c,
+              tps: c.tps.map((tp) =>
+                tp.id !== tpId ? tp : { ...tp, meetings: Math.max(1, Math.min(30, tp.meetings + delta)) }
+              ),
             }
-          : m
+      )
+    );
+  };
+
+  const handleAddTpToChapter = (chapterId: string) => {
+    if (isLocked) return;
+    setChapters((prev) =>
+      prev.map((c, cIdx) => {
+        if (c.id !== chapterId) return c;
+        const nextNum = c.tps.length + 1;
+        const newId = `tp_${Date.now()}_${nextNum}`;
+        setEditingTpId(newId);
+        setEditingTpText('Peserta didik mampu ...');
+        return {
+          ...c,
+          tps: [
+            ...c.tps,
+            {
+              id: newId,
+              code: `TP ${cIdx + 1}.${nextNum}`,
+              description: 'Peserta didik mampu ...',
+              meetings: 2,
+            },
+          ],
+        };
+      })
+    );
+  };
+
+  const handleDeleteTp = (chapterId: string, tpId: string) => {
+    if (isLocked) return;
+    setChapters((prev) =>
+      prev
+        .map((c) => (c.id !== chapterId ? c : { ...c, tps: c.tps.filter((t) => t.id !== tpId) }))
+        .filter((c) => c.tps.length > 0)
+    );
+  };
+
+  const handleSaveTpEdit = (chapterId: string, tpId: string) => {
+    setChapters((prev) =>
+      prev.map((c) =>
+        c.id !== chapterId
+          ? c
+          : {
+              ...c,
+              tps: c.tps.map((t) => (t.id !== tpId ? t : { ...t, description: editingTpText.trim() || t.description })),
+            }
       )
     );
     setEditingTpId(null);
-    setEditingTpValue('');
-    setFeedback('');
+    setEditingTpText('');
   };
 
-  const handleRemoveMaterial = (id: string) => {
-    setMaterials(materials.filter((m) => m.id !== id));
-    setFeedback('');
+  const handleRenameChapter = (chapterId: string, title: string) => {
+    if (isLocked) return;
+    setChapters((prev) => prev.map((c) => (c.id === chapterId ? { ...c, title } : c)));
   };
 
-  const handleAiSuggestPromes = async () => {
-    if (!selectedQuota) return;
-    if (materials.length > 0 && !window.confirm('Rekomendasi AI akan mengganti daftar materi saat ini (sebelum disimpan). Lanjutkan?')) {
+  const handleMoveChapterSemester = (chapterId: string) => {
+    if (isLocked) return;
+    setChapters((prev) =>
+      prev.map((c) => (c.id === chapterId ? { ...c, semester: c.semester === 'ganjil' ? 'genap' : 'ganjil' } : c))
+    );
+  };
+
+  const handleDeleteChapter = (chapterId: string) => {
+    if (isLocked) return;
+    setChapters((prev) => prev.filter((c) => c.id !== chapterId));
+  };
+
+  const handleAddNewChapter = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isLocked || !newBabTitle.trim()) return;
+    const semCount = chapters.filter((c) => c.semester === newBabSemester).length + 1;
+    const babNum = newBabSemester === 'ganjil' ? semCount : chapters.filter((c) => c.semester === 'ganjil').length + semCount;
+    const m = Math.max(1, Math.round(Number(newBabMeetings) || 2));
+    const newChapter: ProtaChapterItem = {
+      id: `bab_${Date.now()}`,
+      semester: newBabSemester,
+      title: newBabTitle.trim(),
+      cpElement: precisionData?.groundingPreview?.nationalCpElements?.[0] || '',
+      tps: [
+        {
+          id: `tp_${Date.now()}_1`,
+          code: `TP ${babNum}.1`,
+          description: newBabTp.trim() || `Peserta didik mampu memahami dan mengaplikasikan konsep ${newBabTitle.trim()}.`,
+          meetings: m,
+        },
+      ],
+    };
+    setChapters((prev) => [...prev, newChapter]);
+    setNewBabTitle('');
+    setNewBabTp('');
+    setNewBabMeetings('2');
+  };
+
+  // --- AI 1-Year Roadmap Generator (Exact Integer Meetings for Ganjil + Genap) ---
+  const handleAiSuggestAnnual = async () => {
+    if (!selectedQuota || isLocked) return;
+    if (chapters.length > 0 && !window.confirm('Susun ulang Roadmap Prota 1 Tahun (Ganjil + Genap) dengan AI? Susunan draft saat ini akan diganti.')) {
       return;
     }
-    setAiGenerating(true);
+    setAiLoading(true);
     setAiError('');
     setFeedback('');
     try {
@@ -355,560 +516,988 @@ export default function ProtaPromesPanel() {
         credentials: 'include',
         body: JSON.stringify({
           tenantId: activeTenant?.id,
+          scope: 'annual',
           subject: selectedQuota.subject,
           className: selectedQuota.className,
-          availableJP: effectiveAvailableJP,
-          effectiveWeeks,
-          semesterName: precisionData?.jpCalc?.semesterRange?.semesterName || activeSemester?.name,
-          notes: aiNotes.trim() || undefined,
+          academicYearName: effectiveYear?.name || precisionData?.annualCalc?.academicYearName || '',
+          schedulePatternLabel: precisionData?.annualCalc?.schedulePatternLabel || `${selectedQuota.jpPerWeek} JP/minggu`,
+          ganjilMeetings: ganjilAlloc.availableMeetings,
+          ganjilJP: ganjilAlloc.availableJP,
+          genapMeetings: genapAlloc.availableMeetings,
+          genapJP: genapAlloc.availableJP,
+          notes: aiNotes.trim(),
         }),
       });
       const json = await res.json().catch(() => null);
       if (!res.ok || !json?.success) {
-        setAiError(json?.error || 'Gagal menyusun rekomendasi Prota/Promes dengan AI.');
-        return;
+        throw new Error(json?.error || 'Gagal menyusun roadmap Prota 1 Tahun dengan AI.');
       }
-      if (Array.isArray(json.materials)) {
-        setMaterials(json.materials);
-        if (json.grounding) {
-          setLastAiGrounding(json.grounding);
-        }
-        setFeedback(`AI berhasil menyusun ${json.materials.length} bab dengan total tepat ${effectiveAvailableJP} JP berbasis standar kurikulum resmi. Silakan periksa/ubah lalu simpan.`);
+      const nextChapters: ProtaChapterItem[] = [
+        ...(Array.isArray(json.ganjil) ? json.ganjil : []),
+        ...(Array.isArray(json.genap) ? json.genap : []),
+      ];
+      if (nextChapters.length === 0) {
+        throw new Error('AI tidak mengembalikan daftar Bab & TP.');
       }
-    } catch {
-      setAiError('Gagal terhubung ke server AI.');
+      setChapters(nextChapters);
+      setFeedback(
+        `AI berhasil menyusun Roadmap 1 Tahun: ${json.ganjil?.length || 0} Bab Ganjil (${ganjilAlloc.availableMeetings} Pertemuan / ${ganjilAlloc.availableJP} JP) + ${json.genap?.length || 0} Bab Genap (${genapAlloc.availableMeetings} Pertemuan / ${genapAlloc.availableJP} JP). Silakan review & sesuaikan jumlah pertemuan tiap TP lalu simpan.`
+      );
+    } catch (err: any) {
+      setAiError(err?.message || 'Gagal menghubungi Asisten AI sekolah.');
     } finally {
-      setAiGenerating(false);
+      setAiLoading(false);
     }
   };
 
-  const persistProta = async (targetStatus: 'DRAFT' | 'SUBMITTED') => {
+  // --- Save Draft / Submit to Curriculum / Withdraw Submission ---
+  const buildDocumentPayload = (targetStatus: ProtaApprovalStatus): ProtaPromesDocument => {
+    const annualId = buildAnnualProtaDocId(
+      tenantId,
+      profile.uid,
+      selectedQuota!.subject,
+      selectedQuota!.className,
+      academicYearKey
+    );
+    const activeSlots = activeSemKey === 'ganjil' ? ganjilCalc?.meetingSlots || [] : genapCalc?.meetingSlots || [];
+    const activeAlloc = activeSemKey === 'ganjil' ? ganjilAlloc : genapAlloc;
+    const legacyMaterials = flattenChaptersToLegacyMaterials(chapters, activeSemKey, activeSlots, fallbackJpPerMeeting);
+    const now = Date.now();
+
+    return {
+      ...docMeta,
+      id: annualId,
+      tenantId,
+      teacherId: profile.uid,
+      teacherName: profile.name || profile.displayName || profile.email || 'Guru',
+      subject: selectedQuota!.subject,
+      className: selectedQuota!.className,
+      phase: precisionData?.phaseInfo?.phase || docMeta.phase || '',
+      academicYearId: effectiveYear?.id || '',
+      academicYearName: effectiveYear?.name || precisionData?.annualCalc?.academicYearName || '',
+      semesterId: effectiveSemester?.id || '',
+      semesterName: effectiveSemester?.name || '',
+      jpPerWeek: precisionData?.annualCalc?.jpPerWeek ?? selectedQuota!.jpPerWeek,
+      schedulePatternLabel:
+        precisionData?.annualCalc?.schedulePatternLabel || `${selectedQuota!.jpPerWeek} JP/minggu`,
+      chapters,
+      ganjilAvailableMeetings: ganjilAlloc.availableMeetings,
+      ganjilAvailableJP: ganjilAlloc.availableJP,
+      genapAvailableMeetings: genapAlloc.availableMeetings,
+      genapAvailableJP: genapAlloc.availableJP,
+      effectiveWeeks: activeSemKey === 'ganjil' ? ganjilCalc?.effectiveWeeks || 18 : genapCalc?.effectiveWeeks || 16,
+      availableJP: activeAlloc.availableJP,
+      totalPlannedJP: ganjilAlloc.totalPlannedJP + genapAlloc.totalPlannedJP,
+      totalPlannedMeetings: ganjilAlloc.totalPlannedMeetings + genapAlloc.totalPlannedMeetings,
+      materials: legacyMaterials,
+      status: targetStatus,
+      ...(targetStatus === 'SUBMITTED' ? { submittedAt: now, reviewNote: '' } : {}),
+      updatedAt: now,
+    };
+  };
+
+  const handleSaveProta = async (targetStatus: ProtaApprovalStatus) => {
     if (!profile?.uid || !selectedQuota) return;
-    setIsSaving(true);
+    if (targetStatus === 'SUBMITTED' && chapters.length === 0) {
+      setFeedback('Susun minimal 1 Bab & TP sebelum mengajukan ke Waka Kurikulum.');
+      return;
+    }
+    setSaving(true);
     setFeedback('');
     try {
-      const docId = buildProtaDocId(tenantId, profile.uid, selectedQuota.subject, selectedQuota.className, semesterKey);
-      await setDoc(
-        doc(db, 'prota_promes', docId),
-        {
-          id: docId,
-          tenantId,
-          teacherId: profile.uid,
-          teacherName: profile.name || profile.email,
-          subject: selectedQuota.subject,
-          className: selectedQuota.className,
-          phase: precisionData?.phaseInfo?.phase || '',
-          academicYearId: activeYear?.id || '',
-          academicYearName: activeYear?.name || '',
-          semesterId: activeSemester?.id || '',
-          semesterName: activeSemester?.name || '',
-          jpPerWeek: effectiveJPPerWeek,
-          effectiveWeeks,
-          holidayDeductedJP: effectiveHolidayDeductedJP,
-          availableJP: effectiveAvailableJP,
-          totalPlannedJP,
-          materials,
-          status: targetStatus,
-          updatedAt: Date.now(),
-        },
-        { merge: true }
-      );
+      const payload = buildDocumentPayload(targetStatus);
+      await setDoc(doc(db, 'prota_promes', payload.id), payload, { merge: true });
+      setDocMeta(payload);
       setStatus(targetStatus);
       setFeedback(
         targetStatus === 'SUBMITTED'
-          ? 'Prota & Promes berhasil disimpan dan dikirim ke Kurikulum!'
-          : 'Draft Prota & Promes berhasil disimpan ke database.'
+          ? 'Prota & Promes 1 Tahun berhasil diajukan ke Waka Kurikulum untuk verifikasi berjenjang.'
+          : 'Draft Prota & Promes 1 Tahun berhasil disimpan ke database.'
       );
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed saving prota_promes:', err);
-      alert('Gagal menyimpan Prota & Promes ke database.');
+      setFeedback('Gagal menyimpan Prota & Promes: ' + (err?.message || 'Error'));
     } finally {
-      setIsSaving(false);
+      setSaving(false);
+    }
+  };
+
+  const handleExportPdf = async (kind: 'prota' | 'promes') => {
+    if (!selectedQuota || chapters.length === 0) return;
+    setExportingPdf(kind);
+    try {
+      const snapshotDoc = buildDocumentPayload(status);
+      if (kind === 'prota') {
+        await downloadProtaAnnualPdf({
+          docData: snapshotDoc,
+          chapters,
+          letterhead,
+          ganjilCalc,
+          genapCalc,
+        });
+      } else {
+        await downloadPromesMatrixPdf({
+          docData: snapshotDoc,
+          semester: promesSemester,
+          chapters,
+          letterhead,
+          semesterCalc: promesSemester === 'ganjil' ? ganjilCalc : genapCalc,
+        });
+      }
+    } catch (err) {
+      console.error('Export PDF Prota/Promes error:', err);
+      alert('Gagal membuat PDF Prota/Promes.');
+    } finally {
+      setExportingPdf(null);
     }
   };
 
   if (loading) {
     return (
-      <div className="flex justify-center items-center p-12">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
+      <div className="p-8 text-center text-gray-500">
+        Memuat jatah tatap muka kalender &amp; distribusi Prota/Promes...
       </div>
     );
   }
 
   if (quotas.length === 0) {
     return (
-      <div className="bg-gray-50 border border-gray-200 rounded-xl p-8 text-center">
-        <Clock className="w-12 h-12 text-gray-400 mx-auto mb-3" />
-        <h3 className="text-lg font-bold text-gray-900 mb-1">Belum Ada Jadwal / Beban Mengajar</h3>
-        <p className="text-gray-500 text-sm">
-          Waka Kurikulum belum menetapkan jadwal atau beban mengajar untuk akun Anda pada semester ini.
+      <div className="bg-amber-50 border border-amber-200 rounded-xl p-6 text-center">
+        <AlertCircle className="w-8 h-8 text-amber-500 mx-auto mb-2" />
+        <h4 className="font-bold text-amber-900">Belum Ada Jadwal Mengajar Terverifikasi</h4>
+        <p className="text-sm text-amber-700 mt-1">
+          Alokasi Prota &amp; Promes dihitung otomatis dari Jadwal Pelajaran / Beban Mengajar yang ditetapkan Waka Kurikulum.
         </p>
       </div>
     );
   }
 
+  const statusMeta = PROTA_STATUS_META[status] || PROTA_STATUS_META.DRAFT;
+  const ganjilChapters = chapters.filter((c) => c.semester === 'ganjil');
+  const genapChapters = chapters.filter((c) => c.semester === 'genap');
+
+  const renderSemesterSection = (
+    sem: ProtaSemesterKey,
+    title: string,
+    accentClass: string,
+    semChapters: ProtaChapterItem[],
+    alloc: typeof ganjilAlloc
+  ) => (
+    <div className="rounded-xl border border-slate-200 overflow-hidden bg-white">
+      <div className={`px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 ${accentClass}`}>
+        <div>
+          <h5 className="font-bold text-sm">{title}</h5>
+          <p className="text-[11px] opacity-80">
+            Target Kalender: <strong>{alloc.availableMeetings} Pertemuan ({alloc.availableJP} JP)</strong> •{' '}
+            {sem === 'ganjil' ? 'Juli – Desember' : 'Januari – Juni'}
+          </p>
+        </div>
+        <div
+          className={`px-3 py-1 rounded-lg text-xs font-bold border ${
+            alloc.remainingMeetings === 0
+              ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
+              : alloc.remainingMeetings < 0
+                ? 'bg-rose-50 text-rose-700 border-rose-300'
+                : 'bg-white text-slate-700 border-slate-300'
+          }`}
+        >
+          Terencana: {alloc.totalPlannedMeetings}/{alloc.availableMeetings} Pertemuan ({alloc.totalPlannedJP}/{alloc.availableJP} JP)
+          {alloc.remainingMeetings > 0 && ` • Sisa ${alloc.remainingMeetings} Pert.`}
+          {alloc.remainingMeetings < 0 && ` • Lebih ${Math.abs(alloc.remainingMeetings)} Pert.`}
+        </div>
+      </div>
+
+      {semChapters.length === 0 ? (
+        <div className="p-6 text-center text-xs text-slate-400">
+          Belum ada Bab &amp; TP untuk {title}. Klik <strong>Susun Roadmap 1 Tahun (AI)</strong> di atas atau tambah Bab manual di bawah.
+        </div>
+      ) : (
+        <div className="divide-y divide-slate-100">
+          {semChapters.map((chap, cIdx) => {
+            const chapMeetings = chap.tps.reduce((s, t) => s + t.meetings, 0);
+            const chapJp = chap.tps.reduce((s, t) => s + (allocByTpId.get(t.id)?.jp || 0), 0);
+            return (
+              <div key={chap.id} className="p-4 space-y-3">
+                {/* Chapter Header */}
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="flex-1 min-w-[200px] space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="w-6 h-6 rounded-full bg-slate-900 text-white text-[11px] font-bold flex items-center justify-center shrink-0">
+                        {cIdx + 1}
+                      </span>
+                      {!isLocked ? (
+                        <input
+                          type="text"
+                          value={chap.title}
+                          onChange={(e) => handleRenameChapter(chap.id, e.target.value)}
+                          className="flex-1 font-bold text-sm text-slate-900 bg-transparent border-b border-transparent hover:border-slate-300 focus:border-blue-500 outline-none py-0.5"
+                        />
+                      ) : (
+                        <span className="font-bold text-sm text-slate-900">{chap.title}</span>
+                      )}
+                    </div>
+                    {chap.cpElement && (
+                      <div className="pl-8">
+                        <span className="inline-block text-[10px] font-semibold px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-100">
+                          Elemen CP: {chap.cpElement}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 text-xs font-bold">
+                      {chapMeetings} Pert. • {chapJp} JP
+                    </span>
+                    {!isLocked && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleAddTpToChapter(chap.id)}
+                          className="px-2 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 text-[11px] font-bold inline-flex items-center gap-1"
+                          title="Tambah TP di Bab ini"
+                        >
+                          <Plus className="w-3 h-3" /> TP
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleMoveChapterSemester(chap.id)}
+                          className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-indigo-700"
+                          title={`Pindahkan Bab ini ke Semester ${sem === 'ganjil' ? 'Genap' : 'Ganjil'}`}
+                        >
+                          <ArrowLeftRight className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteChapter(chap.id)}
+                          className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50"
+                          title="Hapus Bab"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {/* TP Rows inside Chapter */}
+                <div className="pl-4 sm:pl-8 space-y-2">
+                  {chap.tps.map((tp) => {
+                    const rowAlloc = allocByTpId.get(tp.id);
+                    const isEditingThis = editingTpId === tp.id;
+                    return (
+                      <div
+                        key={tp.id}
+                        className={`p-3 rounded-xl border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                          rowAlloc?.overflowMeetings
+                            ? 'bg-rose-50/60 border-rose-200'
+                            : 'bg-slate-50/80 border-slate-200'
+                        }`}
+                      >
+                        <div className="flex-1 min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono font-bold text-[11px] px-1.5 py-0.5 rounded bg-white border border-slate-300 text-slate-800">
+                              {tp.code}
+                            </span>
+                            {rowAlloc && (
+                              <span className="text-[11px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded-full">
+                                Pertemuan {rowAlloc.startMeeting}
+                                {rowAlloc.endMeeting > rowAlloc.startMeeting ? `–${rowAlloc.endMeeting}` : ''} ({rowAlloc.jp} JP) •{' '}
+                                {rowAlloc.dateRangeLabel}
+                              </span>
+                            )}
+                            {rowAlloc && rowAlloc.overflowMeetings > 0 && (
+                              <span className="text-[10px] font-bold text-rose-700 bg-rose-100 px-2 py-0.5 rounded-full">
+                                Melebihi kuota kalender (+{rowAlloc.overflowMeetings} Pert.)
+                              </span>
+                            )}
+                          </div>
+
+                          {isEditingThis ? (
+                            <div className="space-y-1.5 pt-1">
+                              <textarea
+                                rows={2}
+                                value={editingTpText}
+                                onChange={(e) => setEditingTpText(e.target.value)}
+                                className="w-full text-xs border border-indigo-300 rounded-lg px-2.5 py-1.5 bg-white outline-none focus:ring-2 focus:ring-indigo-400"
+                              />
+                              <div className="flex gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleSaveTpEdit(chap.id, tp.id)}
+                                  className="px-2.5 py-1 rounded bg-indigo-600 text-white text-[11px] font-bold"
+                                >
+                                  Simpan TP
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingTpId(null)}
+                                  className="px-2.5 py-1 rounded bg-slate-200 text-slate-700 text-[11px] font-semibold"
+                                >
+                                  Batal
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="text-slate-700 leading-relaxed">
+                              {tp.description}
+                              {!isLocked && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingTpId(tp.id);
+                                    setEditingTpText(tp.description);
+                                  }}
+                                  className="ml-2 text-[11px] font-semibold text-indigo-600 hover:underline"
+                                >
+                                  Edit TP
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Meeting Count Stepper (- / + Pertemuan) */}
+                        <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                          <div className="flex items-center border border-slate-300 rounded-lg bg-white overflow-hidden">
+                            <button
+                              type="button"
+                              disabled={isLocked || tp.meetings <= 1}
+                              onClick={() => handleAdjustTpMeetings(chap.id, tp.id, -1)}
+                              className="px-2 py-1.5 hover:bg-slate-100 disabled:opacity-30 text-slate-700"
+                              title="Kurangi 1 Pertemuan"
+                            >
+                              <Minus className="w-3.5 h-3.5" />
+                            </button>
+                            <div className="px-2.5 py-1 text-center min-w-[74px]">
+                              <div className="font-extrabold text-slate-900 text-xs">{tp.meetings} Pert.</div>
+                              <div className="text-[10px] text-slate-500">{rowAlloc?.jp ?? tp.meetings * fallbackJpPerMeeting} JP</div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={isLocked}
+                              onClick={() => handleAdjustTpMeetings(chap.id, tp.id, 1)}
+                              className="px-2 py-1.5 hover:bg-slate-100 disabled:opacity-30 text-slate-700"
+                              title="Tambah 1 Pertemuan"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          {!isLocked && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteTp(chap.id, tp.id)}
+                              className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg"
+                              title="Hapus TP"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {feedback && (
-        <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm font-medium flex items-center gap-2">
-          <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
+        <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs sm:text-sm flex items-center gap-2 font-medium">
+          <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
           <span>{feedback}</span>
         </div>
       )}
 
-      {reviewNote && status === 'DRAFT' && (
-        <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-sm flex items-start gap-2.5">
-          <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-          <div>
-            <p className="font-bold">Catatan Revisi dari Waka Kurikulum:</p>
-            <p className="mt-0.5">{reviewNote}</p>
-          </div>
-        </div>
-      )}
-
-      {status === 'VERIFIED' && (
-        <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-sm flex items-center gap-2">
-          <ShieldCheck className="w-5 h-5 text-emerald-600 shrink-0" />
-          <span>
-            Dokumen Prota &amp; Promes ini telah <strong>Disetujui (VERIFIED)</strong>{verifiedBy ? ` oleh ${verifiedBy}` : ' oleh Waka Kurikulum'}.
-          </span>
-        </div>
-      )}
-
-      <div className="flex flex-col md:flex-row gap-6">
-        {/* Left Column: Context & Quota */}
-        <div className="w-full md:w-1/3 space-y-4">
-          <div className="bg-white border border-gray-200 rounded-xl shadow-sm p-5">
-            <h3 className="font-bold text-gray-900 mb-4 flex items-center gap-2">
-              <Layers className="w-5 h-5 text-blue-600" />
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* LEFT COLUMN: Subject Selector + 1-Year Calendar Reality + 3-Stage Approval Archive */}
+        <div className="lg:col-span-4 space-y-4">
+          {/* 1. Subject Selector */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2.5 shadow-2xs">
+            <h4 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+              <BookOpen className="w-4 h-4 text-blue-600" />
               Pilih Mata Pelajaran
-            </h3>
-            <div className="space-y-2">
-              {quotas.map((q, idx) => (
-                <button
-                  key={idx}
-                  onClick={() => setSelectedQuota(q)}
-                  className={`w-full text-left px-4 py-3 rounded-lg border transition-colors ${
-                    selectedQuota?.subject === q.subject && selectedQuota?.className === q.className
-                      ? 'bg-blue-50 border-blue-200 text-blue-700'
-                      : 'bg-white border-gray-200 hover:bg-gray-50 text-gray-700'
-                  }`}
-                >
-                  <div className="font-semibold text-sm">{q.subject}</div>
-                  <div className="text-xs opacity-80">Kelas: {q.className} • {q.jpPerWeek} JP/minggu</div>
-                </button>
-              ))}
+            </h4>
+            <div className="space-y-1.5">
+              {quotas.map((q) => {
+                const active = selectedQuota?.subject === q.subject && selectedQuota?.className === q.className;
+                return (
+                  <button
+                    key={`${q.subject}_${q.className}`}
+                    type="button"
+                    onClick={() => setSelectedQuota(q)}
+                    className={`w-full text-left p-3 rounded-xl border transition-all ${
+                      active
+                        ? 'bg-blue-50 border-blue-400 ring-1 ring-blue-300'
+                        : 'bg-white border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="font-bold text-sm text-slate-900">{q.subject}</div>
+                    <div className="text-xs text-slate-600 mt-0.5">
+                      Kelas: <strong>{q.className}</strong> • {q.jpPerWeek} JP/minggu
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
+          {/* 2. 1-Year Calendar × Schedule Reality Card */}
           {selectedQuota && (
-            <div className="bg-blue-600 text-white rounded-xl shadow-sm p-6 relative overflow-hidden">
-              <div className="relative z-10">
-                <div className="flex items-center justify-between gap-2 mb-1">
-                  <div className="text-blue-100 text-xs font-semibold uppercase tracking-wide">
-                    Total JP Tersedia (Presisi Kalender)
+            <div className="bg-gradient-to-br from-blue-700 via-indigo-700 to-indigo-800 rounded-xl p-5 text-white shadow-sm space-y-3.5">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-blue-200">
+                    Realita Kalender × Jadwal (1 Tahun)
                   </div>
-                  {precisionData?.phaseInfo && (
-                    <span className="text-[11px] font-bold bg-white/20 text-white px-2 py-0.5 rounded-full">
-                      Fase {precisionData.phaseInfo.phase} • {precisionData.phaseInfo.jpMinutes} mnt/JP
-                    </span>
-                  )}
-                </div>
-
-                <div className="text-4xl font-bold mb-4 flex items-baseline gap-2">
-                  <span>{effectiveAvailableJP}</span>
-                  <span className="text-xl font-normal opacity-80">JP</span>
-                  {loadingPrecision && (
-                    <span className="text-xs font-normal text-blue-200 animate-pulse">menghitung...</span>
-                  )}
-                </div>
-
-                <div className="space-y-2 text-sm text-blue-100 border-t border-blue-500/50 pt-4">
-                  <div className="flex justify-between">
-                    <span>Beban per Minggu</span>
-                    <span className="font-semibold text-white">{effectiveJPPerWeek} JP</span>
+                  <div className="text-2xl font-extrabold mt-0.5">
+                    {ganjilAlloc.availableMeetings + genapAlloc.availableMeetings} Pertemuan
                   </div>
-                  <div className="flex justify-between">
-                    <span>Minggu Efektif</span>
-                    <span className="font-semibold text-white">{effectiveWeeks} Minggu</span>
-                  </div>
-                  {precisionData?.jpCalc && (
-                    <div className="flex justify-between">
-                      <span>Pertemuan Efektif</span>
-                      <span className="font-semibold text-white">{precisionData.jpCalc.effectiveMeetings} Pertemuan</span>
-                    </div>
-                  )}
-                  <div className="flex justify-between">
-                    <span>Potongan Libur / Ujian</span>
-                    <span className="font-semibold text-white">
-                      {effectiveHolidayDeductedJP} JP
-                      {precisionData?.jpCalc?.holidayMeetingsCut
-                        ? ` (${precisionData.jpCalc.holidayMeetingsCut}x)`
-                        : ''}
-                    </span>
+                  <div className="text-xs text-blue-100 font-semibold">
+                    Total {ganjilAlloc.availableJP + genapAlloc.availableJP} JP • TA{' '}
+                    {effectiveYear?.name || precisionData?.annualCalc?.academicYearName || 'Aktif'}
                   </div>
                 </div>
-
-                {precisionData?.jpCalc?.holidayDatesCut && precisionData.jpCalc.holidayDatesCut.length > 0 && (
-                  <div className="mt-3 pt-3 border-t border-blue-500/40">
-                    <button
-                      type="button"
-                      onClick={() => setShowHolidayDetails((v) => !v)}
-                      className="w-full flex items-center justify-between text-xs text-blue-100 hover:text-white font-semibold"
-                    >
-                      <span>Lihat {precisionData.jpCalc.holidayDatesCut.length} tanggal terpotong kalender</span>
-                      {showHolidayDetails ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                    </button>
-                    {showHolidayDetails && (
-                      <ul className="mt-2 space-y-1 text-[11px] text-blue-50 max-h-32 overflow-y-auto pr-1">
-                        {precisionData.jpCalc.holidayDatesCut.map((h, i) => (
-                          <li key={i} className="flex justify-between gap-2 bg-blue-700/40 px-2 py-1 rounded">
-                            <span className="font-mono shrink-0">{h.date}</span>
-                            <span className="truncate text-right">{h.description}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                )}
-
-                {precisionData?.groundingPreview && (
-                  <div className="mt-3 pt-3 border-t border-blue-500/40 text-[11px] text-blue-100 space-y-1">
-                    <div className="flex items-center gap-1.5 font-semibold text-white">
-                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
-                      <span>{formatFrameworkBadge(precisionData.groundingPreview.framework)}</span>
-                    </div>
-                    <div className="flex flex-wrap gap-1">
-                      <span className="px-1.5 py-0.5 rounded bg-blue-700/60">
-                        {precisionData.groundingPreview.schoolLevel} • KKTP {precisionData.groundingPreview.kktp}
-                      </span>
-                      {precisionData.groundingPreview.nationalCpMatched && (
-                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/30 text-emerald-100">
-                          CP Nasional Aktif
-                        </span>
-                      )}
-                      {(precisionData.groundingPreview.schoolAtpApplied || precisionData.groundingPreview.schoolKospApplied) && (
-                        <span className="px-1.5 py-0.5 rounded bg-amber-400/30 text-amber-100">
-                          KOSP/ATP Sekolah Aktif
-                        </span>
-                      )}
-                    </div>
-                  </div>
+                {precisionData?.phaseInfo && (
+                  <span className="px-2 py-0.5 rounded-full bg-white/15 border border-white/25 text-[10px] font-bold">
+                    Fase {precisionData.phaseInfo.phase} • {precisionData.phaseInfo.jpMinutes} mnt/JP
+                  </span>
                 )}
               </div>
-              <CalendarDays className="w-32 h-32 absolute -bottom-6 -right-6 text-blue-500 opacity-30" />
+
+              <div className="text-xs bg-white/10 border border-white/15 rounded-lg px-3 py-2 flex items-center gap-2">
+                <Clock className="w-3.5 h-3.5 text-blue-200 shrink-0" />
+                <span>
+                  Pola Jadwal:{' '}
+                  <strong>
+                    {precisionData?.annualCalc?.schedulePatternLabel || `${selectedQuota.jpPerWeek} JP/minggu`}
+                  </strong>
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <div className="bg-white/10 rounded-lg p-2.5 border border-white/15">
+                  <div className="text-[10px] uppercase text-blue-200 font-bold">Semester Ganjil</div>
+                  <div className="text-base font-extrabold mt-0.5">{ganjilAlloc.availableMeetings} Pertemuan</div>
+                  <div className="text-[11px] text-blue-100">
+                    {ganjilAlloc.availableJP} JP • Potong {ganjilCalc?.holidayMeetingsCut ?? 0}× libur/ujian
+                  </div>
+                </div>
+                <div className="bg-white/10 rounded-lg p-2.5 border border-white/15">
+                  <div className="text-[10px] uppercase text-emerald-200 font-bold">Semester Genap</div>
+                  <div className="text-base font-extrabold mt-0.5">{genapAlloc.availableMeetings} Pertemuan</div>
+                  <div className="text-[11px] text-emerald-100">
+                    {genapAlloc.availableJP} JP • Potong {genapCalc?.holidayMeetingsCut ?? 0}× libur/ujian
+                  </div>
+                </div>
+              </div>
+
+              {(ganjilCalc?.holidayDatesCut?.length || 0) + (genapCalc?.holidayDatesCut?.length || 0) > 0 && (
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setShowHolidayDetails((v) => !v)}
+                    className="w-full text-[11px] text-blue-100 hover:text-white flex items-center justify-between py-1"
+                  >
+                    <span className="flex items-center gap-1">
+                      <Calendar className="w-3.5 h-3.5" />
+                      Lihat tanggal terpotong kalender (Ganjil &amp; Genap)
+                    </span>
+                    {showHolidayDetails ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  </button>
+                  {showHolidayDetails && (
+                    <div className="mt-1.5 max-h-36 overflow-y-auto space-y-1 bg-slate-950/25 rounded-lg p-2 text-[11px]">
+                      {[...(ganjilCalc?.holidayDatesCut || []), ...(genapCalc?.holidayDatesCut || [])].map((h, i) => (
+                        <div key={i} className="flex justify-between gap-2 text-blue-100">
+                          <span className="font-mono shrink-0">{h.date}</span>
+                          <span className="truncate text-right">{h.description}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {loadingPrecision && (
+                <div className="text-[11px] text-blue-200 flex items-center gap-1.5">
+                  <Loader2 className="w-3 h-3 animate-spin" /> Menghitung kalender presisi 1 tahun...
+                </div>
+              )}
             </div>
           )}
 
-          <div className="bg-white border border-gray-200 rounded-xl shadow-sm p-5">
-            <h3 className="font-bold text-gray-900 mb-2 flex items-center gap-2">
-              <CheckCircle className="w-5 h-5 text-green-600" />
-              Status Dokumen
-            </h3>
+          {/* 3. 3-Stage Verification Status & Official PDF Archive Card */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3 shadow-2xs">
             <div className="flex items-center justify-between gap-2">
+              <h4 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                Status Pengesahan &amp; Arsip
+              </h4>
+              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${statusMeta.badgeClass}`}>
+                {statusMeta.shortLabel}
+              </span>
+            </div>
+
+            {/* 3-Step Approval Progress */}
+            <div className="space-y-2 text-xs">
               <div className="flex items-center gap-2">
                 <span
-                  className={`px-3 py-1 rounded-full text-xs font-bold ${
-                    status === 'DRAFT'
-                      ? 'bg-gray-100 text-gray-600'
-                      : status === 'SUBMITTED'
-                        ? 'bg-blue-100 text-blue-700'
-                        : 'bg-green-100 text-green-700'
+                  className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold ${
+                    statusMeta.stepIndex >= 1 ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600'
                   }`}
                 >
-                  {status}
+                  1
                 </span>
-                <span className="text-xs text-gray-500">
-                  {status === 'DRAFT' ? 'Sedang disusun' : status === 'SUBMITTED' ? 'Tersimpan & dikirim' : 'Disetujui'}
-                </span>
+                <div className="flex-1">
+                  <div className="font-semibold text-slate-800">Guru Mata Pelajaran</div>
+                  <div className="text-[11px] text-slate-500">
+                    {statusMeta.stepIndex >= 1 ? 'Diajukan untuk verifikasi' : 'Menyusun roadmap bersama AI'}
+                  </div>
+                </div>
               </div>
-              {status === 'SUBMITTED' && (
-                <button
-                  type="button"
-                  onClick={() => persistProta('DRAFT')}
-                  disabled={isSaving}
-                  className="text-xs text-blue-600 hover:text-blue-800 font-semibold inline-flex items-center gap-1"
+
+              <div className="flex items-center gap-2">
+                <span
+                  className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold ${
+                    statusMeta.stepIndex >= 2 ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600'
+                  }`}
                 >
-                  <RotateCcw className="w-3.5 h-3.5" /> Revisi
-                </button>
-              )}
+                  2
+                </span>
+                <div className="flex-1">
+                  <div className="font-semibold text-slate-800">Verifikasi Waka Kurikulum</div>
+                  <div className="text-[11px] text-slate-500">
+                    {docMeta.curriculumVerifiedBy || docMeta.verifiedBy
+                      ? `Lolos oleh ${docMeta.curriculumVerifiedBy || docMeta.verifiedBy}`
+                      : status === 'SUBMITTED'
+                        ? 'Menunggu pemeriksaan Kurikulum'
+                        : 'Belum diverifikasi'}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span
+                  className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold ${
+                    status === 'APPROVED' ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600'
+                  }`}
+                >
+                  3
+                </span>
+                <div className="flex-1">
+                  <div className="font-semibold text-slate-800">Pengesahan &amp; E-Sign Kepala Sekolah</div>
+                  <div className="text-[11px] text-slate-500">
+                    {status === 'APPROVED'
+                      ? `Sah & Terarsip oleh ${docMeta.principalApprovedBy || 'Kepala Sekolah'}`
+                      : status === 'CURRICULUM_VERIFIED' || status === 'VERIFIED'
+                        ? 'Menunggu E-Sign Kepala Sekolah'
+                        : 'Menunggu tahap sebelumnya'}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {docMeta.reviewNote && (
+              <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                <div className="font-bold">Catatan Revisi ({docMeta.reviewedBy || 'Reviewer'}):</div>
+                <p className="mt-0.5">{docMeta.reviewNote}</p>
+              </div>
+            )}
+
+            {/* Official PDF Downloads */}
+            <div className="pt-2 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2">
+              <button
+                type="button"
+                disabled={chapters.length === 0 || exportingPdf !== null}
+                onClick={() => handleExportPdf('prota')}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-white text-xs font-bold"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {exportingPdf === 'prota' ? 'Menyiapkan PDF...' : 'Unduh PDF PROTA (1 Tahun)'}
+              </button>
+              <button
+                type="button"
+                disabled={chapters.length === 0 || exportingPdf !== null}
+                onClick={() => handleExportPdf('promes')}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-50 hover:bg-indigo-100 disabled:opacity-40 text-indigo-800 border border-indigo-200 text-xs font-bold"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {exportingPdf === 'promes'
+                  ? 'Menyiapkan PDF...'
+                  : `Unduh PDF PROMES (${promesSemester === 'ganjil' ? 'Ganjil' : 'Genap'})`}
+              </button>
             </div>
           </div>
         </div>
 
-        {/* Right Column: Planning Form */}
-        <div className="w-full md:w-2/3 space-y-4">
-          <div className="bg-white border border-gray-200 rounded-xl shadow-sm p-6">
-            <div className="flex justify-between items-center mb-6">
+        {/* RIGHT COLUMN: Dual-Tab PROTA (1 Year Editor) & PROMES (Month × Week Matrix) */}
+        <div className="lg:col-span-8 space-y-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
+            {/* Top Bar with Sub-Tab Switcher */}
+            <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 className="text-lg font-bold text-gray-900">Distribusi Materi (Prota / Promes)</h3>
-                <p className="text-sm text-gray-500">Petakan Capaian Pembelajaran ke alokasi waktu JP (tersimpan permanen per mapel).</p>
+                <h3 className="font-bold text-slate-900 text-base">
+                  Roadmap Prota &amp; Promes — {selectedQuota?.subject} ({selectedQuota?.className})
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Atur jumlah pertemuan tiap TP di Prota (1 Tahun) → otomatis terpetakan ke matriks bulan &amp; minggu Promes.
+                </p>
               </div>
-              <div
-                className={`px-4 py-2 rounded-lg text-sm font-bold flex flex-col items-end ${
-                  remainingJP === 0
-                    ? 'bg-green-50 text-green-700 border border-green-200'
-                    : remainingJP < 0
-                      ? 'bg-red-50 text-red-700 border border-red-200'
-                      : 'bg-orange-50 text-orange-700 border border-orange-200'
-                }`}
-              >
-                <span>Sisa Kuota: {remainingJP} JP</span>
-                <span className="text-xs font-medium opacity-80">Dari {effectiveAvailableJP} JP</span>
+
+              <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-bold">
+                <button
+                  type="button"
+                  onClick={() => setViewTab('prota')}
+                  className={`px-3.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 transition-colors ${
+                    viewTab === 'prota' ? 'bg-white text-blue-700 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <ListChecks className="w-3.5 h-3.5" />
+                  1. PROTA (1 Tahun)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewTab('promes')}
+                  className={`px-3.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 transition-colors ${
+                    viewTab === 'promes' ? 'bg-white text-indigo-700 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Table2 className="w-3.5 h-3.5" />
+                  2. PROMES (Matriks Minggu)
+                </button>
               </div>
             </div>
 
             {loadingDoc ? (
-              <div className="py-10 text-center text-sm text-gray-500">Memuat dokumen tersimpan...</div>
-            ) : (
-              <>
-                {status === 'DRAFT' && (
-                  <div className="mb-4 p-4 rounded-xl bg-indigo-50/70 border border-indigo-200 space-y-2.5">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
-                        <Sparkles className="w-4 h-4 text-indigo-600" />
-                        <span>
-                          Asisten AI Kurikulum ({precisionData?.phaseInfo ? `Fase ${precisionData.phaseInfo.phase}` : 'BYOK'})
-                        </span>
+              <div className="p-10 text-center text-sm text-slate-500">Memuat dokumen Prota &amp; Promes...</div>
+            ) : viewTab === 'prota' ? (
+              <div className="p-4 sm:p-5 space-y-5">
+                {/* Lock Banner when Submitted / Verified / Approved */}
+                {isLocked && (
+                  <div className="p-3.5 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-900 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Lock className="w-4 h-4 text-blue-600 shrink-0" />
+                      <span>
+                        <strong>{statusMeta.label}.</strong> Dokumen sedang terkunci agar tidak berubah selama proses pengesahan / arsip.
+                      </span>
+                    </div>
+                    {status === 'SUBMITTED' && !frozen && !isReadOnly && (
+                      <button
+                        type="button"
+                        onClick={() => handleSaveProta('DRAFT')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-blue-300 text-blue-800 font-bold hover:bg-blue-100"
+                      >
+                        <RotateCcw className="w-3 h-3" /> Tarik ke Draft
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* AI 1-Year Roadmap Assistant */}
+                {!isLocked && (
+                  <div className="p-4 rounded-xl bg-gradient-to-r from-indigo-50 via-blue-50 to-slate-50 border border-indigo-200 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-bold text-indigo-950 text-xs sm:text-sm flex items-center gap-1.5">
+                          <Sparkles className="w-4 h-4 text-indigo-600" />
+                          Asisten AI Kurikulum — Susun Roadmap 1 Tahun Otomatis
+                        </div>
+                        <p className="text-[11px] text-indigo-800/80 mt-0.5">
+                          Membagi CP {precisionData?.phaseInfo?.phase ? `Fase ${precisionData.phaseInfo.phase}` : ''} menjadi Bab &amp; TP Ganjil ({ganjilAlloc.availableMeetings} Pertemuan) + Genap ({genapAlloc.availableMeetings} Pertemuan) dalam bilangan bulat pertemuan.
+                        </p>
                       </div>
                       <button
                         type="button"
-                        onClick={handleAiSuggestPromes}
-                        disabled={aiGenerating}
-                        className="inline-flex items-center justify-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold px-3.5 py-2 rounded-lg transition-colors"
+                        disabled={aiLoading}
+                        onClick={handleAiSuggestAnnual}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs shrink-0"
                       >
-                        <Sparkles className="w-3.5 h-3.5" />
-                        {aiGenerating ? 'Menyusun Bab & JP...' : `Susun Otomatis (${effectiveAvailableJP} JP)`}
+                        {aiLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                        {aiLoading
+                          ? 'Menyusun 1 Tahun...'
+                          : `Susun 1 Tahun (${ganjilAlloc.availableMeetings + genapAlloc.availableMeetings} Pert.)`}
                       </button>
                     </div>
-                    {precisionData?.groundingPreview?.nationalCpElements && precisionData.groundingPreview.nationalCpElements.length > 0 && (
-                      <div className="text-[11px] text-indigo-800 bg-white/70 border border-indigo-100 rounded-lg px-2.5 py-1.5">
-                        <span className="font-semibold">Elemen CP BSKAP 046/2025: </span>
-                        {precisionData.groundingPreview.nationalCpElements.join(' • ')}
-                      </div>
-                    )}
+
                     <input
                       type="text"
                       value={aiNotes}
                       onChange={(e) => setAiNotes(e.target.value)}
-                      placeholder="Opsional: fokus tambahan guru (misal: tekankan praktikum, pembelajaran mendalam & kokurikuler, bagi 5 bab)..."
-                      className="w-full border border-indigo-200 rounded-lg px-3 py-1.5 text-xs bg-white outline-none focus:ring-2 focus:ring-indigo-500"
+                      placeholder="Opsional fokus tambahan guru (misal: tekankan studi kasus lokal, sisipkan 2 pertemuan proyek kokurikuler)..."
+                      className="w-full text-xs border border-indigo-200 rounded-lg px-3 py-2 bg-white outline-none focus:ring-2 focus:ring-indigo-400"
                     />
-                    {lastAiGrounding && (
-                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5">
-                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                        <span className="font-semibold">Terverifikasi Standar:</span>
-                        <span>{formatFrameworkBadge(lastAiGrounding.framework)}</span>
-                        {lastAiGrounding.phase && <span>• Fase {lastAiGrounding.phase}</span>}
-                        {lastAiGrounding.nationalCpMatched && <span>• CP BSKAP 046/2025</span>}
-                        {lastAiGrounding.schoolKbApplied && <span>• KOSP/ATP Sekolah</span>}
-                      </div>
-                    )}
+
                     {aiError && (
-                      <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-2.5">
+                      <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
                         {aiError}
                       </div>
                     )}
                   </div>
                 )}
 
-                {status === 'DRAFT' && (
-                  <form onSubmit={handleAddMaterial} className="space-y-3 mb-6 bg-gray-50 p-4 rounded-xl border border-gray-200">
-                    <div className="flex flex-col sm:flex-row gap-3">
-                      <div className="flex-1">
-                        <label className="block text-xs font-bold text-gray-700 mb-1">Bab / Materi Pembelajaran</label>
-                        <input
-                          type="text"
-                          value={newTitle}
-                          onChange={(e) => setNewTitle(e.target.value)}
-                          placeholder="Contoh: Bab 1. Kinematika Gerak..."
-                          className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-blue-500 bg-white"
-                          required
-                        />
-                      </div>
-                      <div className="w-full sm:w-28">
-                        <label className="block text-xs font-bold text-gray-700 mb-1">Alokasi JP</label>
+                {/* Manual Add Chapter Form */}
+                {!isLocked && (
+                  <form
+                    onSubmit={handleAddNewChapter}
+                    className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs"
+                  >
+                    <div className="font-bold text-slate-700">Tambah Bab / TP Manual</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                      <select
+                        value={newBabSemester}
+                        onChange={(e) => setNewBabSemester(e.target.value as ProtaSemesterKey)}
+                        className="sm:col-span-3 border border-slate-300 rounded-lg px-2.5 py-2 bg-white font-semibold"
+                      >
+                        <option value="ganjil">Sem. Ganjil</option>
+                        <option value="genap">Sem. Genap</option>
+                      </select>
+                      <input
+                        type="text"
+                        value={newBabTitle}
+                        onChange={(e) => setNewBabTitle(e.target.value)}
+                        placeholder="Judul Bab / Materi Pokok..."
+                        className="sm:col-span-6 border border-slate-300 rounded-lg px-3 py-2 bg-white"
+                      />
+                      <div className="sm:col-span-3 flex gap-1.5">
                         <input
                           type="number"
-                          value={newJP}
-                          onChange={(e) => setNewJP(e.target.value === '' ? '' : Number(e.target.value))}
-                          min="1"
-                          placeholder="6"
-                          className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm outline-none focus:border-blue-500 bg-white"
-                          required
+                          min={1}
+                          max={25}
+                          value={newBabMeetings}
+                          onChange={(e) => setNewBabMeetings(e.target.value)}
+                          className="w-16 border border-slate-300 rounded-lg px-2 py-2 bg-white text-center font-bold"
+                          title="Jumlah Pertemuan"
                         />
-                      </div>
-                      <div className="flex items-end">
                         <button
                           type="submit"
-                          className="w-full sm:w-auto bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-bold hover:bg-blue-700 transition-colors h-[38px]"
+                          className="flex-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg px-3 py-2 font-bold"
                         >
-                          Tambah
+                          + Tambah
                         </button>
                       </div>
                     </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-gray-600 mb-1">
-                        Tujuan Pembelajaran / TP (Opsional — terisi otomatis saat memakai Asisten AI)
-                      </label>
-                      <input
-                        type="text"
-                        value={newTp}
-                        onChange={(e) => setNewTp(e.target.value)}
-                        placeholder="Contoh: Peserta didik mampu menganalisis hubungan posisi, kecepatan, dan percepatan melalui percobaan sederhana..."
-                        className="w-full border border-gray-300 rounded-lg px-3 py-1.5 text-xs outline-none focus:border-blue-500 bg-white"
-                      />
-                    </div>
+                    <input
+                      type="text"
+                      value={newBabTp}
+                      onChange={(e) => setNewBabTp(e.target.value)}
+                      placeholder="Rumusan Tujuan Pembelajaran (TP) awal — opsional, bisa diedit atau ditambah TP lagi setelah Bab masuk..."
+                      className="w-full border border-slate-300 rounded-lg px-3 py-1.5 bg-white"
+                    />
                   </form>
                 )}
 
-                <div className="space-y-3 mb-6">
-                  {materials.length === 0 ? (
-                    <div className="text-center py-8 text-gray-400 text-sm">
-                      Belum ada materi yang ditambahkan untuk {selectedQuota?.subject} Kelas {selectedQuota?.className}.
-                    </div>
-                  ) : (
-                    materials.map((m, index) => (
-                      <div
-                        key={m.id}
-                        className="flex items-start justify-between gap-4 p-4 border border-gray-100 bg-white rounded-xl shadow-sm hover:border-blue-100 transition-colors"
-                      >
-                        <div className="flex items-start gap-4 flex-1 min-w-0">
-                          <div className="w-8 h-8 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center font-bold text-sm shrink-0 mt-0.5">
-                            {index + 1}
-                          </div>
-                          <div className="flex-1 min-w-0">
-                            <div className="font-medium text-gray-900">{m.title}</div>
-                            {m.cpElement && (
-                              <span className="inline-block mt-1 text-[11px] font-medium px-2 py-0.5 rounded bg-indigo-50 text-indigo-700">
-                                Elemen: {m.cpElement}
-                              </span>
-                            )}
-                            {editingTpId === m.id ? (
-                              <div className="mt-2 space-y-2">
-                                <textarea
-                                  rows={2}
-                                  value={editingTpValue}
-                                  onChange={(e) => setEditingTpValue(e.target.value)}
-                                  placeholder="Tuliskan rumusan Tujuan Pembelajaran (TP) yang operasional..."
-                                  className="w-full border border-indigo-300 rounded-lg px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-indigo-500 bg-white"
-                                />
-                                <div className="flex items-center gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleSaveTpEdit(m.id)}
-                                    className="px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold"
-                                  >
-                                    Simpan TP
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEditingTpId(null);
-                                      setEditingTpValue('');
-                                    }}
-                                    className="px-2.5 py-1 rounded-md bg-gray-100 hover:bg-gray-200 text-gray-700 text-[11px] font-semibold"
-                                  >
-                                    Batal
-                                  </button>
-                                </div>
-                              </div>
-                            ) : (
-                              <>
-                                {m.tp && (
-                                  <p className="mt-1.5 text-xs text-gray-600 leading-relaxed bg-slate-50 border border-slate-200/70 rounded-lg px-2.5 py-1.5">
-                                    <span className="font-semibold text-slate-800">TP: </span>
-                                    {m.tp}
-                                  </p>
-                                )}
-                                {status === 'DRAFT' && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleStartEditTp(m)}
-                                    className="mt-1.5 text-[11px] font-semibold text-indigo-600 hover:text-indigo-800"
-                                  >
-                                    {m.tp ? 'Edit TP' : '+ Tambah Tujuan Pembelajaran (TP)'}
-                                  </button>
-                                )}
-                              </>
-                            )}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-4 shrink-0">
-                          <div className="px-3 py-1 bg-gray-100 text-gray-700 rounded-md text-sm font-semibold">
-                            {m.targetJP} JP
-                          </div>
-                          {status === 'DRAFT' && (
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveMaterial(m.id)}
-                              className="text-xs text-red-500 hover:text-red-700 font-semibold"
-                            >
-                              Hapus
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-
-                {remainingJP < 0 && (
-                  <div className="flex items-start gap-3 p-4 bg-red-50 text-red-700 rounded-xl mb-6">
-                    <AlertTriangle className="w-5 h-5 flex-shrink-0 mt-0.5" />
-                    <div className="text-sm">
-                      <p className="font-bold">Alokasi Berlebih</p>
-                      <p>
-                        Total alokasi JP ({totalPlannedJP} JP) melebihi kuota tersedia ({effectiveAvailableJP} JP). Kurangi alokasi agar sesuai.
-                      </p>
-                    </div>
-                  </div>
+                {/* Ganjil & Genap Annual Roadmap Sections */}
+                {renderSemesterSection(
+                  'ganjil',
+                  'SEMESTER GANJIL (Juli – Desember)',
+                  'bg-blue-50/80 text-blue-950',
+                  ganjilChapters,
+                  ganjilAlloc
                 )}
 
-                {materials.length > 0 && remainingJP === 0 && status === 'DRAFT' && (
-                  <div className="flex items-start gap-3 p-4 bg-green-50 text-green-800 rounded-xl mb-6">
-                    <CheckCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
-                    <div className="text-sm">
-                      <p className="font-bold">Alokasi Sempurna</p>
-                      <p>Seluruh JP telah terdistribusi tepat. Anda siap mengirim Prota &amp; Promes ke Kurikulum.</p>
-                    </div>
-                  </div>
+                {renderSemesterSection(
+                  'genap',
+                  'SEMESTER GENAP (Januari – Juni)',
+                  'bg-emerald-50/80 text-emerald-950',
+                  genapChapters,
+                  genapAlloc
                 )}
 
-                <div className="flex flex-wrap justify-end gap-3 pt-4 border-t border-gray-100">
-                  {status === 'DRAFT' ? (
-                    <>
+                {/* Save & Submit Footer */}
+                {!isLocked && (
+                  <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                    <div className="text-xs text-slate-600">
+                      Total 1 Tahun:{' '}
+                      <strong>
+                        {ganjilAlloc.totalPlannedMeetings + genapAlloc.totalPlannedMeetings} /{' '}
+                        {ganjilAlloc.availableMeetings + genapAlloc.availableMeetings} Pertemuan
+                      </strong>{' '}
+                      ({ganjilAlloc.totalPlannedJP + genapAlloc.totalPlannedJP} JP)
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => persistProta('DRAFT')}
-                        disabled={isSaving || materials.length === 0}
-                        className="flex items-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-sm border border-gray-300 bg-white text-gray-700 hover:bg-gray-50 disabled:opacity-40"
+                        disabled={saving || chapters.length === 0}
+                        onClick={() => handleSaveProta('DRAFT')}
+                        className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-800 text-xs font-bold border border-slate-300"
                       >
                         <Save className="w-4 h-4" />
-                        Simpan Draft
+                        {saving ? 'Menyimpan...' : 'Simpan Draft'}
                       </button>
                       <button
                         type="button"
-                        onClick={() => persistProta('SUBMITTED')}
-                        disabled={remainingJP !== 0 || isSaving || materials.length === 0}
-                        className={`flex items-center gap-2 px-6 py-2.5 rounded-xl font-bold text-sm transition-all ${
-                          remainingJP === 0 && !isSaving && materials.length > 0
-                            ? 'bg-blue-600 text-white shadow-md hover:bg-blue-700'
-                            : 'bg-gray-100 text-gray-400 cursor-not-allowed'
-                        }`}
+                        disabled={saving || chapters.length === 0}
+                        onClick={() => handleSaveProta('SUBMITTED')}
+                        className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white text-xs font-bold shadow-xs"
                       >
-                        <BookOpen className="w-4 h-4" />
-                        {isSaving ? 'Menyimpan...' : 'Simpan & Submit Promes'}
+                        <Send className="w-4 h-4" />
+                        Ajukan Verifikasi ke Kurikulum
                       </button>
-                    </>
-                  ) : (
-                    <div className="text-sm font-medium text-emerald-700 flex items-center gap-2">
-                      <CheckCircle className="w-4 h-4" />
-                      Dokumen tersimpan permanen di database &amp; telah dikirim ke Kurikulum.
                     </div>
-                  )}
+                  </div>
+                )}
+              </div>
+            ) : (
+              /* SUB-TAB 2: PROMES — AUTO-DERIVED ROADMAP + MONTH × WEEK MATRIX */
+              <div className="p-4 sm:p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setPromesSemester('ganjil')}
+                      className={`px-3 py-1.5 rounded-lg ${
+                        promesSemester === 'ganjil' ? 'bg-blue-600 text-white' : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Semester Ganjil ({ganjilAlloc.totalPlannedMeetings}/{ganjilAlloc.availableMeetings} Pert.)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPromesSemester('genap')}
+                      className={`px-3 py-1.5 rounded-lg ${
+                        promesSemester === 'genap' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Semester Genap ({genapAlloc.totalPlannedMeetings}/{genapAlloc.availableMeetings} Pert.)
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-3 text-[11px] text-slate-600">
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-3.5 h-3.5 rounded bg-blue-600 inline-block" /> KBM Efektif
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-3.5 h-3.5 rounded bg-amber-100 border border-amber-300 text-amber-800 font-bold text-[9px] inline-flex items-center justify-center">
+                        L
+                      </span>{' '}
+                      Libur / Ujian Kalender
+                    </span>
+                  </div>
                 </div>
-              </>
+
+                {activePromesAlloc.rows.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-500 bg-slate-50 rounded-xl border border-dashed border-slate-300">
+                    Belum ada Bab &amp; TP pada Semester {promesSemester === 'ganjil' ? 'Ganjil' : 'Genap'}. Buka tab{' '}
+                    <strong>1. PROTA (1 Tahun)</strong> untuk menyusun materi terlebih dahulu.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                    <table className="w-full text-[11px] border-collapse">
+                      <thead>
+                        <tr className="bg-slate-900 text-white">
+                          <th rowSpan={2} className="border border-slate-700 px-2 py-2 text-center w-8">
+                            No
+                          </th>
+                          <th rowSpan={2} className="border border-slate-700 px-2.5 py-2 text-left min-w-[230px]">
+                            Bab, Tujuan Pembelajaran (TP) &amp; Urutan Pertemuan
+                          </th>
+                          <th rowSpan={2} className="border border-slate-700 px-2 py-2 text-center w-12">
+                            Pert.
+                          </th>
+                          <th rowSpan={2} className="border border-slate-700 px-2 py-2 text-center w-11">
+                            JP
+                          </th>
+                          {activePromesAlloc.months.map((m) => (
+                            <th
+                              key={m.month}
+                              colSpan={5}
+                              className="border border-slate-700 px-1 py-1 text-center font-bold uppercase text-[10px]"
+                            >
+                              {m.shortLabel}
+                            </th>
+                          ))}
+                        </tr>
+                        <tr className="bg-slate-800 text-slate-200">
+                          {activePromesAlloc.months.map((m) =>
+                            [1, 2, 3, 4, 5].map((w) => (
+                              <th key={`${m.month}-${w}`} className="border border-slate-700 px-1 py-0.5 text-center text-[9px] w-5">
+                                {w}
+                              </th>
+                            ))
+                          )}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {activePromesAlloc.rows.map((row, idx) => (
+                          <tr key={row.tpId} className="hover:bg-slate-50">
+                            <td className="border border-slate-200 px-2 py-2 text-center font-semibold text-slate-500">
+                              {idx + 1}
+                            </td>
+                            <td className="border border-slate-200 px-2.5 py-2 align-top">
+                              <div className="font-bold text-slate-900">{row.chapterTitle}</div>
+                              <div className="text-slate-700 mt-0.5">
+                                <span className="font-mono font-bold text-indigo-700">{row.tpCode}:</span>{' '}
+                                {row.tpDescription}
+                              </div>
+                              <div className="text-[10px] font-semibold text-blue-700 mt-1">
+                                Pertemuan {row.startMeeting}
+                                {row.endMeeting > row.startMeeting ? `–${row.endMeeting}` : ''} • {row.dateRangeLabel}
+                              </div>
+                            </td>
+                            <td className="border border-slate-200 px-2 py-2 text-center font-extrabold text-slate-900">
+                              {row.meetings}
+                            </td>
+                            <td className="border border-slate-200 px-2 py-2 text-center font-bold text-blue-700">
+                              {row.jp}
+                            </td>
+                            {activePromesAlloc.months.map((m) =>
+                              [1, 2, 3, 4, 5].map((w) => {
+                                const wk = `${m.month}-${w}`;
+                                const cnt = row.monthWeekCounts[wk] || 0;
+                                const blockedNotes = activePromesAlloc.blockedCells[wk];
+                                if (cnt > 0) {
+                                  return (
+                                    <td
+                                      key={wk}
+                                      className="border border-slate-200 bg-blue-600 text-white text-center font-bold"
+                                      title={`${row.tpCode} — ${cnt} pertemuan di ${m.fullLabel} Minggu ke-${w}`}
+                                    >
+                                      {cnt > 1 ? cnt : '✓'}
+                                    </td>
+                                  );
+                                }
+                                if (blockedNotes?.length) {
+                                  return (
+                                    <td
+                                      key={wk}
+                                      className="border border-slate-200 bg-amber-100 text-amber-800 text-center font-bold text-[9px]"
+                                      title={`Libur/Ujian (${m.fullLabel} Mgg ${w}): ${blockedNotes.join(', ')}`}
+                                    >
+                                      L
+                                    </td>
+                                  );
+                                }
+                                return <td key={wk} className="border border-slate-200 bg-white" />;
+                              })
+                            )}
+                          </tr>
+                        ))}
+                        <tr className="bg-slate-100 font-bold text-slate-900">
+                          <td colSpan={2} className="border border-slate-300 px-3 py-2 text-right">
+                            TOTAL SEMESTER {promesSemester === 'ganjil' ? 'GANJIL' : 'GENAP'}
+                          </td>
+                          <td className="border border-slate-300 px-2 py-2 text-center">
+                            {activePromesAlloc.totalPlannedMeetings}
+                          </td>
+                          <td className="border border-slate-300 px-2 py-2 text-center text-blue-700">
+                            {activePromesAlloc.totalPlannedJP}
+                          </td>
+                          <td colSpan={30} className="border border-slate-300 px-3 py-2 text-[11px] font-medium text-slate-600">
+                            Kuota Kalender Riil: {activePromesAlloc.availableMeetings} Pertemuan ({activePromesAlloc.availableJP} JP)
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
             )}
           </div>
         </div>

@@ -231,6 +231,7 @@ export function applyVirtualQueryConstraints(
 const ALLOWED_READONLY_POST_PATHS = [
   '/api/auth/',
   '/api/curriculum-kb/effective-jp',
+  '/api/tenant-integrations/ai/test',
   '/api/ai/',
   '/api/analyze-calendar',
   '/api/generate-template',

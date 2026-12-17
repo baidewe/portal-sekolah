@@ -117,13 +117,18 @@ export async function loadSchoolLetterhead(tenantId: string, fallbackSchoolName?
     const gs = settingsSnap?.exists() ? (settingsSnap.data() as any) : {};
     return {
       schoolName: sp.schoolName || sp.name || gs.schoolName || fallbackSchoolName || 'SEKOLAH',
-      foundationName: sp.foundationName || sp.yayasanName || '',
-      address: sp.address || '',
-      npsn: sp.npsn || '',
-      phone: sp.phone || sp.contactPhone || '',
-      email: sp.email || '',
-      website: sp.website || '',
+      foundationName: sp.foundationName || sp.yayasanName || gs.foundationName || '',
+      accreditationStatus: sp.accreditationStatus || gs.accreditationStatus || '',
+      nss: sp.nss || gs.nss || '',
+      npsn: sp.npsn || gs.npsn || '',
+      address: sp.address || gs.schoolAddress || '',
+      phone: sp.phone || sp.contactPhone || gs.schoolPhone || '',
+      email: sp.email || gs.schoolEmail || '',
+      website: sp.website || gs.schoolWebsite || '',
       logoUrl: sp.logoUrl || sp.logo || gs.schoolLogo || '/logo.png',
+      secondaryLogoUrl: sp.secondaryLogoUrl || '',
+      letterheadMode: sp.letterheadMode === 'custom_image' ? 'custom_image' : 'structured',
+      customLetterheadImageUrl: sp.customLetterheadImageUrl || '',
       principalName: sp.principalName || sp.headmasterName || '',
       principalNip: sp.principalNip || '',
       principalSignatureUrl: sp.principalSignatureUrl || '',
@@ -133,29 +138,45 @@ export async function loadSchoolLetterhead(tenantId: string, fallbackSchoolName?
     return {
       schoolName: fallbackSchoolName || 'SEKOLAH',
       logoUrl: '/logo.png',
+      letterheadMode: 'structured',
     };
   }
 }
 
 export async function savePrincipalESignConfig(
   tenantId: string,
-  updates: {
-    principalName?: string;
-    principalNip?: string;
-    principalSignatureUrl?: string;
-    foundationName?: string;
-  }
+  updates: Partial<SchoolLetterheadInfo>
 ): Promise<void> {
   const tid = tenantId || 'default';
-  await setDoc(
-    doc(db, 'school_profiles', tid),
-    {
-      ...updates,
-      updatedAt: Date.now(),
-    },
-    { merge: true }
-  );
+  const payload: Record<string, any> = { updatedAt: Date.now() };
+  const allowedKeys: Array<keyof SchoolLetterheadInfo> = [
+    'schoolName',
+    'foundationName',
+    'accreditationStatus',
+    'nss',
+    'npsn',
+    'address',
+    'phone',
+    'email',
+    'website',
+    'logoUrl',
+    'secondaryLogoUrl',
+    'letterheadMode',
+    'customLetterheadImageUrl',
+    'principalName',
+    'principalNip',
+    'principalSignatureUrl',
+    'schoolStampUrl',
+  ];
+  for (const key of allowedKeys) {
+    if (updates[key] !== undefined) {
+      payload[key] = updates[key];
+    }
+  }
+  await setDoc(doc(db, 'school_profiles', tid), payload, { merge: true });
 }
+
+export const saveSchoolLetterhead = savePrincipalESignConfig;
 
 /**
  * Lists all legal documents strictly scoped to `tenantId` (for Kepala Sekolah, TU, Admin Sekolah).

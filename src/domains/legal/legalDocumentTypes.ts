@@ -106,19 +106,77 @@ export interface TeacherLegalDocument {
   updatedAt: number;
 }
 
+export type LetterheadMode = 'structured' | 'custom_image';
+
 export interface SchoolLetterheadInfo {
   schoolName: string;
   foundationName?: string;
+  accreditationStatus?: string; // e.g. "TERAKREDITASI 'B'" or "STATUS : TERAKREDITASI 'B'"
+  nss?: string; // e.g. "302051824001"
+  npsn?: string; // e.g. "20517834"
   address?: string;
-  npsn?: string;
   phone?: string;
   email?: string;
   website?: string;
   logoUrl?: string;
+  secondaryLogoUrl?: string;
+  letterheadMode?: LetterheadMode;
+  customLetterheadImageUrl?: string;
   principalName?: string;
   principalNip?: string;
   principalSignatureUrl?: string;
   schoolStampUrl?: string;
+}
+
+/**
+ * Formats official Indonesian Kop Surat lines consistently across HTML print & jsPDF exports.
+ */
+export function formatLetterheadLines(letterhead: SchoolLetterheadInfo): {
+  foundationLine: string;
+  schoolLine: string;
+  accreditationLine: string;
+  idsLine: string;
+  addressLine: string;
+  contactLine: string;
+} {
+  const foundationLine = (letterhead.foundationName || '').trim().toUpperCase();
+  const schoolLine = (letterhead.schoolName || 'SEKOLAH').trim().toUpperCase();
+
+  const rawAcc = (letterhead.accreditationStatus || '').trim();
+  const accreditationLine = rawAcc
+    ? /^status\s*:/i.test(rawAcc)
+      ? rawAcc.toUpperCase()
+      : `STATUS : ${rawAcc.toUpperCase()}`
+    : '';
+
+  const idParts: string[] = [];
+  if (letterhead.nss?.trim()) idParts.push(`NSS : ${letterhead.nss.trim()}`);
+  if (letterhead.npsn?.trim()) idParts.push(`NPSN : ${letterhead.npsn.trim()}`);
+  const idsLine = idParts.join('   ');
+
+  const rawAddr = (letterhead.address || '').trim();
+  const rawPhone = (letterhead.phone || '').trim();
+  const hasPhoneInAddr = rawAddr && /telp\.?|tlp\.?|phone/i.test(rawAddr);
+  const addressLine = [
+    rawAddr,
+    rawPhone && !hasPhoneInAddr ? `Telp. ${rawPhone}` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const contactParts: string[] = [];
+  if (letterhead.email?.trim()) contactParts.push(`E-mail : ${letterhead.email.trim()}`);
+  if (letterhead.website?.trim()) contactParts.push(`Website : ${letterhead.website.trim()}`);
+  const contactLine = contactParts.join('  |  ');
+
+  return {
+    foundationLine,
+    schoolLine,
+    accreditationLine,
+    idsLine,
+    addressLine,
+    contactLine,
+  };
 }
 
 export const LEGAL_DOC_KIND_META: Record<

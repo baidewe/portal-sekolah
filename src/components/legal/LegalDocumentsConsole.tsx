@@ -45,6 +45,7 @@ import {
   buildBulkTeachingAssignmentDraftPayloads,
 } from '../../domains/legal/legalDocumentService';
 import LegalDocumentPreviewModal from './LegalDocumentPreviewModal';
+import SchoolLetterheadConfigCard from '../common/SchoolLetterheadConfigCard';
 
 interface LegalDocumentsConsoleProps {
   mode: 'principal' | 'tu';
@@ -1369,6 +1370,15 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
 
       {/* TAB 6: PRINCIPAL E-SIGN SPECIMEN & LETTERHEAD CONFIG */}
       {subTab === 'esign_setup' && canESign && (
+        <div className="space-y-6">
+          <SchoolLetterheadConfigCard
+            title="Kop Surat Resmi Sekolah (Otomatis di Seluruh SK, Surat Tugas, Ujian & PDF)"
+            onSaved={(updated) => {
+              setLetterhead((prev) => ({ ...prev, ...updated }));
+              if (updated.foundationName !== undefined) setCfgFoundationName(updated.foundationName);
+            }}
+          />
+
         <form onSubmit={handleSaveESignSetup} className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4 shadow-xs text-xs">
           <div className="border-b border-slate-100 pb-3">
             <h4 className="font-bold text-slate-900 text-base">Konfigurasi Kop Yayasan &amp; Spesimen Tanda Tangan Digital Kepala Sekolah</h4>
@@ -1458,6 +1468,7 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
             </button>
           </div>
         </form>
+        </div>
       )}
 
       <LegalDocumentPreviewModal

@@ -3,6 +3,7 @@ import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
 import Papa from 'papaparse';
 import { ReportConfig, ExportFormat } from './types';
+import { drawOfficialPdfLetterhead } from '../legal/schoolLetterheadPdf';
 import { Result, ok, fail } from '../../foundation/core/Result';
 import { ErrorCodes } from '../../foundation/shared/ErrorCatalog';
 
@@ -19,7 +20,7 @@ export class ReportingEngine {
 
       switch(format) {
         case 'pdf':
-          this.exportToPDF(config);
+          await this.exportToPDF(config);
           break;
         case 'excel':
           this.exportToExcel(config);
@@ -50,22 +51,31 @@ export class ReportingEngine {
     );
   }
 
-  private static exportToPDF<T>(config: ReportConfig<T>): void {
+  private static async exportToPDF<T>(config: ReportConfig<T>): Promise<void> {
     const doc = new jsPDF();
-    
-    // Header
-    doc.setFontSize(18);
-    doc.text(config.title, 14, 22);
+    let startY = 22;
+
+    // Optional Official School Letterhead (Kop Surat Resmi)
+    if (config.letterhead) {
+      startY = await drawOfficialPdfLetterhead(doc, config.letterhead, { marginX: 14, startY: 10 });
+    }
+
+    // Document Title
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(14);
+    doc.setTextColor(15, 23, 42);
+    doc.text(config.title, 14, startY);
+    startY += 8;
 
     // Metadata
-    let startY = 30;
     if (config.metadata) {
-      doc.setFontSize(10);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9.5);
       Object.entries(config.metadata).forEach(([key, value]) => {
         doc.text(`${key}: ${value}`, 14, startY);
-        startY += 6;
+        startY += 5.5;
       });
-      startY += 4;
+      startY += 3;
     }
 
     const headers = config.columns.map(c => c.header);
@@ -77,7 +87,7 @@ export class ReportingEngine {
       body: body,
       theme: 'grid',
       styles: { fontSize: 8 },
-      headStyles: { fillColor: [66, 139, 202] }
+      headStyles: { fillColor: [30, 58, 138] }
     });
 
     doc.save(`${config.filename}.pdf`);

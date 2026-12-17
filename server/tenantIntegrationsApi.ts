@@ -119,6 +119,7 @@ async function authorizeTenantIntegrationAdmin(
       ) {
         const mRoles = new Set([
           String(m.role || ''),
+          ...(Array.isArray(m.roles) ? m.roles.map(String) : []),
           ...(Array.isArray(m.additionalRoles) ? m.additionalRoles.map(String) : []),
         ]);
         if (mRoles.has('super_admin') || allRoles.has('super_admin')) {
@@ -286,7 +287,10 @@ export function createTenantIntegrationsRouter(): Router {
         return res.status(auth.status || 403).json({ success: false, error: auth.error });
       }
 
-      const rawKey = typeof req.body?.geminiApiKey === 'string' ? req.body.geminiApiKey.trim() : '';
+      const rawKey =
+        typeof req.body?.geminiApiKey === 'string'
+          ? req.body.geminiApiKey.replace(/['"\s]/g, '').trim()
+          : '';
       const rawModel = typeof req.body?.model === 'string' ? req.body.model.trim() : 'auto';
       const validModels = new Set(SUPPORTED_GEMINI_MODELS.map((m) => m.id));
       const model = validModels.has(rawModel) ? rawModel : 'auto';
@@ -400,7 +404,10 @@ export function createTenantIntegrationsRouter(): Router {
         return res.status(auth.status || 403).json({ success: false, error: auth.error });
       }
 
-      const typedKey = typeof req.body?.geminiApiKey === 'string' ? req.body.geminiApiKey.trim() : '';
+      const typedKey =
+        typeof req.body?.geminiApiKey === 'string'
+          ? req.body.geminiApiKey.replace(/['"\s]/g, '').trim()
+          : '';
       const rawModel = typeof req.body?.model === 'string' ? req.body.model.trim() : 'auto';
 
       let keyToTest = typedKey;
@@ -424,10 +431,15 @@ export function createTenantIntegrationsRouter(): Router {
       }
 
       const started = Date.now();
-      const { response, model } = await generateWithGeminiKey(keyToTest, modelToTest, {
-        contents: [{ role: 'user', parts: [{ text: 'Balas tepat 1 kata: OK' }] }],
-        config: { temperature: 0, maxOutputTokens: 16 },
-      });
+      const { response, model } = await generateWithGeminiKey(
+        keyToTest,
+        modelToTest,
+        {
+          contents: [{ role: 'user', parts: [{ text: 'Balas tepat 1 kata: OK' }] }],
+          config: { temperature: 0, maxOutputTokens: 64 },
+        },
+        20000
+      );
 
       const latencyMs = Date.now() - started;
       const reply = String(response.text || '').trim();

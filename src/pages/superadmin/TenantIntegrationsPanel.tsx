@@ -17,6 +17,7 @@ import {
   Lock,
 } from 'lucide-react';
 import { useTenant } from '../../foundation/tenant/TenantContext';
+import { useVirtualMode } from '../../contexts/VirtualModeContext';
 
 interface SupportedModel {
   id: string;
@@ -84,15 +85,17 @@ async function parseJsonSafe(res: Response, fallback: string) {
 
 export default function TenantIntegrationsPanel() {
   const { activeTenant } = useTenant();
-  const tenantId = activeTenant?.id || '';
+  const { isVirtualMode } = useVirtualMode();
+  const [integration, setIntegration] = useState<IntegrationState | null>(null);
+  const tenantId = activeTenant?.id || integration?.tenantId || '';
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
-  const [integration, setIntegration] = useState<IntegrationState | null>(null);
   const [supportedModels, setSupportedModels] = useState<SupportedModel[]>([
     { id: 'auto', label: 'Otomatis (Disarankan — Fallback Pintar)' },
     { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite (Paling Hemat & Cepat)' },
     { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Seimbang & Akurat)' },
+    { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash (Stabil & Kompatibel Luas)' },
   ]);
 
   // AI form states
@@ -158,7 +161,21 @@ export default function TenantIntegrationsPanel() {
 
   const handleSaveAi = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!tenantId) return;
+    if (!tenantId) {
+      setAiFeedback({
+        type: 'error',
+        text: 'Identitas sekolah (tenantId) belum termuat. Klik tombol segarkan di kanan atas atau muat ulang halaman.',
+      });
+      return;
+    }
+    if (isVirtualMode) {
+      setAiFeedback({
+        type: 'error',
+        text: 'Mode Virtual sedang aktif sehingga penyimpanan kunci ke brankas MySQL diblokir otomatis demi keamanan. Matikan Mode Virtual (Kembali ke Live) untuk menyimpan API Key secara permanen.',
+      });
+      return;
+    }
+    const cleanKey = geminiApiKey.replace(/['"\s]/g, '').trim();
     setSavingAi(true);
     setAiFeedback(null);
     try {
@@ -168,7 +185,7 @@ export default function TenantIntegrationsPanel() {
         credentials: 'include',
         body: JSON.stringify({
           tenantId,
-          geminiApiKey: geminiApiKey.trim() || undefined,
+          geminiApiKey: cleanKey || undefined,
           model: selectedModel,
         }),
       });
@@ -185,25 +202,47 @@ export default function TenantIntegrationsPanel() {
   };
 
   const handleTestAi = async () => {
-    if (!tenantId) return;
+    if (!tenantId) {
+      setAiFeedback({
+        type: 'error',
+        text: 'Identitas sekolah (tenantId) belum termuat. Klik tombol segarkan di kanan atas atau muat ulang halaman.',
+      });
+      return;
+    }
+    const cleanKey = geminiApiKey.replace(/['"\s]/g, '').trim();
+    if (!cleanKey && !integration?.ai.configured) {
+      setAiFeedback({
+        type: 'error',
+        text: 'Tempelkan Gemini API Key (diawali AIza...) di kolom input terlebih dahulu sebelum menguji koneksi.',
+      });
+      return;
+    }
     setTestingAi(true);
     setAiFeedback(null);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 28000);
     try {
       const res = await fetch('/api/tenant-integrations/ai/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
+        signal: controller.signal,
         body: JSON.stringify({
           tenantId,
-          geminiApiKey: geminiApiKey.trim() || undefined,
+          geminiApiKey: cleanKey || undefined,
           model: selectedModel,
         }),
       });
       const json = await parseJsonSafe(res, 'Tes koneksi Gemini gagal.');
-      setAiFeedback({ type: 'success', text: json.message });
+      setAiFeedback({ type: 'success', text: json.message || 'Koneksi Gemini AI berhasil!' });
     } catch (err: any) {
-      setAiFeedback({ type: 'error', text: err.message || 'Tes koneksi Gemini gagal.' });
+      const msg =
+        err?.name === 'AbortError'
+          ? 'Tes koneksi timeout (>28 detik). Pastikan server lokal berjalan dan terhubung ke internet.'
+          : err?.message || 'Tes koneksi Gemini gagal.';
+      setAiFeedback({ type: 'error', text: msg });
     } finally {
+      window.clearTimeout(timer);
       setTestingAi(false);
     }
   };
@@ -351,7 +390,7 @@ export default function TenantIntegrationsPanel() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 lg:col-span-2">
       {/* SECURITY OVERVIEW HEADER */}
       <div className="bg-gradient-to-r from-indigo-950 via-slate-900 to-blue-950 rounded-2xl p-6 text-white shadow-sm">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -384,6 +423,15 @@ export default function TenantIntegrationsPanel() {
           </div>
         </div>
       </div>
+
+      {isVirtualMode && (
+        <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs sm:text-sm text-amber-900 flex items-start gap-2.5">
+          <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+          <div>
+            <strong>Mode Virtual Sedang Aktif:</strong> Tombol <strong>Tes Koneksi AI</strong> tetap menguji API Key secara langsung ke Google Gemini, namun untuk <strong>Simpan Kunci AI</strong> secara permanen ke brankas MySQL sekolah, silakan klik <strong>Kembali ke Live</strong> terlebih dahulu.
+          </div>
+        </div>
+      )}
 
       {loadError && (
         <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-800 flex items-start gap-2.5">
@@ -486,23 +534,6 @@ export default function TenantIntegrationsPanel() {
                 </select>
               </div>
 
-              {aiFeedback && (
-                <div
-                  className={`p-3 rounded-xl border text-xs font-medium flex items-start gap-2 ${
-                    aiFeedback.type === 'success'
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                      : 'bg-rose-50 border-rose-200 text-rose-800'
-                  }`}
-                >
-                  {aiFeedback.type === 'success' ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                  ) : (
-                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                  )}
-                  <span>{aiFeedback.text}</span>
-                </div>
-              )}
-
               {/* COLLAPSIBLE 3-STEP GUIDE */}
               <div className="border border-slate-200 rounded-xl overflow-hidden">
                 <button
@@ -568,24 +599,42 @@ export default function TenantIntegrationsPanel() {
               )}
             </div>
 
-            <div className="pt-4 border-t border-gray-100 flex flex-wrap gap-2.5">
-              <button
-                type="button"
-                onClick={handleTestAi}
-                disabled={testingAi || (!geminiApiKey.trim() && !integration?.ai.configured)}
-                className="flex-1 bg-white border border-indigo-300 text-indigo-700 hover:bg-indigo-50 disabled:opacity-50 font-semibold px-4 py-2.5 rounded-xl text-sm transition-colors flex items-center justify-center gap-2"
-              >
-                {testingAi ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-                <span>{testingAi ? 'Menguji...' : 'Tes Koneksi AI'}</span>
-              </button>
-              <button
-                type="submit"
-                disabled={savingAi || (!geminiApiKey.trim() && !integration?.ai.configured)}
-                className="flex-1 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold px-4 py-2.5 rounded-xl text-sm shadow-sm transition-colors flex items-center justify-center gap-2"
-              >
-                <Lock className="w-4 h-4" />
-                <span>{savingAi ? 'Menyimpan...' : 'Simpan Kunci AI'}</span>
-              </button>
+            <div className="pt-4 border-t border-gray-100 space-y-3">
+              {aiFeedback && (
+                <div
+                  className={`p-3 rounded-xl border text-xs font-medium flex items-start gap-2 ${
+                    aiFeedback.type === 'success'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-rose-50 border-rose-200 text-rose-800'
+                  }`}
+                >
+                  {aiFeedback.type === 'success' ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  )}
+                  <span>{aiFeedback.text}</span>
+                </div>
+              )}
+              <div className="flex flex-wrap gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleTestAi}
+                  disabled={testingAi || (!geminiApiKey.trim() && !integration?.ai.configured)}
+                  className="flex-1 bg-white border border-indigo-300 text-indigo-700 hover:bg-indigo-50 disabled:opacity-50 font-semibold px-4 py-2.5 rounded-xl text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  {testingAi ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+                  <span>{testingAi ? 'Menguji...' : 'Tes Koneksi AI'}</span>
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingAi || (!geminiApiKey.trim() && !integration?.ai.configured)}
+                  className="flex-1 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold px-4 py-2.5 rounded-xl text-sm shadow-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Lock className="w-4 h-4" />
+                  <span>{savingAi ? 'Menyimpan...' : 'Simpan Kunci AI'}</span>
+                </button>
+              </div>
             </div>
           </form>
         </div>

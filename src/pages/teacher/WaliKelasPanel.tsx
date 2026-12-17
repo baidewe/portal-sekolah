@@ -4,6 +4,9 @@ import { collection, query, where, getDocs, addDoc, deleteDoc, doc } from 'fireb
 import { db } from '../../lib/firebase';
 import { useTenant } from '../../foundation/tenant/TenantContext';
 import { exportToCSV } from '../../lib/exportUtils';
+import OfficialSchoolLetterhead from '../../components/common/OfficialSchoolLetterhead';
+import { loadSchoolLetterhead } from '../../domains/legal/legalDocumentService';
+import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
 
 function normalizeAttCode(raw: unknown): 'H' | 'T' | 'S' | 'I' | 'A' | '' {
   const v = String(raw || '').trim().toLowerCase();
@@ -643,6 +646,15 @@ function ERaportTab({ className }: { className: string }) {
     }
   };
 
+  const [letterhead, setLetterhead] = useState<SchoolLetterheadInfo>({
+    schoolName: activeTenant?.name || 'SEKOLAH',
+    logoUrl: '/logo.png',
+  });
+
+  useEffect(() => {
+    loadSchoolLetterhead(activeTenant?.id || 'default', activeTenant?.name).then(setLetterhead);
+  }, [activeTenant?.id, activeTenant?.name]);
+
   useEffect(() => {
     const fetchRaportData = async () => {
       setLoading(true);
@@ -838,8 +850,11 @@ function ERaportTab({ className }: { className: string }) {
             </div>
 
             <div className="p-6 overflow-y-auto space-y-5">
+              <OfficialSchoolLetterhead letterhead={letterhead} compact />
               <div className="border-b pb-4">
-                <h4 className="text-lg font-bold text-gray-900">{activeTenant?.name || 'Laporan Hasil Belajar Siswa'}</h4>
+                <h4 className="text-base font-extrabold text-center uppercase tracking-wide text-gray-900">
+                  Laporan Hasil Belajar Siswa (E-Raport Sementara)
+                </h4>
                 <div className="grid grid-cols-2 gap-2 mt-3 text-sm">
                   <div><span className="text-gray-500">Nama Siswa:</span> <strong>{previewStudent.name}</strong></div>
                   <div><span className="text-gray-500">Kelas:</span> <strong>{className}</strong></div>

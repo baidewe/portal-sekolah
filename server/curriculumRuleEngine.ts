@@ -268,56 +268,199 @@ export async function buildCurriculumGroundingBlock(params: {
   };
 }
 
-/**
- * Deterministic Precision Calendar Effective JP Calculator.
- * Intersects semester date range × teacher's teaching days (dayIndex 0..5) − academic_calendar holidays & exam blocks.
- */
-export async function computePrecisionEffectiveJP(params: {
-  tenantId: string;
-  teacherId: string;
-  subject: string;
-  className: string;
-}): Promise<{
+export interface PrecisionMeetingSlot {
+  meetingNumber: number; // 1..N sequential within the semester
+  date: string;          // YYYY-MM-DD
+  month: number;         // 1..12
+  year: number;
+  weekOfMonth: number;   // 1..5
+  dayIndex: number;      // 0=Senin..5=Sabtu
+  dayName: string;
+  jp: number;            // exact JP weight of this meeting from schedule
+}
+
+export interface PrecisionBlockedSlot {
+  date: string;
+  month: number;
+  year: number;
+  weekOfMonth: number;
+  description: string;
+  jp: number;
+}
+
+export interface SemesterPrecisionResult {
   jpPerWeek: number;
   teachingDays: number[];
+  schedulePatternLabel: string;
   effectiveWeeks: number;
   effectiveMeetings: number;
   holidayMeetingsCut: number;
   holidayDatesCut: { date: string; description: string }[];
   holidayDeductedJP: number;
   availableJP: number;
+  meetingSlots: PrecisionMeetingSlot[];
+  blockedSlots: PrecisionBlockedSlot[];
   semesterRange: { start: string; end: string; semesterName: string };
   source: 'calendar_precision' | 'teaching_load_fallback';
-}> {
+}
+
+export interface AnnualPrecisionResult {
+  academicYearName: string;
+  activeSemesterKey: 'ganjil' | 'genap';
+  jpPerWeek: number;
+  teachingDays: number[];
+  schedulePatternLabel: string;
+  source: 'calendar_precision' | 'teaching_load_fallback';
+  ganjil: SemesterPrecisionResult;
+  genap: SemesterPrecisionResult;
+  totalMeetings: number;
+  totalJP: number;
+}
+
+const ID_DAY_NAMES = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+
+function formatSchedulePatternLabel(jpByDay: Map<number, number>): string {
+  const entries = Array.from(jpByDay.entries()).sort((a, b) => a[0] - b[0]);
+  if (entries.length === 0) return '-';
+  const parts = entries.map(([dIdx, jp]) => `${ID_DAY_NAMES[dIdx] || `Hari-${dIdx + 1}`} ${jp} JP`);
+  return `${entries.length}×/minggu (${parts.join(', ')})`;
+}
+
+function walkSemesterScheduleRange(params: {
+  startDate: Date;
+  endDate: Date;
+  semesterName: string;
+  jpByDay: Map<number, number>;
+  nonEffectiveDateMap: Map<string, string>;
+  source: 'calendar_precision' | 'teaching_load_fallback';
+}): SemesterPrecisionResult {
+  const { startDate, endDate, semesterName, jpByDay, nonEffectiveDateMap, source } = params;
+  const jpPerWeek = Array.from(jpByDay.values()).reduce((a, b) => a + b, 0);
+  const teachingDays = Array.from(jpByDay.keys()).sort();
+  const schedulePatternLabel = formatSchedulePatternLabel(jpByDay);
+
+  const dayMap = [6, 0, 1, 2, 3, 4, 5]; // JS getDay() -> 0=Mon..5=Sat, 6=Sun
+  let effectiveMeetings = 0;
+  let holidayMeetingsCut = 0;
+  let effectiveJP = 0;
+  let holidayDeductedJP = 0;
+  const holidayDatesCut: { date: string; description: string }[] = [];
+  const meetingSlots: PrecisionMeetingSlot[] = [];
+  const blockedSlots: PrecisionBlockedSlot[] = [];
+
+  const cursor = new Date(startDate.getTime());
+  let guard = 0;
+  while (cursor <= endDate && guard < 220) {
+    const dIdx = dayMap[cursor.getDay()];
+    if (jpByDay.has(dIdx)) {
+      const jpForDay = jpByDay.get(dIdx)!;
+      const yr = cursor.getFullYear();
+      const mo = cursor.getMonth() + 1;
+      const dom = cursor.getDate();
+      const weekOfMonth = Math.min(5, Math.ceil(dom / 7));
+      const iso = `${yr}-${String(mo).padStart(2, '0')}-${String(dom).padStart(2, '0')}`;
+      if (nonEffectiveDateMap.has(iso)) {
+        const desc = nonEffectiveDateMap.get(iso)!;
+        holidayMeetingsCut++;
+        holidayDeductedJP += jpForDay;
+        holidayDatesCut.push({ date: iso, description: desc });
+        blockedSlots.push({ date: iso, month: mo, year: yr, weekOfMonth, description: desc, jp: jpForDay });
+      } else {
+        effectiveMeetings++;
+        effectiveJP += jpForDay;
+        meetingSlots.push({
+          meetingNumber: effectiveMeetings,
+          date: iso,
+          month: mo,
+          year: yr,
+          weekOfMonth,
+          dayIndex: dIdx,
+          dayName: ID_DAY_NAMES[dIdx] || 'Hari',
+          jp: jpForDay,
+        });
+      }
+    }
+    cursor.setDate(cursor.getDate() + 1);
+    guard++;
+  }
+
+  const effectiveWeeks = jpPerWeek > 0 ? Math.max(1, Math.round(effectiveJP / jpPerWeek)) : 18;
+  const fmt = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+  return {
+    jpPerWeek,
+    teachingDays,
+    schedulePatternLabel,
+    effectiveWeeks,
+    effectiveMeetings,
+    holidayMeetingsCut,
+    holidayDatesCut: holidayDatesCut.slice(0, 15),
+    holidayDeductedJP,
+    availableJP: Math.max(jpPerWeek, effectiveJP),
+    meetingSlots,
+    blockedSlots,
+    semesterRange: { start: fmt(startDate), end: fmt(endDate), semesterName },
+    source,
+  };
+}
+
+/**
+ * Deterministic Precision Calendar Effective JP & Meeting Slots Calculator (Full Academic Year: Ganjil + Genap).
+ * Intersects academic calendar holidays/exams (grade-scoped) × teacher's real schedule slots.
+ */
+export async function computeAnnualPrecisionEffectiveJP(params: {
+  tenantId: string;
+  teacherId: string;
+  subject: string;
+  className: string;
+}): Promise<AnnualPrecisionResult> {
   const pool = getDbPool();
 
-  // 1. Determine active semester date range
-  const [semRows] = await pool.query<RowDataPacket[]>(
-    `SELECT data FROM app_documents WHERE collection_path = 'academic_semesters'`
-  );
-  const semesters = semRows.map((r) => {
-    try { return JSON.parse(r.data); } catch { return null; }
-  }).filter(Boolean);
+  // 1. Determine active academic year & both Ganjil + Genap date ranges
+  const [[semRows], [yearRows]] = await Promise.all([
+    pool.query<RowDataPacket[]>(`SELECT data FROM app_documents WHERE collection_path = 'academic_semesters'`),
+    pool.query<RowDataPacket[]>(`SELECT data FROM app_documents WHERE collection_path = 'academic_years'`),
+  ]);
+
+  const years = yearRows
+    .map((r) => {
+      try { return JSON.parse(r.data); } catch { return null; }
+    })
+    .filter(Boolean);
+  const activeYear = years.find((y: any) => y.isActive || y.status === 'active') || years[0];
+
+  const semesters = semRows
+    .map((r) => {
+      try { return JSON.parse(r.data); } catch { return null; }
+    })
+    .filter(Boolean);
   const activeSem = semesters.find((s: any) => s.isActive || s.status === 'active') || semesters[0];
 
   const now = new Date();
-  const semName = String(activeSem?.name || (now.getMonth() >= 6 ? 'Ganjil' : 'Genap'));
-  const isGenap = semName.toLowerCase().includes('genap');
+  const activeSemName = String(activeSem?.name || (now.getMonth() >= 6 ? 'Ganjil' : 'Genap'));
+  const activeSemesterKey: 'ganjil' | 'genap' = activeSemName.toLowerCase().includes('genap') ? 'genap' : 'ganjil';
 
-  let startDate: Date;
-  let endDate: Date;
-  if (activeSem?.startDate && activeSem?.endDate) {
-    startDate = new Date(activeSem.startDate);
-    endDate = new Date(activeSem.endDate);
-  } else if (isGenap) {
-    const yr = now.getMonth() < 6 ? now.getFullYear() : now.getFullYear() + 1;
-    startDate = new Date(yr, 0, 5); // Jan 5
-    endDate = new Date(yr, 5, 15);  // Jun 15 (~22 calendar weeks)
-  } else {
-    const yr = now.getMonth() >= 6 ? now.getFullYear() : now.getFullYear() - 1;
-    startDate = new Date(yr, 6, 15); // Jul 15
-    endDate = new Date(yr, 11, 15);  // Dec 15 (~22 calendar weeks)
-  }
+  // Infer academic start year (e.g. "2026/2027" -> 2026)
+  const yearNameStr = String(activeYear?.name || '');
+  const yearMatch = yearNameStr.match(/(20\d{2})/);
+  const baseStartYear = yearMatch
+    ? Number(yearMatch[1])
+    : now.getMonth() >= 6
+      ? now.getFullYear()
+      : now.getFullYear() - 1;
+  const academicYearName = yearNameStr || `${baseStartYear}/${baseStartYear + 1}`;
+
+  const yearSems = activeYear?.id
+    ? semesters.filter((s: any) => s.academicYearId === activeYear.id)
+    : semesters;
+  const ganjilSemDoc = yearSems.find((s: any) => String(s.name || '').toLowerCase().includes('ganjil'));
+  const genapSemDoc = yearSems.find((s: any) => String(s.name || '').toLowerCase().includes('genap'));
+
+  const ganjilStart = ganjilSemDoc?.startDate ? new Date(ganjilSemDoc.startDate) : new Date(baseStartYear, 6, 15);
+  const ganjilEnd = ganjilSemDoc?.endDate ? new Date(ganjilSemDoc.endDate) : new Date(baseStartYear, 11, 15);
+  const genapStart = genapSemDoc?.startDate ? new Date(genapSemDoc.startDate) : new Date(baseStartYear + 1, 0, 5);
+  const genapEnd = genapSemDoc?.endDate ? new Date(genapSemDoc.endDate) : new Date(baseStartYear + 1, 5, 15);
 
   // 2. Load academic_calendar holidays & exam blocks (tenant-scoped first, fallback to legacy global)
   const [calRows] = await pool.query<RowDataPacket[]>(
@@ -418,7 +561,6 @@ export async function computePrecisionEffectiveJP(params: {
   let source: 'calendar_precision' | 'teaching_load_fallback' = 'calendar_precision';
   if (jpByDay.size === 0) {
     source = 'teaching_load_fallback';
-    // Fallback to teachingLoads in curriculum_data
     const [currRows] = await pool.query<RowDataPacket[]>(
       `SELECT doc_id, data FROM app_documents WHERE collection_path = 'curriculum_data'`
     );
@@ -438,7 +580,6 @@ export async function computePrecisionEffectiveJP(params: {
         }
       } catch { /* ignore */ }
     }
-    // Assume 1 meeting/week on Monday (dayIndex 0) if <= 3 JP, else split Mon & Thu
     if (hoursPerWeek <= 3) {
       jpByDay.set(0, hoursPerWeek);
     } else {
@@ -448,53 +589,49 @@ export async function computePrecisionEffectiveJP(params: {
     }
   }
 
-  const jpPerWeek = Array.from(jpByDay.values()).reduce((a, b) => a + b, 0);
-  const teachingDays = Array.from(jpByDay.keys()).sort();
+  const ganjil = walkSemesterScheduleRange({
+    startDate: ganjilStart,
+    endDate: ganjilEnd,
+    semesterName: 'Ganjil',
+    jpByDay,
+    nonEffectiveDateMap,
+    source,
+  });
 
-  // 4. Walk every date in semesterRange to compute exact effective meetings & holiday deductions
-  const dayMap = [6, 0, 1, 2, 3, 4, 5]; // JS getDay() -> 0=Mon..5=Sat, 6=Sun
-  let effectiveMeetings = 0;
-  let holidayMeetingsCut = 0;
-  let effectiveJP = 0;
-  let holidayDeductedJP = 0;
-  const holidayDatesCut: { date: string; description: string }[] = [];
-
-  const cursor = new Date(startDate.getTime());
-  let guard = 0;
-  while (cursor <= endDate && guard < 220) {
-    const dIdx = dayMap[cursor.getDay()];
-    if (jpByDay.has(dIdx)) {
-      const jpForDay = jpByDay.get(dIdx)!;
-      const iso = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, '0')}-${String(cursor.getDate()).padStart(2, '0')}`;
-      if (nonEffectiveDateMap.has(iso)) {
-        holidayMeetingsCut++;
-        holidayDeductedJP += jpForDay;
-        holidayDatesCut.push({ date: iso, description: nonEffectiveDateMap.get(iso)! });
-      } else {
-        effectiveMeetings++;
-        effectiveJP += jpForDay;
-      }
-    }
-    cursor.setDate(cursor.getDate() + 1);
-    guard++;
-  }
-
-  // Cap sensible Indonesian effective semester range (14–20 weeks) when calendar dates are empty
-  const effectiveWeeks = jpPerWeek > 0 ? Math.max(1, Math.round(effectiveJP / jpPerWeek)) : 18;
-  const fmt = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const genap = walkSemesterScheduleRange({
+    startDate: genapStart,
+    endDate: genapEnd,
+    semesterName: 'Genap',
+    jpByDay,
+    nonEffectiveDateMap,
+    source,
+  });
 
   return {
-    jpPerWeek,
-    teachingDays,
-    effectiveWeeks,
-    effectiveMeetings,
-    holidayMeetingsCut,
-    holidayDatesCut: holidayDatesCut.slice(0, 12),
-    holidayDeductedJP,
-    availableJP: Math.max(jpPerWeek, effectiveJP),
-    semesterRange: { start: fmt(startDate), end: fmt(endDate), semesterName: semName },
+    academicYearName,
+    activeSemesterKey,
+    jpPerWeek: ganjil.jpPerWeek,
+    teachingDays: ganjil.teachingDays,
+    schedulePatternLabel: ganjil.schedulePatternLabel,
     source,
+    ganjil,
+    genap,
+    totalMeetings: ganjil.effectiveMeetings + genap.effectiveMeetings,
+    totalJP: ganjil.availableJP + genap.availableJP,
   };
+}
+
+/**
+ * Backward-compatible active-semester precision calculator (delegates to full annual engine).
+ */
+export async function computePrecisionEffectiveJP(params: {
+  tenantId: string;
+  teacherId: string;
+  subject: string;
+  className: string;
+}): Promise<SemesterPrecisionResult> {
+  const annual = await computeAnnualPrecisionEffectiveJP(params);
+  return annual.activeSemesterKey === 'genap' ? annual.genap : annual.ganjil;
 }
 
 /**

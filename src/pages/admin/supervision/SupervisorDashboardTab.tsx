@@ -25,6 +25,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import SupervisionDetailModal from './SupervisionDetailModal';
+import ProtaVerificationPanel from '../../curriculum/ProtaVerificationPanel';
 
 interface SupervisorDashboardTabProps {
   roleMode?: 'principal' | 'curriculum';
@@ -42,7 +43,7 @@ export default function SupervisorDashboardTab({ roleMode }: SupervisorDashboard
   const targetSemester = viewingSemester || activeSemester;
   const tenantId = activeTenant?.id || '';
 
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'list'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'list' | 'prota_approval'>('dashboard');
   const [supervisions, setSupervisions] = useState<SupervisionSession[]>([]);
   const [teachers, setTeachers] = useState<any[]>([]);
   const [principalUid, setPrincipalUid] = useState<string>('');
@@ -365,7 +366,26 @@ export default function SupervisorDashboardTab({ roleMode }: SupervisorDashboard
           <BookOpen className="inline-block w-4 h-4 mr-2" />
           Daftar Supervisi ({supervisions.length})
         </button>
+        {resolvedMode === 'principal' && (
+          <button
+            onClick={() => setActiveTab('prota_approval')}
+            className={`py-3 px-6 text-sm font-medium border-b-2 transition-colors ${
+              activeTab === 'prota_approval'
+                ? 'border-emerald-600 text-emerald-700'
+                : 'border-transparent text-gray-500 hover:text-gray-700 hover:bg-gray-50'
+            }`}
+          >
+            <ShieldCheck className="inline-block w-4 h-4 mr-2" />
+            Pengesahan Prota &amp; Promes
+          </button>
+        )}
       </div>
+
+      {activeTab === 'prota_approval' && resolvedMode === 'principal' && (
+        <div className="bg-white rounded-2xl border border-gray-100 p-5 shadow-2xs">
+          <ProtaVerificationPanel roleMode="principal" isReadOnly={isReadOnly} />
+        </div>
+      )}
 
       {activeTab === 'dashboard' && summary && (
         <div className="space-y-6">

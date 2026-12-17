@@ -10,6 +10,9 @@ import { ExamPrintCenter } from '../curriculum/ExamManagementPanel';
 import LegalDocumentsConsole from '../../components/legal/LegalDocumentsConsole';
 import SetupChecklistWidget from '../../components/onboarding/SetupChecklistWidget';
 import { useTenant } from '../../foundation/tenant/TenantContext';
+import { loadSchoolLetterhead } from '../../domains/legal/legalDocumentService';
+import { downloadOfficialLetterPdf } from '../../domains/legal/schoolLetterheadPdf';
+import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
 
 export default function TUDashboard() {
   const { profile } = useAuth();
@@ -343,9 +346,15 @@ function TemplatesPanel() {
 }
 
 function LettersPanel() {
+  const { activeTenant } = useTenant();
   const [letters, setLetters] = useState<any[]>([]);
   const [templates, setTemplates] = useState<any[]>([]);
   const [showForm, setShowForm] = useState(false);
+  const [letterhead, setLetterhead] = useState<SchoolLetterheadInfo>({
+    schoolName: activeTenant?.name || 'SEKOLAH',
+    logoUrl: '/logo.png',
+  });
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
   
 
   const [selectedTemplate, setSelectedTemplate] = useState<any>(null);
@@ -359,7 +368,20 @@ function LettersPanel() {
   useEffect(() => {
     fetchLetters();
     fetchTemplates();
-  }, []);
+    loadSchoolLetterhead(activeTenant?.id || 'default', activeTenant?.name).then(setLetterhead);
+  }, [activeTenant?.id, activeTenant?.name]);
+
+  const handleDownloadLetterPdf = async (letter: any) => {
+    setDownloadingId(letter.id || 'dl');
+    try {
+      await downloadOfficialLetterPdf(letter, letterhead);
+    } catch (err) {
+      console.error('Failed downloading letter PDF:', err);
+      alert('Gagal membuat PDF surat resmi.');
+    } finally {
+      setDownloadingId(null);
+    }
+  };
 
   const fetchLetters = async () => {
     try {
@@ -539,7 +561,13 @@ function LettersPanel() {
                 <td className="px-4 py-3 text-gray-700">{letter.tujuan}</td>
                 <td className="px-4 py-3 text-right">
                   <div className="flex justify-end space-x-2">
-                    <button className="p-1.5 text-orange-600 hover:bg-orange-50 rounded" title="Download PDF">
+                    <button
+                      type="button"
+                      disabled={downloadingId === letter.id}
+                      onClick={() => handleDownloadLetterPdf(letter)}
+                      className="p-1.5 text-orange-600 hover:bg-orange-50 disabled:opacity-40 rounded"
+                      title="Download PDF Berkop Resmi"
+                    >
                       <Download className="w-5 h-5" />
                     </button>
                   </div>

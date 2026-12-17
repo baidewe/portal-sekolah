@@ -6,6 +6,7 @@ import {
   LEGAL_DOC_KIND_META,
   buildVerifyDocumentUrl,
 } from './legalDocumentTypes';
+import { drawOfficialPdfLetterhead, fetchImageAsDataUrl } from './schoolLetterheadPdf';
 
 function formatIndonesianLongDate(isoOrMs: string | number | undefined): string {
   if (!isoOrMs) return '-';
@@ -14,27 +15,9 @@ function formatIndonesianLongDate(isoOrMs: string | number | undefined): string 
   return d.toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
 }
 
-async function fetchImageAsDataUrl(url?: string): Promise<string | null> {
-  if (!url) return null;
-  if (url.startsWith('data:image/')) return url;
-  try {
-    const res = await fetch(url);
-    if (!res.ok) return null;
-    const blob = await res.blob();
-    return await new Promise<string | null>((resolve) => {
-      const reader = new FileReader();
-      reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : null);
-      reader.onerror = () => resolve(null);
-      reader.readAsDataURL(blob);
-    });
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Generates an official corporate A4 PDF for APP_GENERATED legal documents
- * (SK Pembagian Tugas Mengajar, Surat Tugas, SK Wali Kelas) with School Letterhead,
+ * (SK Pembagian Tugas Mengajar, Surat Tugas, SK Wali Kelas) with Official School Letterhead,
  * Digital Signature Specimen, and scannable Verification QR Code + SHA-256 footer.
  */
 export async function downloadLegalDocumentPdf(
@@ -45,55 +28,10 @@ export async function downloadLegalDocumentPdf(
   const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = pdf.internal.pageSize.getWidth();
   const marginX = 20;
-  let y = 16;
-
-  // 1. Official School Letterhead (Kop Surat)
-  const logoData = await fetchImageAsDataUrl(letterhead.logoUrl);
-  if (logoData) {
-    try {
-      pdf.addImage(logoData, 'PNG', marginX, y - 2, 18, 18);
-    } catch {
-      // ignore invalid logo format
-    }
-  }
-
   const centerX = pageWidth / 2;
-  if (letterhead.foundationName) {
-    pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(10);
-    pdf.setTextColor(71, 85, 105);
-    pdf.text(letterhead.foundationName.toUpperCase(), centerX, y + 2, { align: 'center' });
-    y += 5;
-  }
 
-  pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(14);
-  pdf.setTextColor(15, 23, 42);
-  pdf.text((letterhead.schoolName || 'SEKOLAH').toUpperCase(), centerX, y + 4, { align: 'center' });
-  y += 8.5;
-
-  const subLineParts: string[] = [];
-  if (letterhead.address) subLineParts.push(letterhead.address);
-  if (letterhead.npsn) subLineParts.push(`NPSN: ${letterhead.npsn}`);
-  if (letterhead.phone) subLineParts.push(`Telp: ${letterhead.phone}`);
-  if (subLineParts.length > 0) {
-    pdf.setFont('helvetica', 'normal');
-    pdf.setFontSize(8.5);
-    pdf.setTextColor(71, 85, 105);
-    const wrappedAddr = pdf.splitTextToSize(subLineParts.join(' • '), pageWidth - marginX * 2 - 24);
-    pdf.text(wrappedAddr, centerX, y + 1, { align: 'center' });
-    y += wrappedAddr.length * 4 + 2;
-  } else {
-    y += 4;
-  }
-
-  // Double corporate kop divider
-  pdf.setDrawColor(15, 23, 42);
-  pdf.setLineWidth(0.8);
-  pdf.line(marginX, y, pageWidth - marginX, y);
-  pdf.setLineWidth(0.25);
-  pdf.line(marginX, y + 1.2, pageWidth - marginX, y + 1.2);
-  y += 10;
+  // 1. Unified Official School Letterhead (Kop Surat Resmi)
+  let y = await drawOfficialPdfLetterhead(pdf, letterhead, { marginX, startY: 12 });
 
   // Watermark if REVOKED
   if (docItem.status === 'REVOKED') {

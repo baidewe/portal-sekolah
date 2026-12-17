@@ -1,0 +1,281 @@
+import jsPDF from 'jspdf';
+import { SchoolLetterheadInfo, formatLetterheadLines } from './legalDocumentTypes';
+
+export async function fetchImageAsDataUrl(url?: string): Promise<string | null> {
+  if (!url) return null;
+  if (url.startsWith('data:image/')) return url;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    return await new Promise<string | null>((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function getImageNaturalSize(dataUrl: string): Promise<{ width: number; height: number } | null> {
+  if (typeof Image === 'undefined') return null;
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve({ width: img.naturalWidth || 1, height: img.naturalHeight || 1 });
+    img.onerror = () => resolve(null);
+    img.src = dataUrl;
+  });
+}
+
+function detectJsPdfImageFormat(dataUrl: string): 'PNG' | 'JPEG' | 'WEBP' {
+  if (dataUrl.startsWith('data:image/jpeg') || dataUrl.startsWith('data:image/jpg')) return 'JPEG';
+  if (dataUrl.startsWith('data:image/webp')) return 'WEBP';
+  return 'PNG';
+}
+
+/**
+ * Draws the official Indonesian School Letterhead (Kop Surat Resmi) at the top of any jsPDF page.
+ * Supports two tenant-configurable modes:
+ * 1. `custom_image`: renders the uploaded full-width header image + double divider.
+ * 2. `structured`: renders Logo(s) + Yayasan + Nama Sekolah + Status Akreditasi + NSS/NPSN + Alamat/Telp + Email + Double Divider.
+ *
+ * Returns the vertical Y coordinate (in mm) where the document body should start.
+ */
+export async function drawOfficialPdfLetterhead(
+  pdf: jsPDF,
+  letterhead: SchoolLetterheadInfo,
+  options?: { marginX?: number; startY?: number }
+): Promise<number> {
+  const pageWidth = pdf.internal.pageSize.getWidth();
+  const marginX = options?.marginX ?? 18;
+  const startY = options?.startY ?? 12;
+  const usableWidth = pageWidth - marginX * 2;
+
+  // Mode A: Full Custom Letterhead Banner Image
+  if (letterhead.letterheadMode === 'custom_image' && letterhead.customLetterheadImageUrl) {
+    const bannerData = await fetchImageAsDataUrl(letterhead.customLetterheadImageUrl);
+    if (bannerData) {
+      try {
+        const dims = await getImageNaturalSize(bannerData);
+        const ratio = dims ? dims.height / dims.width : 0.19;
+        const imgH = Math.min(42, Math.max(20, usableWidth * ratio));
+        pdf.addImage(bannerData, detectJsPdfImageFormat(bannerData), marginX, startY, usableWidth, imgH);
+        const dividerY = startY + imgH + 2;
+        pdf.setDrawColor(15, 23, 42);
+        pdf.setLineWidth(0.85);
+        pdf.line(marginX, dividerY, pageWidth - marginX, dividerY);
+        pdf.setLineWidth(0.25);
+        pdf.line(marginX, dividerY + 1.2, pageWidth - marginX, dividerY + 1.2);
+        return dividerY + 8;
+      } catch {
+        // Fallback to structured mode if custom image cannot be embedded
+      }
+    }
+  }
+
+  // Mode B: Structured Indonesian Tata Naskah Dinas Kop Surat (6 official lines)
+  const lines = formatLetterheadLines(letterhead);
+  const logoSize = 22;
+  const hasSecondaryLogo = Boolean(letterhead.secondaryLogoUrl);
+
+  const [leftLogoData, rightLogoData] = await Promise.all([
+    fetchImageAsDataUrl(letterhead.logoUrl),
+    hasSecondaryLogo ? fetchImageAsDataUrl(letterhead.secondaryLogoUrl) : Promise.resolve(null),
+  ]);
+
+  // Text center X: slightly shifted right if single left logo, true center if 2 logos or no logo
+  const textAreaLeft = leftLogoData ? marginX + logoSize + 3 : marginX;
+  const textAreaRight = rightLogoData ? pageWidth - marginX - logoSize - 3 : pageWidth - marginX;
+  const textCenterX = (textAreaLeft + textAreaRight) / 2;
+  const maxTextWidth = Math.max(80, textAreaRight - textAreaLeft);
+
+  let y = startY + 3.5;
+
+  if (lines.foundationLine) {
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(11);
+    pdf.setTextColor(15, 23, 42);
+    pdf.text(lines.foundationLine, textCenterX, y, { align: 'center', maxWidth: maxTextWidth });
+    y += 5;
+  }
+
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(14.5);
+  pdf.setTextColor(15, 23, 42);
+  pdf.text(lines.schoolLine, textCenterX, y + 0.5, { align: 'center', maxWidth: maxTextWidth });
+  y += 5.5;
+
+  if (lines.accreditationLine) {
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(10.5);
+    pdf.setTextColor(15, 23, 42);
+    pdf.text(lines.accreditationLine, textCenterX, y, { align: 'center', maxWidth: maxTextWidth });
+    y += 4.6;
+  }
+
+  if (lines.idsLine) {
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(10.2);
+    pdf.setTextColor(15, 23, 42);
+    pdf.text(lines.idsLine, textCenterX, y, { align: 'center', maxWidth: maxTextWidth });
+    y += 4.5;
+  }
+
+  if (lines.addressLine) {
+    pdf.setFont('helvetica', 'italic');
+    pdf.setFontSize(9);
+    pdf.setTextColor(30, 41, 59);
+    const wrappedAddr = pdf.splitTextToSize(lines.addressLine, maxTextWidth);
+    pdf.text(wrappedAddr, textCenterX, y, { align: 'center' });
+    y += wrappedAddr.length * 3.9;
+  }
+
+  if (lines.contactLine) {
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(9);
+    pdf.setTextColor(30, 41, 59);
+    pdf.text(lines.contactLine, textCenterX, y, { align: 'center', maxWidth: maxTextWidth });
+    y += 3.8;
+  }
+
+  const blockHeight = Math.max(y - startY, logoSize + 2);
+  const logoY = startY + Math.max(0, (blockHeight - logoSize) / 2) - 1;
+
+  if (leftLogoData) {
+    try {
+      pdf.addImage(leftLogoData, detectJsPdfImageFormat(leftLogoData), marginX, logoY, logoSize, logoSize);
+    } catch {
+      // ignore invalid logo format
+    }
+  }
+  if (rightLogoData) {
+    try {
+      pdf.addImage(
+        rightLogoData,
+        detectJsPdfImageFormat(rightLogoData),
+        pageWidth - marginX - logoSize,
+        logoY,
+        logoSize,
+        logoSize
+      );
+    } catch {
+      // ignore invalid secondary logo format
+    }
+  }
+
+  const dividerY = Math.max(y + 1.5, startY + logoSize + 2.5);
+  pdf.setDrawColor(15, 23, 42);
+  pdf.setLineWidth(0.85);
+  pdf.line(marginX, dividerY, pageWidth - marginX, dividerY);
+  pdf.setLineWidth(0.25);
+  pdf.line(marginX, dividerY + 1.2, pageWidth - marginX, dividerY + 1.2);
+
+  return dividerY + 8.5;
+}
+
+/**
+ * Generates an official A4 PDF for TU outgoing letters (`letters` collection) using the school letterhead.
+ */
+export async function downloadOfficialLetterPdf(
+  letter: {
+    nomor?: string;
+    title: string;
+    tujuan?: string;
+    content?: string;
+    createdAt?: any;
+    date?: any;
+  },
+  letterhead: SchoolLetterheadInfo
+): Promise<void> {
+  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = pdf.internal.pageSize.getWidth();
+  const marginX = 20;
+
+  let y = await drawOfficialPdfLetterhead(pdf, letterhead, { marginX, startY: 12 });
+
+  const dateObj = letter.createdAt?.seconds
+    ? new Date(letter.createdAt.seconds * 1000)
+    : letter.date
+      ? new Date(letter.date)
+      : new Date();
+  const formattedDate = Number.isNaN(dateObj.getTime())
+    ? '-'
+    : dateObj.toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
+
+  // Letter metadata header
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(10);
+  pdf.setTextColor(15, 23, 42);
+  pdf.text(formattedDate, pageWidth - marginX, y, { align: 'right' });
+
+  pdf.text('Nomor', marginX, y);
+  pdf.text(`: ${letter.nomor || '-'}`, marginX + 22, y);
+  y += 5.5;
+  pdf.text('Perihal', marginX, y);
+  pdf.setFont('helvetica', 'bold');
+  pdf.text(`: ${letter.title || 'Surat Resmi'}`, marginX + 22, y);
+  y += 9;
+
+  if (letter.tujuan) {
+    pdf.setFont('helvetica', 'normal');
+    pdf.text('Kepada Yth.', marginX, y);
+    y += 5;
+    pdf.setFont('helvetica', 'bold');
+    pdf.text(letter.tujuan, marginX, y);
+    y += 5;
+    pdf.setFont('helvetica', 'normal');
+    pdf.text('Di Tempat', marginX, y);
+    y += 9;
+  }
+
+  // Content body
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(10.5);
+  const bodyLines = pdf.splitTextToSize(letter.content || '', pageWidth - marginX * 2);
+  for (const line of bodyLines) {
+    if (y > 265) {
+      pdf.addPage();
+      y = 22;
+    }
+    pdf.text(line, marginX, y);
+    y += 5.2;
+  }
+
+  // Signature block
+  if (y > 230) {
+    pdf.addPage();
+    y = 25;
+  }
+  y += 12;
+  const sigX = pageWidth - marginX - 64;
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(10);
+  pdf.text('Kepala Sekolah,', sigX, y);
+  y += 22;
+
+  if (letterhead.principalSignatureUrl) {
+    const sigImg = await fetchImageAsDataUrl(letterhead.principalSignatureUrl);
+    if (sigImg) {
+      try {
+        pdf.addImage(sigImg, detectJsPdfImageFormat(sigImg), sigX, y - 20, 38, 17);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  pdf.setFont('helvetica', 'bold');
+  pdf.text(letterhead.principalName || '( ________________________ )', sigX, y);
+  if (letterhead.principalNip) {
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(9);
+    pdf.text(`NIP. ${letterhead.principalNip}`, sigX, y + 4.5);
+  }
+
+  const safeName = (letter.title || 'surat-resmi')
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .slice(0, 40);
+  pdf.save(`Surat_${safeName}.pdf`);
+}

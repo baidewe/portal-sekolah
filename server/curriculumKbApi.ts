@@ -19,7 +19,7 @@ import {
   getSchoolCurriculumKB,
   resolvePhaseAndLevel,
   findSchoolAtpOverride,
-  computePrecisionEffectiveJP,
+  computeAnnualPrecisionEffectiveJP,
 } from './curriculumRuleEngine';
 
 const VALID_FRAMEWORKS: CurriculumFramework[] = ['KURIKULUM_MERDEKA', 'K13', 'MADRASAH_KMA'];
@@ -242,18 +242,20 @@ export function createCurriculumKbRouter(): Router {
       const nationalCp = findNationalCpReference(String(subject), phaseInfo.phase);
       const schoolAtp = findSchoolAtpOverride(schoolKb, String(subject), phaseInfo.phase);
 
-      const jpCalc = await computePrecisionEffectiveJP({
+      const annualCalc = await computeAnnualPrecisionEffectiveJP({
         tenantId: ctx.tenantId,
         teacherId: targetTeacherId,
         subject: String(subject),
         className: String(className),
       });
+      const jpCalc = annualCalc.activeSemesterKey === 'genap' ? annualCalc.genap : annualCalc.ganjil;
 
       return res.json({
         success: true,
         tenantId: ctx.tenantId,
         phaseInfo,
         jpCalc,
+        annualCalc,
         groundingPreview: {
           framework: schoolKb.curriculumFramework,
           schoolLevel: schoolKb.schoolLevel,

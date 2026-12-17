@@ -13,6 +13,7 @@ import { useVirtualMode } from '../../contexts/VirtualModeContext';
 import WebsiteSettingsPanel from './WebsiteSettingsPanel';
 import DatabaseExportImportPanel from './DatabaseExportImportPanel';
 import TenantIntegrationsPanel from './TenantIntegrationsPanel';
+import SchoolLetterheadConfigCard from '../../components/common/SchoolLetterheadConfigCard';
 import SetupChecklistWidget from '../../components/onboarding/SetupChecklistWidget';
 import { useTenant } from '../../foundation/tenant/TenantContext';
 import { usePeriod } from '../../contexts/PeriodContext';
@@ -331,6 +332,9 @@ function SystemSettingsPanel() {
           </div>
         </div>
       </div>
+
+      {/* OFFICIAL SCHOOL LETTERHEAD CONFIG (UNIFIED FOR ALL DOCUMENTS & PDF) */}
+      <SchoolLetterheadConfigCard />
 
       {/* BYOK AI & WHATSAPP INTEGRATIONS PANEL */}
       <TenantIntegrationsPanel />

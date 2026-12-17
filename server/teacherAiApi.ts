@@ -25,15 +25,36 @@ export function createTeacherAiRouter(): Router {
   const router = Router();
 
   /**
-   * 1. Suggest Prota/Promes Chapter & JP Distribution grounded in CP BSKAP 2024 + School KOSP/ATP
-   *    and deterministically constrained to match exact `availableJP`.
+   * 1. Suggest Prota (Full Year: Ganjil + Genap) & Promes Chapter/TP Distribution
+   *    grounded in CP BSKAP 046/H/KR/2025 + School KOSP/ATP.
+   *    Deterministically constrains integer meeting counts per TP so total meetings
+   *    match exact Calendar × Schedule slots (zero fractional-meeting JP bugs).
    */
   router.post('/suggest-promes', async (req: Request, res: Response) => {
     try {
-      const { tenantId, subject, className, availableJP, effectiveWeeks, semesterName, notes } = req.body || {};
+      const {
+        tenantId,
+        subject,
+        className,
+        scope,
+        availableJP,
+        effectiveWeeks,
+        effectiveMeetings,
+        semesterName,
+        ganjilMeetings,
+        ganjilJP,
+        genapMeetings,
+        genapJP,
+        schedulePatternLabel,
+        academicYearName,
+        notes,
+      } = req.body || {};
+
+      const isAnnualMode =
+        scope === 'annual' || (Number(ganjilMeetings || 0) > 0 && Number(genapMeetings || 0) > 0);
       const totalJP = Number(availableJP || 0);
-      if (!subject || totalJP <= 0) {
-        return res.status(400).json({ success: false, error: 'Mata pelajaran dan total JP tersedia wajib diisi.' });
+      if (!subject || (!isAnnualMode && totalJP <= 0)) {
+        return res.status(400).json({ success: false, error: 'Mata pelajaran dan kuota pertemuan/JP wajib diisi.' });
       }
 
       const tenantCtx = await resolveAuthenticatedTenant(req, tenantId);
@@ -54,6 +75,166 @@ export function createTeacherAiRouter(): Router {
       const isK13 = grounding.schoolKb.curriculumFramework === 'K13';
       const standardTerm = isK13 ? 'Kompetensi Dasar (KD)' : 'Elemen Capaian Pembelajaran (CP)';
 
+      // Helper to normalize & deterministically balance chapters+TPs to exact integer targetMeetings
+      const normalizeSemesterChapters = (
+        rawChapters: any[],
+        targetMeetings: number,
+        semPrefix: 'ganjil' | 'genap',
+        startBabIndex: number
+      ) => {
+        const safeTarget = Math.max(1, Math.round(targetMeetings));
+        const chapters = (Array.isArray(rawChapters) ? rawChapters : [])
+          .filter((c: any) => c && String(c.title || '').trim())
+          .map((c: any, cIdx: number) => {
+            const rawTps = Array.isArray(c.tps) && c.tps.length > 0
+              ? c.tps
+              : [
+                  {
+                    code: `TP ${startBabIndex + cIdx}.1`,
+                    description: String(c.tp || `Peserta didik mampu memahami dan mengaplikasikan konsep ${c.title}.`),
+                    meetings: Math.max(1, Math.round(Number(c.meetings || 2))),
+                  },
+                ];
+            const tps = rawTps
+              .filter((t: any) => t && String(t.description || t.tp || '').trim())
+              .map((t: any, tIdx: number) => ({
+                id: `tp_${semPrefix}_${Date.now()}_${cIdx}_${tIdx}`,
+                code: String(t.code || `TP ${startBabIndex + cIdx}.${tIdx + 1}`).trim().slice(0, 24),
+                description: String(t.description || t.tp || '').trim().slice(0, 420),
+                meetings: Math.max(1, Math.round(Number(t.meetings || 1))),
+              }));
+            return {
+              id: `bab_${semPrefix}_${Date.now()}_${cIdx}`,
+              semester: semPrefix as 'ganjil' | 'genap',
+              title: String(c.title).trim().slice(0, 180),
+              cpElement: c.cpElement ? String(c.cpElement).trim().slice(0, 140) : '',
+              tps,
+            };
+          })
+          .filter((c) => c.tps.length > 0);
+
+        if (chapters.length === 0) return [];
+
+        // Deterministic balancing so total meetings across all TPs === exact safeTarget
+        const allTps = chapters.flatMap((c) => c.tps);
+        let sum = allTps.reduce((acc, t) => acc + t.meetings, 0);
+        let safety = 0;
+        while (sum !== safeTarget && safety < 200) {
+          if (sum < safeTarget) {
+            // Add +1 meeting to the TP with smallest meetings (keeps distribution balanced)
+            const targetTp = [...allTps].sort((a, b) => a.meetings - b.meetings)[0];
+            targetTp.meetings += 1;
+            sum += 1;
+          } else {
+            // Subtract -1 meeting from the TP with largest meetings (>1)
+            const candidates = allTps.filter((t) => t.meetings > 1).sort((a, b) => b.meetings - a.meetings);
+            if (candidates.length === 0) break;
+            candidates[0].meetings -= 1;
+            sum -= 1;
+          }
+          safety++;
+        }
+        return chapters;
+      };
+
+      if (isAnnualMode) {
+        const ganjilTargetM = Math.max(2, Math.round(Number(ganjilMeetings || 18)));
+        const genapTargetM = Math.max(2, Math.round(Number(genapMeetings || 16)));
+        const ganjilTargetJp = Math.max(ganjilTargetM, Math.round(Number(ganjilJP || ganjilTargetM * 2)));
+        const genapTargetJp = Math.max(genapTargetM, Math.round(Number(genapJP || genapTargetM * 2)));
+
+        const prompt = `Anda adalah ahli perancangan kurikulum pendidikan Indonesia yang ketat mengikuti regulasi resmi.
+
+${grounding.groundingPromptText}
+
+TUGAS:
+Buatkan ROADMAP PROTA (Program Tahunan — 1 Tahun Ajaran Penuh: Semester Ganjil + Semester Genap) yang otomatis diturunkan ke PROMES berbasis JUMLAH PERTEMUAN RIIL untuk:
+- Mata Pelajaran: ${String(subject).slice(0, 100)}
+- Kelas: ${String(className || '-').slice(0, 50)} (Fase ${grounding.phaseInfo.phase})
+- Tahun Ajaran: ${String(academicYearName || 'Aktif').slice(0, 40)}
+- Pola Jadwal Riil di Sekolah: ${String(schedulePatternLabel || 'Sesuai jadwal').slice(0, 100)}
+- KUOTA PERTEMUAN RIIL SEMESTER GANJIL (setelah dipotong libur & ujian kalender): TEPAT ${ganjilTargetM} Pertemuan (total ${ganjilTargetJp} JP)
+- KUOTA PERTEMUAN RIIL SEMESTER GENAP (setelah dipotong libur & ujian kalender): TEPAT ${genapTargetM} Pertemuan (total ${genapTargetJp} JP)
+${notes ? `- Catatan/Fokus Tambahan Guru: ${String(notes).slice(0, 300)}` : ''}
+
+ATURAN KETAT (WAJIB DIPATUHI):
+1. Bagi seluruh lingkup materi resmi kelas ${String(className || '-')} (BSKAP 046/H/KR/2025 & ATP Sekolah) ke dalam Semester Ganjil (3–5 Bab) dan Semester Genap (3–5 Bab) secara berurutan dari konsep dasar ke lanjutan. DILARANG mengulang Bab yang sama antara Ganjil dan Genap!
+2. Setiap Bab WAJIB dipecah menjadi 1 sampai 3 Tujuan Pembelajaran (TP) operasional yang mendukung Pembelajaran Mendalam (Memahami, Mengaplikasi, Merefleksi).
+3. Setiap TP WAJIB memiliki alokasi "meetings" berupa BILANGAN BULAT jumlah pertemuan tatap muka (minimal 1 pertemuan, misal 2 atau 3 pertemuan) — BUKAN angka JP pecahan.
+4. Sertakan ruang/TP untuk Asesmen Sumatif Lingkup Materi atau Proyek Kokurikuler bila relevan.
+5. JUMLAH total seluruh "meetings" pada array "ganjil" HARUS TEPAT ${ganjilTargetM}, dan total seluruh "meetings" pada array "genap" HARUS TEPAT ${genapTargetM}.
+6. Kembalikan HANYA JSON object murni tanpa teks pembuka/penutup dan tanpa markdown \`\`\`json.
+Format wajib:
+{
+  "ganjil": [
+    {
+      "title": "Bab 1: ...",
+      "cpElement": "${standardTerm} terkait",
+      "tps": [
+        { "code": "TP 1.1", "description": "Peserta didik mampu ...", "meetings": 2 },
+        { "code": "TP 1.2", "description": "Peserta didik mampu ...", "meetings": 3 }
+      ]
+    }
+  ],
+  "genap": [
+    {
+      "title": "Bab 5: ...",
+      "cpElement": "${standardTerm} terkait",
+      "tps": [
+        { "code": "TP 5.1", "description": "Peserta didik mampu ...", "meetings": 3 }
+      ]
+    }
+  ]
+}`;
+
+        const aiRes = await callTenantAI(req, {
+          tenantId: tenantCtx.tenantId,
+          feature: 'teacher_suggest_promes',
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          config: {
+            responseMimeType: 'application/json',
+            temperature: 0.25,
+          },
+          fallbackErrorMessage: 'Gagal menyusun roadmap Prota 1 Tahun dengan AI.',
+        });
+
+        if (!aiRes.ok) {
+          return res.status(aiRes.status || 500).json({ success: false, code: aiRes.code, error: aiRes.error });
+        }
+
+        const raw = String(aiRes.response?.text || '{}').replace(/```json/gi, '').replace(/```/g, '').trim();
+        let parsed: any;
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          return res.status(500).json({ success: false, error: 'Format jawaban AI tidak valid. Silakan coba lagi.' });
+        }
+
+        const ganjilChapters = normalizeSemesterChapters(parsed?.ganjil || [], ganjilTargetM, 'ganjil', 1);
+        const genapChapters = normalizeSemesterChapters(
+          parsed?.genap || [],
+          genapTargetM,
+          'genap',
+          ganjilChapters.length + 1
+        );
+
+        if (ganjilChapters.length === 0 && genapChapters.length === 0) {
+          return res.status(500).json({ success: false, error: 'AI tidak menghasilkan daftar Bab & TP. Coba ulangi.' });
+        }
+
+        return res.json({
+          success: true,
+          scope: 'annual',
+          ganjil: ganjilChapters,
+          genap: genapChapters,
+          model: aiRes.model,
+          grounding: grounding.groundingMeta,
+          cpElements: grounding.nationalCp.elements,
+        });
+      }
+
+      // Legacy single-semester mode (kept 100% backward-compatible)
+      const targetMeetings = Math.max(1, Math.round(Number(effectiveMeetings || effectiveWeeks || 18)));
       const prompt = `Anda adalah ahli perancangan kurikulum pendidikan Indonesia yang ketat mengikuti regulasi resmi.
 
 ${grounding.groundingPromptText}
@@ -63,19 +244,17 @@ Buatkan rancangan distribusi Bab / Materi Pembelajaran (Program Semester / Prome
 - Mata Pelajaran: ${String(subject).slice(0, 100)}
 - Kelas: ${String(className || '-').slice(0, 50)} (Fase ${grounding.phaseInfo.phase})
 - Semester: ${String(semesterName || 'Aktif').slice(0, 40)}
-- Minggu Efektif Aktual (setelah dipotong libur kalender): ${Number(effectiveWeeks || 18)} minggu
+- Minggu Efektif Aktual: ${Number(effectiveWeeks || 18)} minggu (${targetMeetings} Pertemuan)
 - TOTAL ALOKASI JP WAJIB TEPAT: ${totalJP} JP
 ${notes ? `- Catatan/Fokus Tambahan Guru: ${String(notes).slice(0, 300)}` : ''}
 
-ATURAN KETAT (WAJIB DIPATUHI):
-1. Buat 4 sampai 7 bab/materi yang urutannya logis (dari konsep dasar ke lanjutan) dan WAJIB mengacu pada Ruang Lingkup Materi Resmi (BSKAP 046/H/KR/2025) / ATP Sekolah pada Basis Pengetahuan di atas (JANGAN mengambil materi lintas fase yang salah).
-2. Jika relevan, sertakan alokasi Asesmen Sumatif Lingkup Materi${isK13 ? ' / Penilaian Harian' : ' atau integrasi Kokurikuler & 8 Dimensi Profil Lulusan (Permendikdasmen 13/2025)'}.
-3. JUMLAH total seluruh "targetJP" HARUS SAMA PERSIS dengan ${totalJP}.
-4. Sertakan field "cpElement" singkat yang menyebutkan ${standardTerm} terkait untuk setiap bab.
-5. Sertakan field "tp" berisi rumusan Tujuan Pembelajaran (TP) yang operasional, terukur (mengandung kompetensi & lingkup materi), serta mendukung Pembelajaran Mendalam (Memahami, Mengaplikasi, Merefleksi).
-6. Kembalikan HANYA JSON array murni tanpa teks pembuka/penutup dan tanpa markdown \`\`\`json.
+ATURAN KETAT:
+1. Buat 4 sampai 6 bab/materi sesuai CP BSKAP 046/H/KR/2025 / ATP Sekolah.
+2. JUMLAH total seluruh "targetJP" HARUS SAMA PERSIS dengan ${totalJP}.
+3. Sertakan field "cpElement" dan "tp" (Tujuan Pembelajaran operasional).
+4. Kembalikan HANYA JSON array murni tanpa markdown.
 Format:
-[{"title": "Bab 1: ...", "targetJP": 8, "cpElement": "...", "tp": "Peserta didik mampu ..."}, {"title": "Bab 2: ...", "targetJP": 10, "cpElement": "...", "tp": "Peserta didik mampu ..."}]`;
+[{"title": "Bab 1: ...", "targetJP": 8, "cpElement": "...", "tp": "Peserta didik mampu ..."}]`;
 
       const aiRes = await callTenantAI(req, {
         tenantId: tenantCtx.tenantId,
@@ -115,7 +294,6 @@ Format:
         return res.status(500).json({ success: false, error: 'AI tidak menghasilkan daftar materi. Coba ulangi.' });
       }
 
-      // Deterministic Post-AI Rule: guarantee sum(targetJP) === exact totalJP
       const currentSum = cleaned.reduce((s: number, m: any) => s + m.targetJP, 0);
       const diff = totalJP - currentSum;
       if (diff !== 0) {
@@ -130,6 +308,7 @@ Format:
 
       return res.json({
         success: true,
+        scope: 'semester',
         materials: cleaned,
         model: aiRes.model,
         grounding: grounding.groundingMeta,

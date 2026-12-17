@@ -8,8 +8,8 @@ import {
   ShieldAlert,
   FileText,
   CheckCircle2,
-  Printer,
 } from 'lucide-react';
+import OfficialSchoolLetterhead from '../common/OfficialSchoolLetterhead';
 import {
   TeacherLegalDocument,
   SchoolLetterheadInfo,
@@ -158,36 +158,8 @@ export default function LegalDocumentPreviewModal({
           ) : (
             /* Official Corporate A4 Sheet Preview for APP_GENERATED SK / Surat Tugas */
             <div className="max-w-[760px] mx-auto bg-white rounded-lg shadow-md border border-slate-200 p-8 sm:p-12 text-slate-900 space-y-6 relative">
-              {/* Kop Surat */}
-              <div className="flex items-center gap-4 pb-4 border-b-[3px] border-double border-slate-900">
-                {letterhead.logoUrl && (
-                  <img
-                    src={letterhead.logoUrl}
-                    alt="Logo Sekolah"
-                    className="w-16 h-16 object-contain shrink-0"
-                    onError={(e) => {
-                      e.currentTarget.style.display = 'none';
-                    }}
-                  />
-                )}
-                <div className="flex-1 text-center">
-                  {letterhead.foundationName && (
-                    <div className="text-xs font-bold uppercase tracking-wide text-slate-600">
-                      {letterhead.foundationName}
-                    </div>
-                  )}
-                  <h2 className="text-lg sm:text-xl font-extrabold uppercase tracking-wide text-slate-900">
-                    {letterhead.schoolName}
-                  </h2>
-                  {(letterhead.address || letterhead.npsn) && (
-                    <p className="text-xs text-slate-600 mt-0.5">
-                      {[letterhead.address, letterhead.npsn ? `NPSN: ${letterhead.npsn}` : '', letterhead.phone ? `Telp: ${letterhead.phone}` : '']
-                        .filter(Boolean)
-                        .join(' • ')}
-                    </p>
-                  )}
-                </div>
-              </div>
+              {/* Kop Surat Resmi Terpusat */}
+              <OfficialSchoolLetterhead letterhead={letterhead} compact />
 
               {docItem.status === 'REVOKED' && (
                 <div className="p-3 rounded-lg bg-rose-50 border-2 border-rose-400 text-rose-800 text-center text-xs font-extrabold uppercase tracking-wider flex items-center justify-center gap-2">

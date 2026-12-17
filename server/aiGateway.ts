@@ -20,15 +20,13 @@ export const SUPPORTED_GEMINI_MODELS = [
   { id: 'auto', label: 'Otomatis (Disarankan — Fallback Pintar)' },
   { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite (Paling Hemat & Cepat)' },
   { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Seimbang & Akurat)' },
-  { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash-Lite' },
-  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite' },
+  { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash (Stabil & Kompatibel Luas)' },
 ];
 
 const DEFAULT_FALLBACK_MODELS = [
   'gemini-2.5-flash-lite',
   'gemini-2.5-flash',
-  'gemini-3.1-flash-lite',
-  'gemini-3.5-flash-lite',
+  'gemini-2.0-flash',
 ];
 
 // Simple in-memory per-user rate limiter (protects each school's own BYOK quota)
@@ -106,28 +104,57 @@ function isRetryableGeminiModelError(error: any): boolean {
 
 export function formatGeminiError(error: any, fallbackMessage: string): string {
   const status = getErrorStatus(error);
-  if (status === 400 && String(error?.message || '').toLowerCase().includes('api key')) {
-    return 'Gemini API Key sekolah tidak valid. Minta Admin Sekolah memeriksa ulang kunci di Pengaturan → Integrasi AI.';
+  const rawMsg = String(error?.message || '');
+  const lower = rawMsg.toLowerCase();
+
+  if (lower.includes('timeout') || lower.includes('timed out') || lower.includes('aborted')) {
+    return 'Koneksi ke server Google Gemini melebihi batas waktu (timeout). Periksa koneksi internet server lalu coba lagi.';
   }
-  if (status === 401 || status === 403) {
-    return 'Gemini API Key sekolah ditolak atau tidak memiliki izin. Minta Admin Sekolah memeriksa kunci di Pengaturan → Integrasi AI.';
+  if (lower.includes('fetch failed') || lower.includes('enotfound') || lower.includes('econnrefused') || lower.includes('etimedout')) {
+    return 'Server tidak dapat terhubung ke API Google Gemini (kendala jaringan/DNS/firewall). Pastikan komputer server terhubung ke internet.';
+  }
+  if (
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    (status === 400 && lower.includes('api key'))
+  ) {
+    return 'Gemini API Key tidak valid. Pastikan Anda menyalin seluruh kunci dari Google AI Studio (diawali AIza...) tanpa spasi atau tanda kutip.';
+  }
+  if (status === 401 || status === 403 || lower.includes('permission_denied')) {
+    return 'Gemini API Key ditolak atau tidak memiliki izin akses Generative Language API. Periksa pembatasan kunci di Google AI Studio.';
   }
   if (status === 404) {
-    return 'Model Gemini yang dipilih tidak tersedia untuk API Key sekolah ini. Ubah pilihan model ke "Otomatis" di Pengaturan → Integrasi AI.';
+    return 'Model Gemini yang dipilih tidak tersedia untuk API Key ini. Ubah pilihan model ke "Otomatis" lalu tes ulang.';
   }
-  if (status === 429) {
-    return 'Kuota Gemini API Key milik sekolah sedang penuh sementara (Rate Limit / Free Tier). Silakan tunggu sebentar atau periksa kuota di Google AI Studio.';
+  if (status === 429 || lower.includes('quota') || lower.includes('resource_exhausted')) {
+    return 'Kuota Gemini API Key sedang penuh sementara (Rate Limit / Free Tier). Tunggu 1 menit atau periksa kuota di Google AI Studio.';
   }
   if (status === 503 || status === 504) {
     return 'Server AI Google Gemini sedang sibuk sementara. Silakan coba beberapa saat lagi.';
   }
-  return fallbackMessage;
+  const shortDetail = rawMsg ? ` (${rawMsg.slice(0, 140)})` : '';
+  return `${fallbackMessage}${shortDetail}`;
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Gemini API request timeout')), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export async function generateWithGeminiKey(
   apiKey: string,
   preferredModel: string,
-  params: Omit<Parameters<GoogleGenAI['models']['generateContent']>[0], 'model'>
+  params: Omit<Parameters<GoogleGenAI['models']['generateContent']>[0], 'model'>,
+  timeoutMs = 25000
 ) {
   const ai = new GoogleGenAI({ apiKey });
   const candidates =
@@ -136,24 +163,32 @@ export async function generateWithGeminiKey(
       : [...DEFAULT_FALLBACK_MODELS];
 
   let lastError: any;
+  let primaryNon404Error: any = null;
   for (let i = 0; i < candidates.length; i++) {
     const model = candidates[i];
     try {
-      const response = await ai.models.generateContent({
-        ...params,
-        model,
-      });
+      const response = await withTimeout(
+        ai.models.generateContent({
+          ...params,
+          model,
+        }),
+        timeoutMs
+      );
       return { response, model };
     } catch (error: any) {
       lastError = error;
+      const st = getErrorStatus(error);
+      if (!primaryNon404Error && st !== 404) {
+        primaryNon404Error = error;
+      }
       const hasNext = i < candidates.length - 1;
       if (hasNext && isRetryableGeminiModelError(error)) {
         continue;
       }
-      throw error;
+      throw primaryNon404Error || error;
     }
   }
-  throw lastError;
+  throw primaryNon404Error || lastError;
 }
 
 export interface ResolvedTenantContext {

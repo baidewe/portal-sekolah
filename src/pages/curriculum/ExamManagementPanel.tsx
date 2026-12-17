@@ -23,6 +23,9 @@ import {
 import { useVirtualMode } from '../../contexts/VirtualModeContext';
 import { useTenant } from '../../foundation/tenant/TenantContext';
 import { usePeriod } from '../../contexts/PeriodContext';
+import OfficialSchoolLetterhead from '../../components/common/OfficialSchoolLetterhead';
+import { loadSchoolLetterhead } from '../../domains/legal/legalDocumentService';
+import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
 import { ExamRoom, ExamSchedule } from '../../domains/academic/types';
 
 export default function ExamManagementPanel({ 
@@ -2266,6 +2269,10 @@ export function ExamPrintCenter({
 
   const [schedules, setSchedules] = useState<ExamSchedule[]>([]);
   const [rooms, setRooms] = useState<ExamRoom[]>([]);
+  const [letterhead, setLetterhead] = useState<SchoolLetterheadInfo>({
+    schoolName: activeTenant?.name || 'PORTAL SEKOLAH',
+    logoUrl: '/logo.png',
+  });
   const [dateFilter, setDateFilter] = useState('');
   const [docType, setDocType] = useState<'berita_acara' | 'denah_ruangan' | 'label_meja' | 'jadwal_ruangan'>(
     initialDocType || 'denah_ruangan'
@@ -2278,6 +2285,7 @@ export function ExamPrintCenter({
   }, [initialRoomId, initialDocType]);
 
   useEffect(() => {
+    loadSchoolLetterhead(tenantId || 'default', activeTenant?.name).then(setLetterhead);
     getExamSchedules(tenantId || undefined).then(s => setSchedules(s));
     getExamRooms(tenantId || undefined).then(r => {
       setRooms(r);
@@ -2285,7 +2293,7 @@ export function ExamPrintCenter({
         setRoomFilter(r[0].id as string);
       }
     });
-  }, [tenantId]);
+  }, [tenantId, activeTenant?.name]);
 
   const handlePrint = () => {
     window.print();
@@ -2363,14 +2371,11 @@ export function ExamPrintCenter({
                   className="print-page w-full max-w-4xl mx-auto bg-white p-8 mb-8 border border-gray-300 rounded-xl shadow-xs print:border-none print:shadow-none print:p-0 print:m-0"
                   style={{ pageBreakAfter: 'always' }}
                 >
-                  {/* Header Kop Resmi */}
-                  <div className="flex items-center gap-6 border-b-2 border-black pb-4 mb-6">
-                    <img src="/logo.png" alt="Logo Sekolah" className="w-20 h-20 object-contain" />
-                    <div className="flex-1 text-center pr-26">
-                      <h2 className="font-bold text-lg tracking-wider uppercase">{schoolNameDisplay}</h2>
-                      <h1 className="font-black text-xl uppercase mt-0.5">DENAH TEMPAT DUDUK PESERTA UJIAN</h1>
-                      <p className="text-xs text-gray-600">{periodLabel}</p>
-                    </div>
+                  {/* Header Kop Resmi Terpusat */}
+                  <OfficialSchoolLetterhead letterhead={letterhead} compact className="mb-4" />
+                  <div className="text-center mb-5">
+                    <h1 className="font-black text-lg uppercase">DENAH TEMPAT DUDUK PESERTA UJIAN</h1>
+                    <p className="text-xs text-gray-600">{periodLabel}</p>
                   </div>
 
                   <div className="flex justify-between items-center text-sm font-bold mb-6 px-2">
@@ -2484,14 +2489,11 @@ export function ExamPrintCenter({
                   className="print-page w-full max-w-4xl mx-auto bg-white p-8 mb-8 border border-gray-300 rounded-xl shadow-xs print:border-none print:shadow-none print:p-0 print:m-0"
                   style={{ pageBreakAfter: 'always' }}
                 >
-                  {/* Header Kop Resmi */}
-                  <div className="flex items-center gap-6 border-b-2 border-black pb-4 mb-6">
-                    <img src="/logo.png" alt="Logo Sekolah" className="w-16 h-16 object-contain" />
-                    <div className="flex-1 text-center pr-22">
-                      <h2 className="font-bold text-base tracking-wider uppercase">{schoolNameDisplay}</h2>
-                      <h1 className="font-black text-xl uppercase mt-0.5">JADWAL PELAKSANAAN UJIAN RUANGAN</h1>
-                      <p className="text-xs text-gray-600">{periodLabel}</p>
-                    </div>
+                  {/* Header Kop Resmi Terpusat */}
+                  <OfficialSchoolLetterhead letterhead={letterhead} compact className="mb-4" />
+                  <div className="text-center mb-5">
+                    <h1 className="font-black text-lg uppercase">JADWAL PELAKSANAAN UJIAN RUANGAN</h1>
+                    <p className="text-xs text-gray-600">{periodLabel}</p>
                   </div>
 
                   <div className="grid grid-cols-2 gap-4 text-xs font-semibold mb-6 p-4 border border-black rounded-lg bg-gray-50">
@@ -2595,9 +2597,9 @@ export function ExamPrintCenter({
                       >
                         <div className="flex justify-between items-center border-b border-black pb-1.5 mb-1">
                           <div className="flex items-center gap-1.5">
-                            <img src="/logo.png" alt="Logo Sekolah" className="w-5 h-5 object-contain" />
+                            <img src={letterhead.logoUrl || '/logo.png'} alt="Logo Sekolah" className="w-5 h-5 object-contain" />
                             <span className="text-[10px] font-bold uppercase tracking-wider text-gray-600">
-                              {schoolNameDisplay}
+                              {letterhead.schoolName || schoolNameDisplay}
                             </span>
                           </div>
                           <span className="text-xs font-black px-2 py-0.5 bg-black text-white rounded">
@@ -2644,13 +2646,10 @@ export function ExamPrintCenter({
                   className="print-page w-full max-w-4xl mx-auto bg-white p-8 mb-8 border border-gray-300 rounded-xl shadow-xs print:border-none print:shadow-none print:p-0 print:m-0"
                   style={{ pageBreakAfter: 'always' }}
                 >
-                  <div className="flex items-center gap-6 border-b-2 border-black pb-4 mb-6">
-                    <img src="/logo.png" alt="Logo Sekolah" className="w-16 h-16 object-contain" />
-                    <div className="flex-1 text-center pr-22">
-                      <h2 className="font-bold text-base tracking-wider uppercase">{schoolNameDisplay}</h2>
-                      <h1 className="font-black text-xl uppercase mt-0.5">BERITA ACARA & DAFTAR HADIR UJIAN</h1>
-                      <p className="text-xs text-gray-600">{periodLabel}</p>
-                    </div>
+                  <OfficialSchoolLetterhead letterhead={letterhead} compact className="mb-4" />
+                  <div className="text-center mb-5">
+                    <h1 className="font-black text-lg uppercase">BERITA ACARA &amp; DAFTAR HADIR UJIAN</h1>
+                    <p className="text-xs text-gray-600">{periodLabel}</p>
                   </div>
 
                   <div className="grid grid-cols-2 gap-x-8 gap-y-2 mb-6 text-xs font-semibold p-3 border border-black rounded-lg bg-gray-50">

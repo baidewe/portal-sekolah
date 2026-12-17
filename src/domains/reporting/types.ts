@@ -1,3 +1,5 @@
+import { SchoolLetterheadInfo } from '../legal/legalDocumentTypes';
+
 export type ExportFormat = 'pdf' | 'excel' | 'csv';
 
 export type ReportModule = 'academic' | 'finance' | 'attendance' | 'teacher' | 'student';
@@ -16,4 +18,5 @@ export interface ReportConfig<T> {
   columns: ReportColumn<T>[];
   data: T[];
   metadata?: Record<string, string>; // Extra context like "Date Range", "Filter"
+  letterhead?: SchoolLetterheadInfo; // Optional official school Kop Surat for PDF exports
 }
