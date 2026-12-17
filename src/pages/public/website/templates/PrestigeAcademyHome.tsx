@@ -96,17 +96,29 @@ export default function PrestigeAcademyHome({
 
         <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 w-full py-24 pb-32">
           <div className="max-w-3xl">
-            <div
-              className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-bold uppercase tracking-[0.18em] mb-6 border"
-              style={{
-                backgroundColor: `${accent}24`,
-                borderColor: `${accent}88`,
-                color: '#fffbeb',
-              }}
-            >
-              <Sparkles className="w-3.5 h-3.5" style={{ color: accent }} />
-              {profile.officialName || profile.schoolName}
-            </div>
+            {(() => {
+              const badgeName = (profile.officialName || profile.schoolName || '').trim();
+              const norm = (s: string) =>
+                s.toLowerCase().replace(/\bsmas\b/g, 'sma').replace(/\bsmps\b/g, 'smp').replace(/[^a-z0-9]/g, '');
+              const heroNorm = norm(profile.heroTitle || '');
+              const badgeNorm = norm(badgeName);
+              const isDuplicateTitle =
+                !badgeNorm || heroNorm === badgeNorm || heroNorm.includes(badgeNorm) || badgeNorm.includes(heroNorm);
+              if (isDuplicateTitle) return null;
+              return (
+                <div
+                  className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-bold uppercase tracking-[0.18em] mb-6 border"
+                  style={{
+                    backgroundColor: `${accent}24`,
+                    borderColor: `${accent}88`,
+                    color: '#fffbeb',
+                  }}
+                >
+                  <Sparkles className="w-3.5 h-3.5" style={{ color: accent }} />
+                  {badgeName}
+                </div>
+              );
+            })()}
 
             <h1
               className={`${headingFontClass} text-4xl sm:text-5xl md:text-6xl font-bold text-white leading-[1.08] tracking-tight mb-6`}

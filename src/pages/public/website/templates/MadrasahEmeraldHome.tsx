@@ -48,13 +48,25 @@ export default function MadrasahEmeraldHome({
               <img src={profile.logoUrl} alt={profile.shortName} className="w-full h-full object-contain" />
             </div>
           )}
-          <div
-            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-bold tracking-wider uppercase mb-5"
-            style={{ backgroundColor: `${accent}30`, color: '#fef3c7', border: `1px solid ${accent}80` }}
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            {profile.officialName || profile.schoolName}
-          </div>
+          {(() => {
+            const badgeName = (profile.officialName || profile.schoolName || '').trim();
+            const norm = (s: string) =>
+              s.toLowerCase().replace(/\bsmas\b/g, 'sma').replace(/\bsmps\b/g, 'smp').replace(/[^a-z0-9]/g, '');
+            const heroNorm = norm(profile.heroTitle || '');
+            const badgeNorm = norm(badgeName);
+            const isDuplicateTitle =
+              !badgeNorm || heroNorm === badgeNorm || heroNorm.includes(badgeNorm) || badgeNorm.includes(heroNorm);
+            if (isDuplicateTitle) return null;
+            return (
+              <div
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-bold tracking-wider uppercase mb-5"
+                style={{ backgroundColor: `${accent}30`, color: '#fef3c7', border: `1px solid ${accent}80` }}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                {badgeName}
+              </div>
+            );
+          })()}
           <h1 className={`${headingFontClass} text-4xl sm:text-5xl md:text-6xl font-bold leading-tight mb-6`}>
             {profile.heroTitle}
           </h1>

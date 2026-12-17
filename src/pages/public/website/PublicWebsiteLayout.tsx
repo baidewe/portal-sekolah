@@ -89,7 +89,10 @@ export default function PublicWebsiteLayout({ profile }: { profile: TenantPublic
                 </a>
               )}
               {profile.address && (
-                <span className="hidden lg:inline-flex items-center gap-1 text-white/75 truncate max-w-xs">
+                <span
+                  className="hidden lg:inline-flex items-center gap-1 text-white/80 max-w-md xl:max-w-xl truncate"
+                  title={profile.address}
+                >
                   <MapPin className="w-3 h-3 shrink-0" style={{ color: accent }} />
                   {profile.address}
                 </span>
@@ -124,7 +127,7 @@ export default function PublicWebsiteLayout({ profile }: { profile: TenantPublic
       >
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex justify-between h-20 items-center gap-4">
-            <Link to={basePath || '/'} className="flex items-center space-x-3 min-w-0 flex-shrink group">
+            <Link to={basePath || '/'} className="flex items-center space-x-3 min-w-0 shrink-0 group">
               {profile.logoUrl ? (
                 <img src={profile.logoUrl} alt={profile.shortName} className="h-11 w-auto object-contain shrink-0 transition-transform group-hover:scale-105" />
               ) : (
@@ -135,14 +138,24 @@ export default function PublicWebsiteLayout({ profile }: { profile: TenantPublic
                   {profile.shortName.substring(0, 2)}
                 </div>
               )}
-              <div className="hidden sm:block min-w-0 max-w-[190px] xl:max-w-[270px]">
-                <h1 className={`${headingFontClass} text-base xl:text-lg font-extrabold text-gray-900 leading-tight tracking-tight truncate`}>
-                  {profile.schoolName}
-                </h1>
-                <p className="text-[10px] xl:text-[11px] text-gray-500 font-semibold truncate tracking-wider uppercase">
-                  {profile.officialName}
-                </p>
-              </div>
+              {(() => {
+                const mainName = (profile.schoolName || profile.officialName || 'Portal Sekolah').trim();
+                const subName = (profile.officialName || '').trim();
+                const norm = (s: string) => s.toLowerCase().replace(/\bsmas\b/g, 'sma').replace(/[^a-z0-9]/g, '');
+                const showSubName = Boolean(subName && norm(subName) !== norm(mainName));
+                return (
+                  <div className="hidden sm:block max-w-[260px] lg:max-w-[240px] xl:max-w-[340px]">
+                    <span className={`${headingFontClass} block text-sm xl:text-base font-extrabold text-gray-900 leading-snug tracking-tight`}>
+                      {mainName}
+                    </span>
+                    {showSubName && (
+                      <p className="text-[10px] xl:text-[11px] text-gray-500 font-semibold tracking-wider uppercase leading-tight mt-0.5">
+                        {subName}
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
             </Link>
 
             <nav className="hidden lg:flex items-center space-x-4 xl:space-x-6 shrink-0">

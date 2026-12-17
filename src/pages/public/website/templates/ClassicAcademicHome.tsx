@@ -26,12 +26,24 @@ export default function ClassicAcademicHome({
       <section className="bg-slate-50 border-b border-slate-200 py-16 md:py-24">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
           <div className="lg:col-span-6 space-y-6">
-            <div
-              className="inline-flex items-center gap-2 px-3 py-1 rounded-md text-xs font-bold uppercase tracking-wider border"
-              style={{ color: primary, borderColor: `${primary}35`, backgroundColor: `${primary}0a` }}
-            >
-              Portal Resmi • {profile.officialName || profile.schoolName}
-            </div>
+            {(() => {
+              const badgeName = (profile.officialName || profile.schoolName || '').trim();
+              const norm = (s: string) =>
+                s.toLowerCase().replace(/\bsmas\b/g, 'sma').replace(/\bsmps\b/g, 'smp').replace(/[^a-z0-9]/g, '');
+              const heroNorm = norm(profile.heroTitle || '');
+              const badgeNorm = norm(badgeName);
+              const isDuplicateTitle =
+                !badgeNorm || heroNorm === badgeNorm || heroNorm.includes(badgeNorm) || badgeNorm.includes(heroNorm);
+              if (isDuplicateTitle) return null;
+              return (
+                <div
+                  className="inline-flex items-center gap-2 px-3 py-1 rounded-md text-xs font-bold uppercase tracking-wider border"
+                  style={{ color: primary, borderColor: `${primary}35`, backgroundColor: `${primary}0a` }}
+                >
+                  {badgeName}
+                </div>
+              );
+            })()}
             <h1 className={`${headingFontClass} text-4xl sm:text-5xl font-bold leading-tight text-slate-900`}>
               {profile.heroTitle}
             </h1>
