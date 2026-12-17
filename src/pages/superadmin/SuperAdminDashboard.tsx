@@ -147,6 +147,8 @@ export default function SuperAdminDashboard() {
 }
 
 function SystemSettingsPanel() {
+  const { activeTenant } = useTenant();
+  const tenantId = activeTenant?.id || '';
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
   const [settings, setSettings] = useState({
@@ -167,10 +169,15 @@ function SystemSettingsPanel() {
   useEffect(() => {
     const fetchSettings = async () => {
       try {
-        
-        const docSnap = await getDoc(doc(db, 'settings', 'global'));
+        const tenantSnap = tenantId
+          ? await getDoc(doc(db, 'settings', `global_${tenantId}`)).catch(() => null)
+          : null;
+        const docSnap =
+          tenantSnap && tenantSnap.exists()
+            ? tenantSnap
+            : await getDoc(doc(db, 'settings', 'global'));
         if (docSnap.exists()) {
-          setSettings({ ...settings, ...docSnap.data() });
+          setSettings((prev) => ({ ...prev, ...docSnap.data() }));
         }
       } catch (error) {
         console.error('Error fetching settings:', error);
@@ -179,13 +186,16 @@ function SystemSettingsPanel() {
       }
     };
     fetchSettings();
-  }, []);
+  }, [tenantId]);
   
   const handleSave = async () => {
     setSaving(true);
     try {
-      
-      await setDoc(doc(db, 'settings', 'global'), settings);
+      const payload = { ...settings, ...(tenantId ? { tenantId } : {}), updatedAt: Date.now() };
+      if (tenantId) {
+        await setDoc(doc(db, 'settings', `global_${tenantId}`), payload, { merge: true });
+      }
+      await setDoc(doc(db, 'settings', 'global'), payload, { merge: true });
       alert('Pengaturan berhasil disimpan!');
     } catch (error) {
       console.error('Error saving settings:', error);

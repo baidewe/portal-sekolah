@@ -25,7 +25,11 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
 
   useEffect(() => {
     document.title = `Login — ${schoolDisplayName}`;
-  }, [schoolDisplayName]);
+    if (tenantProfile?.tenantId) {
+      localStorage.setItem('pendingLoginTenantId', tenantProfile.tenantId);
+      localStorage.setItem('pendingLoginSchoolName', schoolDisplayName);
+    }
+  }, [schoolDisplayName, tenantProfile?.tenantId]);
 
   // If user is logged in to global SaaS login but is not a platform admin, sign them out.
   useEffect(() => {
@@ -80,7 +84,12 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
       // It's a SaaS login. We don't redirect to setup-profile because they shouldn't be here.
       // The useEffect will log them out and show the error.
     } else {
-      return <Navigate to={`/setup-profile${location.search}`} replace />;
+      const sp = new URLSearchParams(location.search);
+      if (tenantProfile.tenantId && !sp.get('tenant')) {
+        sp.set('tenant', tenantProfile.tenantId);
+      }
+      const qs = sp.toString();
+      return <Navigate to={`/setup-profile${qs ? `?${qs}` : ''}`} replace />;
     }
   }
 

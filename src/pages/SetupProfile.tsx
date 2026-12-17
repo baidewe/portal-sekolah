@@ -2,13 +2,24 @@ import React, { useState, useRef } from 'react';
 import { Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { doc, setDoc, getDoc, collection, query, where, getDocs, updateDoc } from 'firebase/firestore';
 import { useAuth, UserRole } from '../contexts/AuthContext';
+import { useTenant } from '../foundation/tenant/TenantContext';
 import { db } from '../lib/firebase';
 import { GraduationCap, UserCircle, BookOpen, UserCog, Upload, Shield, Briefcase } from 'lucide-react';
 
 export default function SetupProfile() {
   const { user, profile, loading, refreshProfile } = useAuth();
+  const { activeTenant } = useTenant();
   const navigate = useNavigate();
   const location = useLocation();
+  const queryParams = new URLSearchParams(location.search);
+  const resolvedTenantId =
+    queryParams.get('tenant') ||
+    activeTenant?.id ||
+    localStorage.getItem('pendingLoginTenantId') ||
+    localStorage.getItem('lastTenantSubdomain') ||
+    '';
+  const resolvedSchoolName =
+    activeTenant?.name || localStorage.getItem('pendingLoginSchoolName') || '';
   
   const [role, setRole] = useState<UserRole>((new URLSearchParams(location.search).get('role') as UserRole) || null);
   const [name, setName] = useState(user?.displayName?.toUpperCase() || '');
@@ -140,13 +151,38 @@ export default function SetupProfile() {
         return;
       }
       
+      const offlineData = offlineDoc.data();
+      const targetTenantId = String(offlineData.tenantId || resolvedTenantId || '').trim();
+
       await updateDoc(doc(db, 'users', offlineDoc.id), {
         authUid: user?.uid,
         email: user?.email,
+        ...(targetTenantId ? { tenantId: targetTenantId } : {}),
         updatedAt: Date.now(),
         isClaimed: true,
       });
-      
+
+      if (targetTenantId && user?.uid) {
+        const claimedRole = String(offlineData.role || 'student');
+        const memId = `${targetTenantId}_${user.uid}`;
+        await setDoc(
+          doc(db, 'tenant_memberships', memId),
+          {
+            id: memId,
+            userId: user.uid,
+            email: user.email || '',
+            tenantId: targetTenantId,
+            roles: [claimedRole],
+            permissions: ['dashboard:access'],
+            status: 'ACTIVE',
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          },
+          { merge: true }
+        );
+        localStorage.setItem(`activeTenant_${user.uid}`, targetTenantId);
+      }
+
       await refreshProfile();
       if (role === 'applicant') {
         navigate('/ppdb/dashboard', { replace: true });
@@ -190,11 +226,16 @@ export default function SetupProfile() {
       return;
     }
     
-    // Check PIN for protected roles
-    // Validate PIN from settings
+    // Validate PIN from per-tenant settings first, then fallback to legacy global settings
     if (role === 'curriculum' || role === 'tu' || role === 'admin' || role === 'super_admin') {
       try {
-        const docSnap = await getDoc(doc(db, 'settings', 'global'));
+        const tenantSettingsSnap = resolvedTenantId
+          ? await getDoc(doc(db, 'settings', `global_${resolvedTenantId}`)).catch(() => null)
+          : null;
+        const docSnap =
+          tenantSettingsSnap && tenantSettingsSnap.exists()
+            ? tenantSettingsSnap
+            : await getDoc(doc(db, 'settings', 'global'));
         if (docSnap.exists()) {
           const settings = docSnap.data();
           if (role === 'curriculum' && pin !== settings.pinCurriculum) {
@@ -244,6 +285,7 @@ export default function SetupProfile() {
     setError('');
 
     try {
+      const now = Date.now();
       const userData = {
         uid: user.uid,
         email: user.email,
@@ -251,11 +293,34 @@ export default function SetupProfile() {
         role,
         waNumber,
         photoUrl,
+        ...(resolvedTenantId ? { tenantId: resolvedTenantId } : {}),
         ...(role === 'student' ? { waParentNumber, nisn, points: 0 } : {}),
-        createdAt: Date.now(),
+        createdAt: now,
       };
 
       await setDoc(doc(db, 'users', user.uid), userData);
+
+      // Bind new school member directly to their school's isolated tenant_memberships
+      if (resolvedTenantId && role && !['platform_admin', 'platform_support', 'platform_engineer'].includes(role)) {
+        const memId = `${resolvedTenantId}_${user.uid}`;
+        await setDoc(
+          doc(db, 'tenant_memberships', memId),
+          {
+            id: memId,
+            userId: user.uid,
+            email: user.email || '',
+            tenantId: resolvedTenantId,
+            roles: [role],
+            permissions: role === 'super_admin' ? ['*'] : ['dashboard:access'],
+            status: 'ACTIVE',
+            createdAt: now,
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+        localStorage.setItem(`activeTenant_${user.uid}`, resolvedTenantId);
+      }
+
       await refreshProfile();
       if (role === 'applicant') {
         navigate('/ppdb/dashboard', { replace: true });
@@ -278,6 +343,7 @@ export default function SetupProfile() {
         </h2>
         <p className="mt-2 text-center text-sm text-gray-600">
           Pendaftaran awal akun untuk {user.email}
+          {resolvedSchoolName ? ` • ${resolvedSchoolName}` : ''}
         </p>
       </div>
 

@@ -2,46 +2,12 @@ import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { CheckCircle2, Megaphone, Sparkles, X, ShieldCheck, GraduationCap, HeartPulse, BookOpen } from 'lucide-react';
 import { platformHubService } from '../../../domains/platform/services';
-import { SaasWebsiteConfig } from '../../../domains/platform/types';
+import { SaasWebsiteConfig, DEFAULT_SAAS_WEBSITE_CONFIG } from '../../../domains/platform/types';
 import { AdCategory, AD_CATEGORY_LABELS } from '../../../foundation/ads/types';
 import { platformAdService } from '../../../foundation/ads/PlatformAdService';
 
-const DEFAULT_CONFIG: SaasWebsiteConfig = {
-  hero: {
-    headline: 'Portal Sekolah Digital <span class="text-blue-600">100% Gratis</span> untuk Seluruh Sekolah Indonesia',
-    subheadline:
-      'Semua 13 modul manajemen sekolah — PPDB, Akademik & Jadwal AI, Absensi Guru, Keuangan SPP, Tata Usaha, hingga Portal Orang Tua — gratis selamanya tanpa biaya langganan.',
-    ctaText: 'Daftarkan Sekolah Gratis',
-    ctaLink: '/subscribe',
-    secondaryCtaText: 'Pelajari Fitur',
-    secondaryCtaLink: '#fitur',
-  },
-  features: [
-    {
-      id: 'f1',
-      title: 'Gratis Penuh Seluruh Modul',
-      desc: 'Tidak ada paywall atau batasan jumlah siswa. Sekolah langsung mendapat akses penuh ke seluruh 13 modul inti.',
-      icon: '🎓',
-    },
-    {
-      id: 'f2',
-      title: 'Data Terisolasi & Aman',
-      desc: 'Setiap sekolah memiliki ruang data terisolasi penuh (Multi-Tenant) dengan kontrol akses berbasis peran yang ketat.',
-      icon: '🔒',
-    },
-    {
-      id: 'f3',
-      title: 'Didukung Sponsor Edukasi Terkurasi',
-      desc: 'Biaya server disubsidi oleh mitra pendidikan, buku, kampus, nutrisi sehat, dan kesehatan/psikologi anak yang aman bagi sekolah.',
-      icon: '🤝',
-    },
-  ],
-  pricing: [],
-  updatedAt: Date.now(),
-};
-
 export default function SaasLanding() {
-  const [config, setConfig] = useState<SaasWebsiteConfig>(DEFAULT_CONFIG);
+  const [config, setConfig] = useState<SaasWebsiteConfig>(DEFAULT_SAAS_WEBSITE_CONFIG);
   const [loading, setLoading] = useState(true);
   const [showSponsorModal, setShowSponsorModal] = useState(false);
 
