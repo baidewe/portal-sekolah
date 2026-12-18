@@ -25,6 +25,7 @@ import PublicPages from './PublicPages';
 import SaasLanding from '../saas/SaasLanding';
 import SaasSubscribe from '../saas/SaasSubscribe';
 import ActivateSchool from '../saas/ActivateSchool';
+import PublicDemoPage from '../saas/PublicDemoPage';
 import VerifyLegalDocumentPage from '../VerifyLegalDocumentPage';
 
 const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
@@ -142,6 +143,7 @@ export default function RootRouter() {
               <Routes>
                 {/* SaaS Public Routes */}
                 <Route path="/" element={<SaasLanding />} />
+                <Route path="/demo" element={<PublicDemoPage />} />
                 <Route path="/subscribe" element={<SaasSubscribe />} />
                 <Route path="/activate" element={<ActivateSchool />} />
                 

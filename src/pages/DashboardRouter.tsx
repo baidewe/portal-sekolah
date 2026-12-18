@@ -18,7 +18,7 @@ import { OnboardingProvider } from '../contexts/OnboardingContext';
 import SchoolOnboardingWizard from '../components/onboarding/SchoolOnboardingWizard';
 
 export default function DashboardRouter() {
-  const { profile, activeRole } = useAuth();
+  const { profile, activeRole, isPublicDemo } = useAuth();
   const { isVirtualMode } = useVirtualMode();
   const { activeTenant, loading } = useTenant();
   
@@ -115,7 +115,7 @@ export default function DashboardRouter() {
   return (
     <OnboardingProvider>
       <Layout>
-        <SchoolOnboardingWizard />
+        {!isPublicDemo && <SchoolOnboardingWizard />}
         <Routes>
           <Route path="/" element={getDashboardByRole()} />
           {/* Add more nested routes for specific roles if needed here */}

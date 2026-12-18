@@ -4,6 +4,13 @@ import { doc, getDoc, query, collection, where, getDocs } from 'firebase/firesto
 import { auth, db } from '../lib/firebase';
 import { getRolePermissions, getAllUserPermissions } from '../lib/rbac';
 import { virtualDatabase } from '../foundation/sandbox/VirtualDatabase';
+import {
+  buildDemoSchoolSeed,
+  DEMO_ROLE_ACCOUNTS,
+  DEMO_SCHOOL_NAME,
+  DEMO_TENANT_ID,
+  type PublicDemoRole,
+} from '../foundation/sandbox/demoSchoolSeed';
 
 export type UserRole = 'admin' | 'teacher' | 'curriculum' | 'student' | 'tu' | 'bendahara' | 'parent' | 'super_admin' | 'applicant' | 'admission_staff' | 'platform_admin' | 'platform_support' | null;
 
@@ -30,6 +37,12 @@ interface AuthContextType {
   realProfile: UserProfile | null;
   isImpersonating: boolean;
   impersonateUser: (uid: string | null) => Promise<void>;
+  isPublicDemo: boolean;
+  publicDemoRole: PublicDemoRole | null;
+  enterPublicDemo: (role?: PublicDemoRole) => Promise<void>;
+  switchPublicDemoRole: (role: PublicDemoRole) => Promise<void>;
+  resetPublicDemo: () => Promise<void>;
+  exitPublicDemo: () => Promise<void>;
   loading: boolean;
   activeRole: UserRole;
   permissions: string[];
@@ -44,6 +57,12 @@ const AuthContext = createContext<AuthContextType>({
   realProfile: null,
   isImpersonating: false,
   impersonateUser: async () => {},
+  isPublicDemo: false,
+  publicDemoRole: null,
+  enterPublicDemo: async () => {},
+  switchPublicDemoRole: async () => {},
+  resetPublicDemo: async () => {},
+  exitPublicDemo: async () => {},
   loading: true,
   activeRole: null,
   permissions: [],
@@ -62,7 +81,36 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   const [loading, setLoading] = useState(true);
   const [realActiveRole, setRealActiveRole] = useState<UserRole>(null);
   const [simActiveRole, setSimActiveRole] = useState<UserRole>(null);
+  const [publicDemoRole, setPublicDemoRole] = useState<PublicDemoRole | null>(null);
   const [permissions, setPermissions] = useState<string[]>([]);
+
+  const enterPublicDemo = useCallback(async (role: PublicDemoRole = 'admin') => {
+    const account = DEMO_ROLE_ACCOUNTS[role] || DEMO_ROLE_ACCOUNTS.admin;
+    const seed = buildDemoSchoolSeed(new Date());
+    await virtualDatabase.enterPublicDemo(seed, DEMO_TENANT_ID, DEMO_SCHOOL_NAME, account.uid);
+    setPublicDemoRole(account.role);
+  }, []);
+
+  const switchPublicDemoRole = useCallback(async (role: PublicDemoRole) => {
+    const account = DEMO_ROLE_ACCOUNTS[role];
+    if (!account) return;
+    if (!virtualDatabase.isPublicDemo()) {
+      await enterPublicDemo(role);
+      return;
+    }
+    await virtualDatabase.setImpersonatedUid(account.uid);
+    setPublicDemoRole(account.role);
+  }, [enterPublicDemo]);
+
+  const resetPublicDemo = useCallback(async () => {
+    const currentRole = publicDemoRole || 'admin';
+    await enterPublicDemo(currentRole);
+  }, [publicDemoRole, enterPublicDemo]);
+
+  const exitPublicDemo = useCallback(async () => {
+    setPublicDemoRole(null);
+    await virtualDatabase.exitPublicDemo();
+  }, []);
 
   // Strict Security Rule: Virtual Persona Impersonation is ONLY active when
   // 1) Virtual Mode (Zero-Leak Sandbox) is ON, AND
@@ -127,9 +175,40 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     return () => unsub();
   }, [realProfile, syncSandboxPersona]);
 
-  const isImpersonating = Boolean(simProfile && virtualDatabase.isActive() && realProfile?.role === 'super_admin');
-  const profile = isImpersonating ? simProfile : realProfile;
-  const activeRole = isImpersonating ? (simActiveRole || simProfile?.role || null) : realActiveRole;
+  const isPublicDemo = Boolean(publicDemoRole && virtualDatabase.isPublicDemo());
+  const demoAccount = publicDemoRole ? DEMO_ROLE_ACCOUNTS[publicDemoRole] : null;
+  const demoProfile: UserProfile | null = useMemo(
+    () =>
+      isPublicDemo && demoAccount
+        ? {
+            uid: demoAccount.uid,
+            email: demoAccount.email,
+            name: demoAccount.name,
+            role: demoAccount.role,
+            status: 'active',
+            tenantId: DEMO_TENANT_ID,
+            createdAt: Date.now(),
+          }
+        : null,
+    [isPublicDemo, demoAccount]
+  );
+  const demoUser: User | null = useMemo(
+    () =>
+      isPublicDemo && demoAccount
+        ? ({
+            uid: demoAccount.uid,
+            email: demoAccount.email,
+            displayName: demoAccount.name,
+          } as User)
+        : null,
+    [isPublicDemo, demoAccount]
+  );
+
+  const isImpersonating = Boolean(!isPublicDemo && simProfile && virtualDatabase.isActive() && realProfile?.role === 'super_admin');
+  const effectiveUser = isPublicDemo ? demoUser : user;
+  const profile = isPublicDemo ? demoProfile : isImpersonating ? simProfile : realProfile;
+  const activeRole = isPublicDemo ? (demoAccount?.role || null) : isImpersonating ? (simActiveRole || simProfile?.role || null) : realActiveRole;
+  const effectiveLoading = isPublicDemo ? false : loading;
 
   // Keep RBAC permissions strictly aligned with the effective (simulated or real) profile & role
   useEffect(() => {
@@ -385,12 +464,18 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   return (
     <AuthContext.Provider
       value={{
-        user,
+        user: effectiveUser,
         profile,
         realProfile,
         isImpersonating,
         impersonateUser,
-        loading,
+        isPublicDemo,
+        publicDemoRole,
+        enterPublicDemo,
+        switchPublicDemoRole,
+        resetPublicDemo,
+        exitPublicDemo,
+        loading: effectiveLoading,
         activeRole,
         permissions,
         switchRole,

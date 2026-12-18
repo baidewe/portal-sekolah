@@ -7,6 +7,7 @@ import { collection, query, where, getDocs, doc, getDoc } from 'firebase/firesto
 import { db } from '../../lib/firebase';
 import { usePeriod } from '../../contexts/PeriodContext';
 import { entitlementService } from './EntitlementService';
+import { DEMO_SCHOOL_NAME, DEMO_TENANT_ID } from '../sandbox/demoSchoolSeed';
 
 interface TenantContextType {
   activeTenant: Tenant | null;
@@ -29,7 +30,7 @@ const TenantContext = createContext<TenantContextType>({
 export const useTenant = () => useContext(TenantContext);
 
 export const TenantProvider = ({ children, domainTenantId }: { children: React.ReactNode, domainTenantId?: string }) => {
-  const { user, profile, activeRole, permissions } = useAuth();
+  const { user, profile, activeRole, permissions, isPublicDemo } = useAuth();
   const { activeAcademicYear, activeSemester } = usePeriod();
   
   const [activeTenant, setActiveTenant] = useState<Tenant | null>(null);
@@ -51,6 +52,61 @@ export const TenantProvider = ({ children, domainTenantId }: { children: React.R
     let isMounted = true;
 
     const fetchTenantData = async () => {
+      if (isPublicDemo) {
+        if (isMounted) {
+          const now = Date.now();
+          setActiveTenant({
+            id: DEMO_TENANT_ID,
+            name: DEMO_SCHOOL_NAME,
+            code: 'DEMO-NUSANTARA',
+            subdomain: 'demo-nusantara',
+            status: 'ACTIVE',
+            timezone: 'Asia/Jakarta',
+            locale: 'id-ID',
+            createdAt: now,
+            updatedAt: now,
+          } as Tenant);
+          setMemberships([
+            {
+              id: 'demo_membership',
+              tenantId: DEMO_TENANT_ID,
+              userId: user?.uid || 'demo_ks',
+              roles: [String(activeRole || 'admin')],
+              permissions: permissions || [],
+              status: 'ACTIVE',
+              createdAt: now,
+              updatedAt: now,
+            } as TenantMembership,
+          ]);
+          setEntitlement({
+            tenantId: DEMO_TENANT_ID,
+            planId: 'free_full',
+            status: 'ACTIVE',
+            isReadOnly: false,
+            activeModules: [
+              'student',
+              'teacher',
+              'academic',
+              'admin',
+              'tu',
+              'finance',
+              'parent',
+              'admission',
+              'website',
+              'supervision',
+              'SUPERVISION',
+              'legal',
+              'lms',
+              'exam',
+              'attendance',
+            ],
+            limits: { maxStudents: 99999, maxTeachers: 9999 },
+          } as any);
+          setLoading(false);
+        }
+        return;
+      }
+
       if (!user) {
         if (isMounted) {
           setActiveTenant(null);
@@ -145,7 +201,7 @@ export const TenantProvider = ({ children, domainTenantId }: { children: React.R
     return () => {
       isMounted = false;
     };
-  }, [user, isPlatformUser, activeRole, permissions, domainTenantId]);
+  }, [user, isPlatformUser, activeRole, permissions, domainTenantId, isPublicDemo]);
 
   const switchTenant = async (tenantId: string) => {
     if (!user) return;

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { CheckCircle2, Megaphone, X, ShieldCheck, GraduationCap, HeartPulse, BookOpen } from 'lucide-react';
+import { CheckCircle2, Megaphone, X, ShieldCheck, GraduationCap, HeartPulse, BookOpen, PlayCircle, MinusCircle, ArrowRight, Users } from 'lucide-react';
 import { platformHubService } from '../../../domains/platform/services';
 import { SaasWebsiteConfig, DEFAULT_SAAS_WEBSITE_CONFIG } from '../../../domains/platform/types';
 import { AdCategory, AD_CATEGORY_LABELS } from '../../../foundation/ads/types';
@@ -45,9 +45,13 @@ export default function SaasLanding() {
               </span>
             </div>
             <div className="hidden md:flex items-center space-x-8">
-              <a href="#fitur" className="text-sm font-medium text-gray-600 hover:text-blue-600 transition-colors">
-                Keunggulan
+              <a href="#perbandingan" className="text-sm font-medium text-gray-600 hover:text-blue-600 transition-colors">
+                Bedanya EduOS
               </a>
+              <Link to="/demo" className="text-sm font-semibold text-emerald-700 hover:text-emerald-800 transition-colors inline-flex items-center gap-1">
+                <PlayCircle className="w-4 h-4" />
+                Demo Interaktif
+              </Link>
               <a href="#gratis" className="text-sm font-medium text-gray-600 hover:text-blue-600 transition-colors">
                 Gratis untuk Sekolah
               </a>
@@ -85,26 +89,136 @@ export default function SaasLanding() {
               <p className="text-lg md:text-xl text-gray-600 mb-10 leading-relaxed">
                 {config.hero.subheadline}
               </p>
-              <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
+              <div className="flex flex-col sm:flex-row flex-wrap items-center justify-center gap-3.5">
+                <Link
+                  to="/demo"
+                  className="w-full sm:w-auto text-base font-semibold bg-emerald-600 text-white px-7 py-3.5 rounded-full hover:bg-emerald-700 transition-colors shadow-md shadow-emerald-600/20 inline-flex items-center justify-center gap-2"
+                >
+                  <PlayCircle className="w-5 h-5" />
+                  Coba Demo Interaktif
+                </Link>
                 <Link
                   to={config.hero.ctaLink || '/subscribe'}
-                  className="w-full sm:w-auto text-base font-semibold bg-blue-600 text-white px-8 py-3.5 rounded-full hover:bg-blue-700 transition-colors shadow-md shadow-blue-500/20"
+                  className="w-full sm:w-auto text-base font-semibold bg-blue-600 text-white px-7 py-3.5 rounded-full hover:bg-blue-700 transition-colors shadow-md shadow-blue-500/20"
                 >
                   {config.hero.ctaText || 'Daftarkan Sekolah Gratis'}
                 </Link>
                 <button
                   type="button"
                   onClick={() => setShowSponsorModal(true)}
-                  className="w-full sm:w-auto text-base font-semibold bg-white text-indigo-700 px-8 py-3.5 rounded-full border border-indigo-200 hover:bg-indigo-50 transition-colors inline-flex items-center justify-center gap-2"
+                  className="w-full sm:w-auto text-base font-semibold bg-white text-indigo-700 px-6 py-3.5 rounded-full border border-indigo-200 hover:bg-indigo-50 transition-colors inline-flex items-center justify-center gap-2"
                 >
                   <Megaphone className="w-4 h-4" />
-                  Pasang Iklan / Jadi Mitra
+                  Mitra / Sponsor
                 </button>
               </div>
             </div>
           </div>
 
           <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[800px] h-[800px] bg-blue-50 rounded-full blur-3xl opacity-50 -z-10"></div>
+        </section>
+
+        {/* Comparison: Website Sekolah Biasa vs EduOS + Direct 3-Role Demo Launch */}
+        <section id="perbandingan" className="py-20 bg-slate-900 text-white border-t border-slate-800">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div className="text-center max-w-3xl mx-auto mb-12">
+              <h2 className="text-3xl font-bold tracking-tight mb-3">
+                Bukan Sekadar Website Profil — Ini Mesin Operasional Sekolah
+              </h2>
+              <p className="text-slate-300 text-base md:text-lg">
+                Website sekolah biasa hanya menampilkan informasi satu arah. EduOS menyatukan website publik dengan operasional harian agar kerja lembaga lebih terstruktur, efisien, dan ringan.
+              </p>
+            </div>
+
+            <div className="grid md:grid-cols-2 gap-6 max-w-5xl mx-auto">
+              {/* Website Biasa */}
+              <div className="bg-slate-800/70 rounded-2xl p-7 border border-slate-700">
+                <h3 className="text-lg font-bold text-slate-200 mb-4">Website Sekolah Biasa</h3>
+                <ul className="space-y-3 text-sm text-slate-300">
+                  {[
+                    'Hanya berfungsi sebagai brosur digital (profil, berita, dan galeri statis).',
+                    'Absensi, RPP, jadwal, piket, dan SPP tetap tercecer di kertas, Excel, dan grup WA.',
+                    'Kepala Sekolah kesulitan melihat data kehadiran harian & kepatuhan KBM secara real-time.',
+                    'Setiap unit (Kurikulum, Guru, TU, Bendahara) harus menginput ulang data yang sama.',
+                  ].map((item, idx) => (
+                    <li key={idx} className="flex items-start gap-2.5">
+                      <MinusCircle className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                      <span>{item}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              {/* EduOS */}
+              <div className="bg-gradient-to-br from-blue-600/20 to-emerald-600/15 rounded-2xl p-7 border border-emerald-400/40">
+                <h3 className="text-lg font-bold text-white mb-4">EduOS (Website + Sistem Operasi Sekolah)</h3>
+                <ul className="space-y-3 text-sm text-slate-100">
+                  {[
+                    'Website publik sekolah terhubung langsung dengan portal operasional seluruh warga sekolah.',
+                    'Guru absen & jurnal KBM 1x → otomatis jadi rekap harian Wali Kelas, deteksi bolos parsial, & rapor kepatuhan RPP.',
+                    'Guru izin cukup titip tugas ke Piket → langsung dibagikan ke Kelas Digital (LMS) siswa.',
+                    'Seluruh data harian menjadi basis keputusan objektif bagi Kepala Sekolah & Yayasan.',
+                  ].map((item, idx) => (
+                    <li key={idx} className="flex items-start gap-2.5">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                      <span>{item}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+
+            {/* 3 Backbone Role Interactive Demo Launchpad */}
+            <div className="mt-10 max-w-5xl mx-auto bg-slate-800/90 rounded-2xl p-6 border border-slate-700">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-5">
+                <div>
+                  <h3 className="text-base font-bold text-white">Coba Langsung 3 Peran Inti EduOS (Tanpa Login)</h3>
+                  <p className="text-xs text-slate-300 mt-1">
+                    Rasakan alur asli sekolah contoh. Mendaftar gratis membuka 5 peran terhubung lainnya: Tata Usaha, Bendahara, Siswa, Orang Tua, &amp; Admin Sekolah.
+                  </p>
+                </div>
+                <Link
+                  to="/subscribe"
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-colors shrink-0"
+                >
+                  <span>Daftarkan Sekolah Gratis</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </Link>
+              </div>
+              <div className="grid sm:grid-cols-3 gap-3">
+                <Link
+                  to="/demo?role=admin"
+                  className="group p-4 rounded-xl bg-slate-900/90 hover:bg-slate-900 border border-slate-700 hover:border-emerald-400/60 transition-all"
+                >
+                  <div className="flex items-center justify-between text-emerald-400 font-bold text-sm mb-1">
+                    <span className="inline-flex items-center gap-1.5"><ShieldCheck className="w-4 h-4" /> Kepala Sekolah</span>
+                    <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
+                  </div>
+                  <p className="text-xs text-slate-300">Rekap kehadiran harian, rapor kepatuhan RPP, supervisi, &amp; E-Sign SK.</p>
+                </Link>
+                <Link
+                  to="/demo?role=curriculum"
+                  className="group p-4 rounded-xl bg-slate-900/90 hover:bg-slate-900 border border-slate-700 hover:border-blue-400/60 transition-all"
+                >
+                  <div className="flex items-center justify-between text-blue-400 font-bold text-sm mb-1">
+                    <span className="inline-flex items-center gap-1.5"><BookOpen className="w-4 h-4" /> Waka Kurikulum</span>
+                    <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
+                  </div>
+                  <p className="text-xs text-slate-300">Jadwal KBM, kalender akademik, rotasi piket, &amp; verifikasi Prota/Promes.</p>
+                </Link>
+                <Link
+                  to="/demo?role=teacher"
+                  className="group p-4 rounded-xl bg-slate-900/90 hover:bg-slate-900 border border-slate-700 hover:border-indigo-400/60 transition-all"
+                >
+                  <div className="flex items-center justify-between text-indigo-300 font-bold text-sm mb-1">
+                    <span className="inline-flex items-center gap-1.5"><Users className="w-4 h-4" /> Guru &amp; Wali Kelas</span>
+                    <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
+                  </div>
+                  <p className="text-xs text-slate-300">Absensi &amp; RPP, heatmap wali kelas, piket ke LMS, &amp; Buku Interaktif.</p>
+                </Link>
+              </div>
+            </div>
+          </div>
         </section>
 
         {/* Feature Highlights */}

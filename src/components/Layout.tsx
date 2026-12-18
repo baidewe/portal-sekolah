@@ -7,12 +7,14 @@ import { LogOut, ChevronDown, UserSquare2, Users, Menu, X } from 'lucide-react';
 import { auth } from "../lib/firebase";
 import GlobalPeriodContextBar from './GlobalPeriodContextBar';
 import VirtualModeBanner from './VirtualModeBanner';
+import PublicDemoBar from './PublicDemoBar';
+import { DEMO_SCHOOL_LOGO_SVG } from '../foundation/sandbox/demoSchoolSeed';
 
 import UpdatePrompt from './UpdatePrompt';
 import SponsoredAdSlot from './ads/SponsoredAdSlot';
 
 export default function Layout({ children }: { children: React.ReactNode }) {
-  const { profile, realProfile, isImpersonating, impersonateUser, activeRole, switchRole } = useAuth();
+  const { profile, realProfile, isImpersonating, isPublicDemo, impersonateUser, activeRole, switchRole } = useAuth();
   const { isVirtualMode } = useVirtualMode();
   const { activeTenant } = useTenant();
   const { readiness } = useOnboarding();
@@ -23,7 +25,9 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     readiness?.existingData?.schoolName ||
     activeTenant?.name ||
     'SMAS ISLAM DIPONEGORO WAGIR';
-  const displaySchoolLogo = readiness?.existingData?.logoUrl || '/logo.png';
+  const displaySchoolLogo = isPublicDemo
+    ? DEMO_SCHOOL_LOGO_SVG
+    : readiness?.existingData?.logoUrl || '/logo.png';
 
   const handleLogout = () => {
     auth.signOut();
@@ -66,7 +70,8 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const isSuperAdmin = effectiveOperator?.role === 'super_admin';
   const isTestModeAllowed = isSuperAdmin && (isDevMode || isVirtualMode);
   const isRoleSwitchAllowed =
-    isSuperAdmin || Boolean(effectiveOperator?.additionalRoles && effectiveOperator.additionalRoles.length > 0);
+    !isPublicDemo &&
+    (isSuperAdmin || Boolean(effectiveOperator?.additionalRoles && effectiveOperator.additionalRoles.length > 0));
 
   const availableRoles = isSuperAdmin
     ? allRoles.filter((r) => r.id !== 'platform_admin' && r.id !== 'platform_support')
@@ -79,8 +84,8 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col print:bg-white print:min-h-0">
-      <VirtualModeBanner />
-      <nav className="bg-white shadow-sm border-b border-gray-200 sticky top-0 z-30 print:hidden">
+      {isPublicDemo ? <PublicDemoBar /> : <VirtualModeBanner />}
+      <nav className={`bg-white shadow-sm border-b border-gray-200 sticky ${isPublicDemo ? 'top-[49px]' : 'top-0'} z-30 print:hidden`}>
         <div className="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex justify-between h-16">
             <div className="flex items-center">
@@ -178,6 +183,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                   profile?.name?.charAt(0) || 'U'
                 )}
               </div>
+              {!isPublicDemo && (
               <button
                 onClick={handleLogout}
                 className="ml-4 p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-full transition-colors"
@@ -185,6 +191,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
               >
                 <LogOut className="h-5 w-5" />
               </button>
+              )}
             </div>
 
             <div className="flex items-center sm:hidden space-x-2">

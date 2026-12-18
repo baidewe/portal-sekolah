@@ -38,7 +38,7 @@ export default function SetupChecklistWidget({
   supportedTabs,
 }: SetupChecklistWidgetProps) {
   const { readiness, loading, openWizard, refreshReadiness, dismissChecklist } = useOnboarding();
-  const { profile, switchRole } = useAuth();
+  const { profile, switchRole, isPublicDemo } = useAuth();
 
   const isAdminRole = currentRole === 'super_admin' || currentRole === 'admin';
   const [filterMode, setFilterMode] = useState<'my_role' | 'all'>(isAdminRole ? 'all' : 'my_role');
@@ -78,7 +78,7 @@ export default function SetupChecklistWidget({
     return groups;
   }, [visibleItems]);
 
-  if (!readiness || (loading && readiness.items.length === 0)) {
+  if (isPublicDemo || !readiness || (loading && readiness.items.length === 0)) {
     return null;
   }
 

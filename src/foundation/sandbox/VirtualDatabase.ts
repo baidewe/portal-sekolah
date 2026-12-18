@@ -252,6 +252,7 @@ class VirtualDatabaseEngine {
   private quotaErrorMessage: string = '';
   private impersonatedUid: string | null = null;
   private fallbackRealActor: VirtualActorSnapshot | null = null;
+  private publicDemoActive: boolean = false;
 
   private async rawFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
     if (this.originalFetch) {
@@ -305,6 +306,10 @@ class VirtualDatabaseEngine {
 
   isActive(): boolean {
     return this.active;
+  }
+
+  isPublicDemo(): boolean {
+    return this.active && this.publicDemoActive;
   }
 
   isQuotaExceeded(): boolean {
@@ -372,7 +377,9 @@ class VirtualDatabaseEngine {
     const nextUid = uid ? String(uid).trim() : '';
     this.impersonatedUid = nextUid || null;
     if (this.impersonatedUid) {
-      await set(IDB_IMPERSONATED_UID_KEY, this.impersonatedUid).catch(() => {});
+      if (!this.publicDemoActive) {
+        await set(IDB_IMPERSONATED_UID_KEY, this.impersonatedUid).catch(() => {});
+      }
       const simUser = this.getImpersonatedUser();
       this.logMutation({
         type: 'UPDATE',
@@ -382,7 +389,9 @@ class VirtualDatabaseEngine {
         summary: `Simulasi Akun Aktif: ${simUser?.name || this.impersonatedUid} (Role: ${simUser?.role || '-'}${simUser?.className ? `, Kelas ${simUser.className}` : ''})`,
       });
     } else {
-      await del(IDB_IMPERSONATED_UID_KEY).catch(() => {});
+      if (!this.publicDemoActive) {
+        await del(IDB_IMPERSONATED_UID_KEY).catch(() => {});
+      }
       this.logMutation({
         type: 'UPDATE',
         operation: 'UPDATE',
@@ -432,6 +441,7 @@ class VirtualDatabaseEngine {
   }
 
   private async persistTables() {
+    if (this.publicDemoActive) return;
     try {
       await set(IDB_TABLES_KEY, this.tables);
       if (this.snapshotMeta) {
@@ -443,6 +453,7 @@ class VirtualDatabaseEngine {
   }
 
   private async persistLogs() {
+    if (this.publicDemoActive) return;
     try {
       await set(IDB_MUTATIONS_KEY, this.mutationLogs.slice(0, 300));
       await set(IDB_NETWORK_KEY, this.networkLogs.slice(0, 300));
@@ -482,6 +493,93 @@ class VirtualDatabaseEngine {
         searchParams = parsedUrl.searchParams;
       } catch {
         // relative string fallback
+      }
+
+      // 0. Public Demo Mode guards (never hit live auth-protected curriculum/AI endpoints as guest)
+      if (self.publicDemoActive) {
+        if (method === 'GET' && pathname === '/api/curriculum-kb') {
+          const tid = self.snapshotMeta?.tenantId || 'demo-nusantara';
+          return new Response(
+            JSON.stringify({
+              success: true,
+              tenantId: tid,
+              virtualMode: true,
+              nationalCatalog: {
+                standard: 'Kurikulum Merdeka (BSKAP 046/2025 & Deep Learning)',
+                jenjang: 'SMA',
+                kktpDefault: 75,
+              },
+              schoolKb: self.tables['curriculum_kb']?.[tid] || {
+                tenantId: tid,
+                jenjang: 'SMA',
+                kktp: 75,
+                kospVision: 'Terwujudnya lulusan berkarakter, bernalar kritis, dan siap berinovasi.',
+                atpNotes: 'Mengacu CP BSKAP 046/2025 Fase E & F.',
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+
+        if (method === 'POST' && pathname === '/api/curriculum-kb/effective-jp') {
+          let reqBody: any = {};
+          try {
+            if (typeof init?.body === 'string') reqBody = JSON.parse(init.body);
+          } catch {}
+          const normStr = (v: unknown) => String(v || '').trim().toLowerCase();
+          const targetSubj = normStr(reqBody.subject);
+          const targetCls = normStr(reqBody.className);
+          let jpPerWeek = 4;
+          for (const d of Object.values(self.tables['curriculum_data'] || {})) {
+            if (d && Array.isArray((d as any).teachingLoads)) {
+              const found = (d as any).teachingLoads.find(
+                (l: any) => normStr(l.subject) === targetSubj && normStr(l.className) === targetCls
+              );
+              if (found) {
+                jpPerWeek = Number(found.hours || 4);
+                break;
+              }
+            }
+          }
+          const effectiveWeeks = 18;
+          const availableJP = jpPerWeek * effectiveWeeks;
+          return new Response(
+            JSON.stringify({
+              success: true,
+              virtualMode: true,
+              jpCalc: {
+                jpPerWeek,
+                effectiveWeeks,
+                effectiveMeetings: effectiveWeeks,
+                holidayDeductedJP: jpPerWeek,
+                availableJP,
+                ganjilJP: availableJP,
+                genapJP: availableJP,
+                totalYearJP: availableJP * 2,
+                deductedDates: [],
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+
+        if (
+          method === 'POST' &&
+          (pathname.startsWith('/api/ai/') ||
+            pathname.startsWith('/api/gemini/') ||
+            pathname.includes('/ai-generate') ||
+            pathname.includes('/generate-prota'))
+        ) {
+          return new Response(
+            JSON.stringify({
+              success: false,
+              demoRestricted: true,
+              error:
+                'Mode Demo: Hasil Prota/Promes & Buku Interaktif sudah tersedia untuk dicoba & diedit. Generator AI aktif penuh dengan API Key (BYOK) sekolah setelah mendaftar gratis.',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
       }
 
       // 1. Virtualize GET /api/curriculum-kb (merge local sandbox overrides over live national catalog)
@@ -788,7 +886,56 @@ class VirtualDatabaseEngine {
     });
   }
 
+  async enterPublicDemo(
+    tables: Record<string, Record<string, any>>,
+    tenantId: string,
+    schoolName: string,
+    initialActorUid: string
+  ): Promise<void> {
+    this.publicDemoActive = true;
+    this.active = true;
+    this.tables = JSON.parse(JSON.stringify(tables || {}));
+    this.impersonatedUid = initialActorUid;
+    this.mutationLogs = [];
+    this.networkLogs = [];
+    const docCount = Object.values(this.tables).reduce(
+      (sum, col) => sum + Object.keys(col || {}).length,
+      0
+    );
+    this.snapshotMeta = {
+      tenantId,
+      schoolName,
+      snapshotAt: Date.now(),
+      collectionCount: Object.keys(this.tables).length,
+      docCount,
+      source: 'fallback',
+    };
+    this.quotaExceeded = false;
+    this.quotaErrorMessage = '';
+    this.setupNetworkInterceptor();
+    this.notifyListeners('*', 'ENABLE');
+  }
+
+  async exitPublicDemo(): Promise<void> {
+    if (!this.publicDemoActive) return;
+    this.publicDemoActive = false;
+    this.active = false;
+    this.impersonatedUid = null;
+    this.tables = {};
+    this.mutationLogs = [];
+    this.networkLogs = [];
+    this.snapshotMeta = null;
+    this.quotaExceeded = false;
+    this.quotaErrorMessage = '';
+    this.restoreNetwork();
+    this.notifyListeners('*', 'DISABLE');
+  }
+
   async disable(): Promise<void> {
+    if (this.publicDemoActive) {
+      await this.exitPublicDemo();
+      return;
+    }
     this.active = false;
     this.impersonatedUid = null;
     this.restoreNetwork();
