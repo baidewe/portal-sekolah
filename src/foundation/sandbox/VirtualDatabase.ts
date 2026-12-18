@@ -499,23 +499,128 @@ class VirtualDatabaseEngine {
       if (self.publicDemoActive) {
         if (method === 'GET' && pathname === '/api/curriculum-kb') {
           const tid = self.snapshotMeta?.tenantId || 'demo-nusantara';
+          const defaultDemoSchoolKb = {
+            tenantId: tid,
+            curriculumFramework: 'KURIKULUM_MERDEKA',
+            schoolLevel: 'SMA',
+            visionMissionValues:
+              'Terwujudnya lulusan berkarakter mulia, bernalar kritis, menguasai literasi digital, dan berwawasan lingkungan.',
+            defaultKktp: 75,
+            p5Themes: 'Gaya Hidup Berkelanjutan, Kearifan Lokal, Rekayasa dan Teknologi',
+            localContentNotes: 'Literasi Digital, Bahasa Daerah, & Riset Karya Ilmiah Remaja',
+            subjectAtpOverrides: [
+              {
+                subject: 'Matematika',
+                phase: 'F',
+                kktp: 78,
+                atpNotes:
+                  'Semester Ganjil fokus Komposisi & Invers Fungsi, Lingkaran, dan Statistika Bivariat; Semester Genap fokus Matriks, Transformasi Geometri, dan Turunan Fungsi Aljabar.',
+                customCp: '',
+              },
+              {
+                subject: 'Informatika',
+                phase: 'F',
+                kktp: 76,
+                atpNotes:
+                  'Prioritaskan proyek berpikir komputasional, analisis data spreadsheet/Python dasar, dan etika AI sekolah.',
+                customCp: '',
+              },
+            ],
+            updatedAt: Date.now() - 86400_000,
+            updatedBy: 'Dewi Kartika, S.Pd., M.M.',
+          };
+          const storedKb = self.tables['curriculum_kb']?.[tid];
+          const schoolKb = storedKb
+            ? {
+                ...defaultDemoSchoolKb,
+                ...storedKb,
+                subjectAtpOverrides: Array.isArray(storedKb.subjectAtpOverrides)
+                  ? storedKb.subjectAtpOverrides
+                  : defaultDemoSchoolKb.subjectAtpOverrides,
+              }
+            : defaultDemoSchoolKb;
+
           return new Response(
             JSON.stringify({
               success: true,
               tenantId: tid,
               virtualMode: true,
-              nationalCatalog: {
-                standard: 'Kurikulum Merdeka (BSKAP 046/2025 & Deep Learning)',
-                jenjang: 'SMA',
-                kktpDefault: 75,
-              },
-              schoolKb: self.tables['curriculum_kb']?.[tid] || {
-                tenantId: tid,
-                jenjang: 'SMA',
-                kktp: 75,
-                kospVision: 'Terwujudnya lulusan berkarakter, bernalar kritis, dan siap berinovasi.',
-                atpNotes: 'Mengacu CP BSKAP 046/2025 Fase E & F.',
-              },
+              schoolKb,
+              nationalCatalog: [
+                {
+                  subjectKey: 'matematika',
+                  subjectName: 'Matematika',
+                  aliases: ['MTK', 'Matematika Wajib', 'Matematika Tingkat Lanjut'],
+                  phases: {
+                    E: {
+                      elements: ['Bilangan', 'Aljabar dan Fungsi', 'Pengukuran', 'Geometri', 'Analisis Data dan Peluang'],
+                      coreScope: ['Eksponen & Logaritma', 'Barisan & Deret', 'Trigonometri Dasar', 'Statistika & Peluang'],
+                      cpSummary:
+                        'Peserta didik mampu menggeneralisasi sifat bilangan berpangkat, memodelkan masalah kontekstual dengan fungsi/persamaan, dan menganalisis data secara kritis.',
+                    },
+                    F: {
+                      elements: ['Aljabar dan Fungsi', 'Geometri', 'Analisis Data dan Peluang', 'Kalkulus'],
+                      coreScope: ['Komposisi & Invers Fungsi', 'Lingkaran & Garis Singgung', 'Statistika Bivariat', 'Matriks & Transformasi', 'Turunan'],
+                      cpSummary:
+                        'Peserta didik mampu memodelkan fenomena menggunakan fungsi komposisi/invers, teorema lingkaran, matriks, regresi linear, serta konsep turunan.',
+                    },
+                  },
+                },
+                {
+                  subjectKey: 'fisika',
+                  subjectName: 'Fisika',
+                  aliases: ['IPA Fisika', 'FIS'],
+                  phases: {
+                    F: {
+                      elements: ['Pemahaman Fisika', 'Keterampilan Proses'],
+                      coreScope: ['Vektor & Kinematika', 'Dinamika Gerak', 'Fluida', 'Gelombang & Optik', 'Termodinamika'],
+                      cpSummary:
+                        'Peserta didik mampu menerapkan konsep dan prinsip vektor, kinematika, dinamika, fluida, dan termodinamika melalui penyelidikan ilmiah.',
+                    },
+                  },
+                },
+                {
+                  subjectKey: 'ekonomi',
+                  subjectName: 'Ekonomi',
+                  aliases: ['IPS Ekonomi', 'EKO'],
+                  phases: {
+                    F: {
+                      elements: ['Pemahaman Konsep', 'Keterampilan Proses'],
+                      coreScope: ['Badan Usaha & Koperasi', 'Pendapatan Nasional', 'Ketenagakerjaan & Inflasi', 'Kebijakan Moneter & Fiskal'],
+                      cpSummary:
+                        'Peserta didik mampu memahami dan menganalisis struktur badan usaha, perhitungan pendapatan nasional, inflasi, serta kebijakan ekonomi makro.',
+                    },
+                  },
+                },
+                {
+                  subjectKey: 'informatika',
+                  subjectName: 'Informatika',
+                  aliases: ['TIK', 'Komputer', 'Coding'],
+                  phases: {
+                    E: {
+                      elements: ['Berpikir Komputasional', 'Literasi Digital', 'Analisis Data', 'Algoritma & Pemrograman'],
+                      coreScope: ['Dekomposisi & Abstraksi', 'Pengolahan Data', 'Keamanan & Etika Digital', 'Dasar Pemrograman'],
+                      cpSummary:
+                        'Peserta didik mampu menerapkan strategi algoritmik standar, memanfaatkan perangkat TIK secara etis, dan membangun solusi komputasional sederhana.',
+                    },
+                    F: {
+                      elements: ['Berpikir Komputasional', 'Jaringan Komputer', 'Analisis Data', 'Dampak Sosial Informatika'],
+                      coreScope: ['Struktur Data & Algoritma', 'Pemodelan Data', 'Keamanan Informasi', 'Etika Kecerdasan Artifisial'],
+                      cpSummary:
+                        'Peserta didik mampu merancang solusi perangkat lunak dan analisis data terstruktur dengan mempertimbangkan keamanan serta etika digital.',
+                    },
+                  },
+                },
+              ],
+              mandatoryModulAjarRules: [
+                'Mengacu pada CP BSKAP 046/H/KR/2025 & prinsip Deep Learning (Berkesadaran, Bermakna, Menggembirakan).',
+                'Wajib memuat Identitas Modul, Tujuan Pembelajaran (TP), Pemahaman Bermakna, Langkah Kegiatan Inti, dan Asesmen Formatif/Sumatif.',
+                'Menyelaraskan alokasi JP dengan Kalender Akademik & Minggu Efektif sekolah.',
+              ],
+              mandatoryRaportRules: [
+                'Deskripsi capaian kompetensi wajib konstruktif, spesifik pada TP yang dikuasai dan yang perlu pendampingan.',
+                'Nilai akhir dan ketuntasan mengacu pada KKTP sekolah/mapel yang ditetapkan Waka Kurikulum.',
+              ],
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } }
           );

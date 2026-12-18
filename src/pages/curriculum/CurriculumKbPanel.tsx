@@ -103,7 +103,19 @@ export default function CurriculumKbPanel({ knownSubjects = [], isReadOnly = fal
         const res = await fetch(`/api/curriculum-kb${qs}`, { credentials: 'include' });
         const json = await res.json();
         if (res.ok && json.success) {
-          setKb(json.schoolKb);
+          const incoming = json.schoolKb || {};
+          setKb((prev) => ({
+            ...prev,
+            ...incoming,
+            tenantId: incoming.tenantId || tenantId || prev.tenantId,
+            curriculumFramework: incoming.curriculumFramework || prev.curriculumFramework,
+            schoolLevel: incoming.schoolLevel || prev.schoolLevel,
+            visionMissionValues: String(incoming.visionMissionValues ?? prev.visionMissionValues ?? ''),
+            defaultKktp: Number(incoming.defaultKktp) || prev.defaultKktp || 75,
+            p5Themes: String(incoming.p5Themes ?? prev.p5Themes ?? ''),
+            localContentNotes: String(incoming.localContentNotes ?? prev.localContentNotes ?? ''),
+            subjectAtpOverrides: Array.isArray(incoming.subjectAtpOverrides) ? incoming.subjectAtpOverrides : [],
+          }));
           setNationalCatalog(Array.isArray(json.nationalCatalog) ? json.nationalCatalog : []);
           setMandatoryModulRules(Array.isArray(json.mandatoryModulAjarRules) ? json.mandatoryModulAjarRules : []);
           setMandatoryRaportRules(Array.isArray(json.mandatoryRaportRules) ? json.mandatoryRaportRules : []);
@@ -185,7 +197,14 @@ export default function CurriculumKbPanel({ knownSubjects = [], isReadOnly = fal
       if (!res.ok || !json.success) {
         setFeedback({ type: 'error', text: json.error || 'Gagal menyimpan Basis Pengetahuan Kurikulum.' });
       } else {
-        setKb(json.schoolKb);
+        const incoming = json.schoolKb || {};
+        setKb((prev) => ({
+          ...prev,
+          ...incoming,
+          subjectAtpOverrides: Array.isArray(incoming.subjectAtpOverrides)
+            ? incoming.subjectAtpOverrides
+            : prev.subjectAtpOverrides,
+        }));
         setFeedback({
           type: 'success',
           text: 'Basis Pengetahuan Kurikulum (KOSP & ATP) berhasil disimpan. Seluruh asisten AI Guru otomatis memakai standar ini.',
