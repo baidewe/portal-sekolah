@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { CheckCircle2, Sparkles, MessageCircle, KeyRound, Phone, User } from 'lucide-react';
+import { CheckCircle2, MessageCircle, KeyRound, Phone, User } from 'lucide-react';
 import {
   DEFAULT_ADMIN_WA_DISPLAY,
   SchoolRegistrationRequest,
@@ -136,10 +136,6 @@ export default function SaasSubscribe() {
               Edu<span className="text-blue-600">OS</span>
             </span>
           </Link>
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold mb-3">
-            <Sparkles className="w-3.5 h-3.5" />
-            100% GRATIS • VERIFIKASI AKTIVASI VIA WHATSAPP
-          </div>
           <h2 className="text-2xl sm:text-3xl font-extrabold text-gray-900">Daftar Sekolah Gratis</h2>
           <p className="text-gray-500 text-sm mt-2">
             Isi data sekolah dan nomor WhatsApp aktif penanggung jawab untuk menerima <strong>Kode Aktivasi Portal</strong> secara personal dari tim EduOS.

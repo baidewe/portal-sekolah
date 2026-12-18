@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { CheckCircle2, Megaphone, Sparkles, X, ShieldCheck, GraduationCap, HeartPulse, BookOpen } from 'lucide-react';
+import { CheckCircle2, Megaphone, X, ShieldCheck, GraduationCap, HeartPulse, BookOpen } from 'lucide-react';
 import { platformHubService } from '../../../domains/platform/services';
 import { SaasWebsiteConfig, DEFAULT_SAAS_WEBSITE_CONFIG } from '../../../domains/platform/types';
 import { AdCategory, AD_CATEGORY_LABELS } from '../../../foundation/ads/types';
@@ -78,10 +78,6 @@ export default function SaasLanding() {
         <section className="relative overflow-hidden bg-white pt-20 pb-28">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
             <div className="text-center max-w-3xl mx-auto">
-              <div className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-bold mb-6">
-                <Sparkles className="w-3.5 h-3.5" />
-                100% GRATIS SELAMANYA UNTUK SEKOLAH INDONESIA
-              </div>
               <h1
                 className="text-4xl md:text-5xl lg:text-6xl font-extrabold tracking-tight text-gray-900 mb-6 leading-tight"
                 dangerouslySetInnerHTML={{ __html: config.hero.headline }}
@@ -117,7 +113,7 @@ export default function SaasLanding() {
             <div className="text-center max-w-2xl mx-auto mb-14">
               <h2 className="text-3xl font-bold text-gray-900 mb-4">Mengapa Sekolah Memilih EduOS?</h2>
               <p className="text-gray-600 text-lg">
-                Dirancang khusus untuk kebutuhan sekolah Indonesia dengan arsitektur cloud multi-tenant yang aman, ringan, dan bebas biaya langganan.
+                Dirancang khusus untuk operasional sekolah Indonesia dengan arsitektur cloud multi-tenant yang aman dan ringan.
               </p>
             </div>
 

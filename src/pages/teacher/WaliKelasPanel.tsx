@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { FileText, AlertTriangle, Printer, FileDown, Trash2, X, Sparkles, ShieldCheck } from 'lucide-react';
 import { collection, query, where, getDocs, addDoc, deleteDoc, doc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
@@ -7,16 +7,12 @@ import { exportToCSV } from '../../lib/exportUtils';
 import OfficialSchoolLetterhead from '../../components/common/OfficialSchoolLetterhead';
 import { loadSchoolLetterhead } from '../../domains/legal/legalDocumentService';
 import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
-
-function normalizeAttCode(raw: unknown): 'H' | 'T' | 'S' | 'I' | 'A' | '' {
-  const v = String(raw || '').trim().toLowerCase();
-  if (v === 'h' || v === 'hadir' || v === 'present') return 'H';
-  if (v === 't' || v === 'terlambat' || v === 'late') return 'T';
-  if (v === 's' || v === 'sakit' || v === 'sick') return 'S';
-  if (v === 'i' || v === 'izin' || v === 'excused') return 'I';
-  if (v === 'a' || v === 'alfa' || v === 'alpa' || v === 'absent') return 'A';
-  return '';
-}
+import {
+  normalizeAttendanceCode,
+  resolveDailyStudentStatus,
+  aggregateStudentMonthlyAttendance,
+  extractLogDateIso,
+} from '../../domains/academic/dailyAttendanceUtils';
 
 export default function WaliKelasPanel({ profile, className, frozen }: { profile: any; className: string; frozen: boolean }) {
   const [activeSubTab, setActiveSubTab] = useState('jurnal');
@@ -79,8 +75,13 @@ export default function WaliKelasPanel({ profile, className, frozen }: { profile
 
 function JurnalKelasTab({ className, onCreateCase }: { className: string; onCreateCase: (studentId: string) => void }) {
   const { activeTenant } = useTenant();
+  const [viewMode, setViewMode] = useState<'weekly' | 'monthly'>('weekly');
+  const [selectedMonth, setSelectedMonth] = useState(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  });
   const [weekDates, setWeekDates] = useState<Date[]>([]);
-  const [attendances, setAttendances] = useState<any[]>([]);
+  const [allClassAttendances, setAllClassAttendances] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [students, setStudents] = useState<any[]>([]);
   const [selectedCell, setSelectedCell] = useState<{ studentId: string; studentName: string; dateStr: string; records: any[] } | null>(null);
@@ -100,36 +101,37 @@ function JurnalKelasTab({ className, onCreateCase }: { className: string; onCrea
     const fetchData = async () => {
       setLoading(true);
       try {
-        const formatIso = (d: Date) =>
-          `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-        const startStr = formatIso(dates[0]);
-        const endStr = formatIso(dates[5]);
-
         const q = query(collection(db, 'attendance_logs'), where('className', '==', className));
         const snapshot = await getDocs(q);
-        const data = snapshot.docs
+        const allData = snapshot.docs
           .map((d) => ({ id: d.id, ...(d.data() as any) }))
-          .filter((a) => !activeTenant?.id || !a.tenantId || a.tenantId === activeTenant.id)
-          .filter((a) => {
-            const dt = String(a.tanggal || a.date || '');
-            return dt >= startStr && dt <= endStr;
-          });
-        setAttendances(data);
+          .filter((a) => !activeTenant?.id || !a.tenantId || a.tenantId === activeTenant.id);
+        setAllClassAttendances(allData);
 
-        const stMap = new Map<string, { uid: string; name: string }>();
+        const stMap = new Map<string, { uid: string; name: string; nis: string; className: string }>();
         const { getStudentsByClassResult } = await import('../../domains/teacher/services');
         const res = await getStudentsByClassResult(className);
         if (res.isSuccess) {
           res.getValue()?.forEach((s: any) => {
             const uid = s.uid || s.id;
-            stMap.set(uid, { uid, name: s.name || 'Siswa' });
+            stMap.set(uid, {
+              uid,
+              name: s.name || 'Siswa',
+              nis: String(s.nis || s.nisn || ''),
+              className,
+            });
           });
         }
-        data.forEach((att: any) => {
+        allData.forEach((att: any) => {
           att.students?.forEach((s: any) => {
             const uid = s.uid || s.id;
             if (uid && !stMap.has(uid)) {
-              stMap.set(uid, { uid, name: s.name || 'Siswa' });
+              stMap.set(uid, {
+                uid,
+                name: s.name || 'Siswa',
+                nis: String(s.nis || s.nisn || ''),
+                className,
+              });
             }
           });
         });
@@ -144,6 +146,66 @@ function JurnalKelasTab({ className, onCreateCase }: { className: string; onCrea
     fetchData();
   }, [className, activeTenant?.id]);
 
+  const formatIso = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+  const attendances = useMemo(() => {
+    if (weekDates.length < 6) return [];
+    const startStr = formatIso(weekDates[0]);
+    const endStr = formatIso(weekDates[5]);
+    return allClassAttendances.filter((a) => {
+      const dt = extractLogDateIso(a);
+      return dt >= startStr && dt <= endStr;
+    });
+  }, [allClassAttendances, weekDates]);
+
+  const monthlyRows = useMemo(
+    () =>
+      aggregateStudentMonthlyAttendance({
+        students,
+        attendanceLogs: allClassAttendances,
+        monthYm: selectedMonth,
+        tenantId: activeTenant?.id,
+        className,
+      }),
+    [students, allClassAttendances, selectedMonth, activeTenant?.id, className]
+  );
+
+  const handleExportMonthlyCsv = () => {
+    if (monthlyRows.length === 0) return;
+    exportToCSV(
+      monthlyRows.map((r, idx) => ({
+        no: idx + 1,
+        nis: r.nis || '-',
+        name: r.name,
+        className: r.className || className,
+        month: selectedMonth,
+        activeDays: r.activeDays,
+        hadirDays: r.hadirDays,
+        bolosParsialDays: r.bolosParsialDays,
+        sakitDays: r.sakitDays,
+        izinDays: r.izinDays,
+        alpaDays: r.alpaDays,
+        attendanceRate: r.attendanceRate !== null ? `${r.attendanceRate}%` : '-',
+      })),
+      `rekap-absensi-harian-${className}-${selectedMonth}.csv`,
+      [
+        { key: 'no', label: 'No' },
+        { key: 'nis', label: 'NIS/NISN' },
+        { key: 'name', label: 'Nama Siswa' },
+        { key: 'className', label: 'Kelas' },
+        { key: 'month', label: 'Bulan' },
+        { key: 'activeDays', label: 'Hari Tercatat' },
+        { key: 'hadirDays', label: 'Hadir (H)' },
+        { key: 'bolosParsialDays', label: 'Bolos Parsial (P)' },
+        { key: 'sakitDays', label: 'Sakit (S)' },
+        { key: 'izinDays', label: 'Izin (I)' },
+        { key: 'alpaDays', label: 'Alpa Full (A)' },
+        { key: 'attendanceRate', label: 'Persentase Hadir' },
+      ]
+    );
+  };
+
   if (loading) {
     return (
       <div className="text-center py-10">
@@ -152,99 +214,179 @@ function JurnalKelasTab({ className, onCreateCase }: { className: string; onCrea
     );
   }
 
-  const getStatusKesimpulan = (records: any[]) => {
-    if (records.length === 0) return { status: 'Belum ada data', color: 'bg-gray-100 text-gray-400', label: '-' };
-
-    let hasAlpa = false;
-    let hasHadir = false;
-    let hasSakitIzin = false;
-
-    records.forEach((r) => {
-      const code = normalizeAttCode(r.status);
-      if (code === 'A') hasAlpa = true;
-      else if (code === 'H' || code === 'T') hasHadir = true;
-      else if (code === 'S' || code === 'I') hasSakitIzin = true;
-    });
-
-    if (hasHadir && hasAlpa) return { status: 'Bolos Parsial', color: 'bg-orange-100 text-orange-700 border border-orange-300', label: 'P' };
-    if (hasAlpa && !hasHadir) return { status: 'Alpa Full', color: 'bg-red-100 text-red-700 border border-red-300', label: 'A' };
-    if (hasSakitIzin && !hasHadir) return { status: 'Sakit/Izin', color: 'bg-blue-100 text-blue-700 border border-blue-300', label: 'S/I' };
-    return { status: 'Hadir', color: 'bg-emerald-100 text-emerald-700 border border-emerald-300', label: 'H' };
-  };
-
-  const formatIso = (d: Date) =>
-    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap justify-between items-center gap-2 mb-2">
-        <h4 className="font-semibold text-gray-800">Rekap Mingguan (Weekly Heatmap)</h4>
-        <div className="flex flex-wrap items-center gap-3 text-xs">
-          <div className="flex items-center"><span className="w-3 h-3 bg-emerald-100 border border-emerald-300 mr-1 rounded-sm"></span> Hadir</div>
-          <div className="flex items-center"><span className="w-3 h-3 bg-blue-100 border border-blue-300 mr-1 rounded-sm"></span> Sakit/Izin</div>
-          <div className="flex items-center"><span className="w-3 h-3 bg-orange-100 border border-orange-300 mr-1 rounded-sm"></span> Bolos Parsial (P)</div>
-          <div className="flex items-center"><span className="w-3 h-3 bg-red-100 border border-red-300 mr-1 rounded-sm"></span> Alpa Full (A)</div>
+    <div className="space-y-4">
+      <div className="flex flex-wrap justify-between items-center gap-3">
+        <div className="inline-flex rounded-lg bg-gray-100 p-1 text-xs font-semibold">
+          <button
+            type="button"
+            onClick={() => setViewMode('weekly')}
+            className={`px-3 py-1.5 rounded-md transition-colors ${
+              viewMode === 'weekly' ? 'bg-white text-indigo-700 shadow-sm' : 'text-gray-600 hover:text-gray-800'
+            }`}
+          >
+            Heatmap Mingguan
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('monthly')}
+            className={`px-3 py-1.5 rounded-md transition-colors ${
+              viewMode === 'monthly' ? 'bg-white text-indigo-700 shadow-sm' : 'text-gray-600 hover:text-gray-800'
+            }`}
+          >
+            Rekap Harian Bulanan
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="month"
+            value={selectedMonth}
+            onChange={(e) => setSelectedMonth(e.target.value)}
+            className="border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs font-medium text-gray-700 bg-white outline-none focus:border-indigo-500"
+            aria-label="Pilih bulan rekap"
+          />
+          <button
+            type="button"
+            onClick={handleExportMonthlyCsv}
+            disabled={monthlyRows.length === 0}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
+          >
+            <FileDown className="w-3.5 h-3.5" />
+            Export Rekap Bulanan (CSV)
+          </button>
         </div>
       </div>
 
-      <div className="overflow-x-auto bg-white rounded-xl shadow-sm border border-gray-200">
-        <table className="w-full text-sm text-left">
-          <thead className="bg-gray-50 text-gray-600 border-b border-gray-200">
-            <tr>
-              <th className="py-3 px-4 font-semibold w-64">Nama Siswa</th>
-              {weekDates.map((d, i) => (
-                <th key={i} className="py-3 px-2 font-semibold text-center w-24">
-                  {['Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'][i]}
-                  <br />
-                  <span className="text-xs font-normal text-gray-400">
-                    {d.getDate()}/{d.getMonth() + 1}
-                  </span>
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-gray-100">
-            {students.map((student) => (
-              <tr key={student.uid} className="hover:bg-gray-50 transition-colors">
-                <td className="py-3 px-4 font-medium text-gray-800">{student.name}</td>
-                {weekDates.map((d, i) => {
-                  const dateStr = formatIso(d);
-                  const dayRecords = attendances
-                    .filter((a) => String(a.tanggal || a.date || '') === dateStr && Array.isArray(a.students))
-                    .map((a) => {
-                      const sRec = a.students.find((s: any) => (s.uid || s.id) === student.uid);
-                      if (!sRec) return null;
-                      return {
-                        subject: a.subject,
-                        pertemuan: a.pertemuan,
-                        teacher: a.teacherName,
-                        status: normalizeAttCode(sRec.status) || 'H',
-                      };
-                    })
-                    .filter(Boolean);
+      {viewMode === 'weekly' ? (
+        <>
+          <div className="flex flex-wrap justify-between items-center gap-2">
+            <h4 className="font-semibold text-gray-800 text-sm">Rekap Mingguan (Weekly Heatmap)</h4>
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <div className="flex items-center"><span className="w-3 h-3 bg-emerald-100 border border-emerald-300 mr-1 rounded-sm"></span> Hadir</div>
+              <div className="flex items-center"><span className="w-3 h-3 bg-blue-100 border border-blue-300 mr-1 rounded-sm"></span> Sakit/Izin</div>
+              <div className="flex items-center"><span className="w-3 h-3 bg-orange-100 border border-orange-300 mr-1 rounded-sm"></span> Bolos Parsial (P)</div>
+              <div className="flex items-center"><span className="w-3 h-3 bg-red-100 border border-red-300 mr-1 rounded-sm"></span> Alpa Full (A)</div>
+            </div>
+          </div>
 
-                  const summary = getStatusKesimpulan(dayRecords);
+          <div className="overflow-x-auto bg-white rounded-xl shadow-sm border border-gray-200">
+            <table className="w-full text-sm text-left">
+              <thead className="bg-gray-50 text-gray-600 border-b border-gray-200">
+                <tr>
+                  <th className="py-3 px-4 font-semibold w-64">Nama Siswa</th>
+                  {weekDates.map((d, i) => (
+                    <th key={i} className="py-3 px-2 font-semibold text-center w-24">
+                      {['Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'][i]}
+                      <br />
+                      <span className="text-xs font-normal text-gray-400">
+                        {d.getDate()}/{d.getMonth() + 1}
+                      </span>
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {students.map((student) => (
+                  <tr key={student.uid} className="hover:bg-gray-50 transition-colors">
+                    <td className="py-3 px-4 font-medium text-gray-800">{student.name}</td>
+                    {weekDates.map((d, i) => {
+                      const dateStr = formatIso(d);
+                      const dayRecords = attendances
+                        .filter((a) => extractLogDateIso(a) === dateStr && Array.isArray(a.students))
+                        .map((a) => {
+                          const sRec = a.students.find((s: any) => (s.uid || s.id) === student.uid);
+                          if (!sRec) return null;
+                          return {
+                            subject: a.subject,
+                            pertemuan: a.pertemuan,
+                            teacher: a.teacherName,
+                            status: normalizeAttendanceCode(sRec.status) || 'H',
+                          };
+                        })
+                        .filter(Boolean) as any[];
 
-                  return (
-                    <td key={i} className="py-2 px-2 text-center">
-                      <button
-                        onClick={() => setSelectedCell({ studentId: student.uid, studentName: student.name, dateStr, records: dayRecords })}
-                        className={`w-8 h-8 rounded-md flex items-center justify-center font-bold mx-auto transition-transform hover:scale-110 ${summary.color}`}
-                        title={summary.status}
-                      >
-                        {summary.label}
-                      </button>
-                    </td>
-                  );
-                })}
+                      const summary = resolveDailyStudentStatus(dayRecords);
+
+                      return (
+                        <td key={i} className="py-2 px-2 text-center">
+                          <button
+                            onClick={() => setSelectedCell({ studentId: student.uid, studentName: student.name, dateStr, records: dayRecords })}
+                            className={`w-8 h-8 rounded-md flex items-center justify-center font-bold mx-auto transition-transform hover:scale-110 ${summary.color}`}
+                            title={summary.status}
+                          >
+                            {summary.label}
+                          </button>
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {students.length === 0 && (
+              <div className="text-center py-10 text-gray-500">Tidak ada data siswa di kelas {className}.</div>
+            )}
+          </div>
+        </>
+      ) : (
+        <div className="overflow-x-auto bg-white rounded-xl shadow-sm border border-gray-200">
+          <table className="w-full text-sm text-left">
+            <thead className="bg-gray-50 text-gray-600 border-b border-gray-200">
+              <tr>
+                <th className="py-3 px-4 font-semibold">Nama Siswa</th>
+                <th className="py-3 px-3 font-semibold text-center">Hari Tercatat</th>
+                <th className="py-3 px-3 font-semibold text-center text-emerald-700">Hadir (H)</th>
+                <th className="py-3 px-3 font-semibold text-center text-orange-700">Bolos Parsial (P)</th>
+                <th className="py-3 px-3 font-semibold text-center text-blue-700">Sakit (S)</th>
+                <th className="py-3 px-3 font-semibold text-center text-sky-700">Izin (I)</th>
+                <th className="py-3 px-3 font-semibold text-center text-rose-700">Alpa (A)</th>
+                <th className="py-3 px-4 font-semibold text-center">% Hadir</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-        {students.length === 0 && (
-          <div className="text-center py-10 text-gray-500">Tidak ada data siswa di kelas {className}.</div>
-        )}
-      </div>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {monthlyRows.map((row) => (
+                <tr key={row.uid} className="hover:bg-gray-50 transition-colors">
+                  <td className="py-3 px-4 font-medium text-gray-900">
+                    <div>{row.name}</div>
+                    {row.nis && <div className="text-xs text-gray-400">{row.nis}</div>}
+                  </td>
+                  <td className="py-3 px-3 text-center font-medium text-gray-700">{row.activeDays}</td>
+                  <td className="py-3 px-3 text-center font-semibold text-emerald-700">{row.hadirDays}</td>
+                  <td className="py-3 px-3 text-center font-semibold text-orange-600">
+                    {row.bolosParsialDays > 0 ? row.bolosParsialDays : <span className="text-gray-300">0</span>}
+                  </td>
+                  <td className="py-3 px-3 text-center text-blue-700">{row.sakitDays}</td>
+                  <td className="py-3 px-3 text-center text-sky-700">{row.izinDays}</td>
+                  <td className="py-3 px-3 text-center font-semibold text-rose-600">
+                    {row.alpaDays > 0 ? row.alpaDays : <span className="text-gray-300">0</span>}
+                  </td>
+                  <td className="py-3 px-4 text-center">
+                    {row.attendanceRate !== null ? (
+                      <span
+                        className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-bold ${
+                          row.attendanceRate >= 90
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : row.attendanceRate >= 75
+                              ? 'bg-amber-50 text-amber-700'
+                              : 'bg-rose-50 text-rose-700'
+                        }`}
+                      >
+                        {row.attendanceRate}%
+                      </span>
+                    ) : (
+                      <span className="text-xs text-gray-400">—</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {monthlyRows.length === 0 && (
+            <div className="text-center py-10 text-gray-500">Tidak ada data siswa di kelas {className}.</div>
+          )}
+        </div>
+      )}
 
       {/* Drill-down Modal */}
       {selectedCell && (

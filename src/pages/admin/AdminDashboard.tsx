@@ -1,10 +1,17 @@
-import React, { useState, useEffect } from 'react';
-import { Users, BookOpen, LayoutDashboard, Megaphone, DollarSign, CheckCircle2, Trash2, ShieldCheck } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Users, BookOpen, LayoutDashboard, Megaphone, DollarSign, CheckCircle2, Trash2, ShieldCheck, AlertTriangle, ClipboardCheck, CalendarDays, FileDown } from 'lucide-react';
 import { collection, query, where, getDocs, orderBy, addDoc, deleteDoc, doc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTenant } from '../../foundation/tenant/TenantContext';
 import { getCurriculumConfig, getMasterCurriculumConfig } from '../../domains/academic/services';
+import {
+  computeTeacherComplianceRows,
+  EVALUATION_GRADE_META,
+  type TeacherComplianceRow,
+} from '../../domains/academic/teacherComplianceUtils';
+import { aggregateSchoolDailyAttendance } from '../../domains/academic/dailyAttendanceUtils';
+import { exportToCSV } from '../../lib/exportUtils';
 
 import AdmissionAdminPanel from './admission/AdmissionAdminPanel';
 import WebsiteAdminPanel from './website/WebsiteAdminPanel';
@@ -18,14 +25,6 @@ interface AnnouncementItem {
   date: string;
   createdAt?: number;
   authorName?: string;
-}
-
-interface TeacherRealActivity {
-  id: string;
-  name: string;
-  attendanceCount: number;
-  rppCount: number;
-  lkpdCount: number;
 }
 
 function formatFlexibleDate(value: any): string {
@@ -61,7 +60,13 @@ export default function AdminDashboard() {
   const [totalClasses, setTotalClasses] = useState(0);
   const [financialTotal, setFinancialTotal] = useState(0);
 
-  const [teacherActivities, setTeacherActivities] = useState<TeacherRealActivity[]>([]);
+  const [teacherActivities, setTeacherActivities] = useState<TeacherComplianceRow[]>([]);
+  const [rawStudents, setRawStudents] = useState<any[]>([]);
+  const [rawAttendanceLogs, setRawAttendanceLogs] = useState<any[]>([]);
+  const [selectedAttendanceMonth, setSelectedAttendanceMonth] = useState(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  });
   const [payments, setPayments] = useState<any[]>([]);
 
   useEffect(() => {
@@ -79,6 +84,8 @@ export default function AdminDashboard() {
           snapAnnouncements,
           snapAttendanceLogs,
           snapTeacherDocs,
+          snapTeacherAbsences,
+          snapPiketLogs,
         ] = await Promise.all([
           getDocs(query(collection(db, 'users'), where('role', '==', 'student'))).catch(() => null),
           getDocs(query(collection(db, 'users'), where('role', '==', 'teacher'))).catch(() => null),
@@ -89,6 +96,8 @@ export default function AdminDashboard() {
           getDocs(collection(db, 'school_announcements')).catch(() => null),
           getDocs(collection(db, 'attendance_logs')).catch(() => null),
           getDocs(collection(db, 'teacher_documents')).catch(() => null),
+          getDocs(collection(db, 'teacher_absences')).catch(() => null),
+          getDocs(collection(db, 'piket_logs')).catch(() => null),
         ]);
 
         if (!isMounted) return;
@@ -139,52 +148,37 @@ export default function AdminDashboard() {
           : [];
         setAnnouncements(annList);
 
-        // 5. Teacher Real Activity (real attendance_logs + teacher_documents only — no mock percentages)
-        const attendanceByTeacher: Record<string, number> = {};
-        if (snapAttendanceLogs) {
-          snapAttendanceLogs.docs.forEach((d) => {
-            const data: any = d.data();
-            const tid = data.teacherId;
-            if (tid) attendanceByTeacher[tid] = (attendanceByTeacher[tid] || 0) + 1;
-          });
-        }
-
-        const rppByTeacher: Record<string, number> = {};
-        const lkpdByTeacher: Record<string, number> = {};
-        if (snapTeacherDocs) {
-          snapTeacherDocs.docs.forEach((d) => {
-            const data: any = d.data();
-            const tid = data.teacherId;
-            if (!tid) return;
-            const kind = String(data.jenis || data.type || '').toUpperCase();
-            if (kind.includes('RPP') || kind.includes('MODUL')) {
-              rppByTeacher[tid] = (rppByTeacher[tid] || 0) + 1;
-            } else if (kind.includes('LKPD')) {
-              lkpdByTeacher[tid] = (lkpdByTeacher[tid] || 0) + 1;
-            }
-          });
-        }
-
-        const realTeacherRows: TeacherRealActivity[] = snapTeacher
-          ? snapTeacher.docs
-              .map((d) => {
-                const data: any = d.data();
-                const uid = data.uid || d.id;
-                return {
-                  id: d.id,
-                  name: data.name || data.displayName || data.email || 'Guru',
-                  attendanceCount: (attendanceByTeacher[uid] || 0) + (uid !== d.id ? attendanceByTeacher[d.id] || 0 : 0),
-                  rppCount: (rppByTeacher[uid] || 0) + (uid !== d.id ? rppByTeacher[d.id] || 0 : 0),
-                  lkpdCount: (lkpdByTeacher[uid] || 0) + (uid !== d.id ? lkpdByTeacher[d.id] || 0 : 0),
-                };
-              })
-              .filter((row) => row.attendanceCount > 0 || row.rppCount > 0 || row.lkpdCount > 0)
-              .sort(
-                (a, b) =>
-                  b.attendanceCount + b.rppCount + b.lkpdCount -
-                  (a.attendanceCount + a.rppCount + a.lkpdCount)
-              )
+        // 5. Teacher KBM, RPP Compliance & Piket Handover Report (real operational data only)
+        const studentsRaw = snapStudent
+          ? snapStudent.docs.map((d) => ({ id: d.id, ...(d.data() as any) }))
           : [];
+        const teachersRaw = snapTeacher
+          ? snapTeacher.docs.map((d) => ({ id: d.id, ...(d.data() as any) }))
+          : [];
+        const attendanceRaw = snapAttendanceLogs
+          ? snapAttendanceLogs.docs.map((d) => ({ id: d.id, ...(d.data() as any) }))
+          : [];
+        const docsRaw = snapTeacherDocs
+          ? snapTeacherDocs.docs.map((d) => ({ id: d.id, ...(d.data() as any) }))
+          : [];
+        const absencesRaw = snapTeacherAbsences
+          ? snapTeacherAbsences.docs.map((d) => ({ id: d.id, ...(d.data() as any) }))
+          : [];
+        const piketRaw = snapPiketLogs
+          ? snapPiketLogs.docs.map((d) => ({ id: d.id, ...(d.data() as any) }))
+          : [];
+
+        setRawStudents(studentsRaw);
+        setRawAttendanceLogs(attendanceRaw);
+
+        const realTeacherRows = computeTeacherComplianceRows({
+          teachers: teachersRaw,
+          attendanceLogs: attendanceRaw,
+          teacherDocs: docsRaw,
+          teacherAbsences: absencesRaw,
+          piketLogs: piketRaw,
+          tenantId: activeTenant?.id,
+        });
         setTeacherActivities(realTeacherRows);
       } catch (error) {
         console.error('Error loading admin overview data:', error);
@@ -241,6 +235,52 @@ export default function AdminDashboard() {
   };
 
   const approvedPayments = payments.filter((p) => p.status === 'approved').slice(0, 10);
+
+  const todayIso = useMemo(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  }, []);
+
+  const schoolAttendance = useMemo(
+    () =>
+      aggregateSchoolDailyAttendance({
+        students: rawStudents,
+        attendanceLogs: rawAttendanceLogs,
+        monthYm: selectedAttendanceMonth,
+        todayIso,
+        tenantId: activeTenant?.id,
+      }),
+    [rawStudents, rawAttendanceLogs, selectedAttendanceMonth, todayIso, activeTenant?.id]
+  );
+
+  const handleExportSchoolAttendanceCsv = () => {
+    if (schoolAttendance.byClass.length === 0) return;
+    exportToCSV(
+      schoolAttendance.byClass.map((c) => ({
+        month: selectedAttendanceMonth,
+        className: c.className,
+        studentCount: c.studentCount,
+        recordedStudentDays: c.recordedStudentDays,
+        hadirDays: c.hadirDays,
+        bolosParsialDays: c.bolosParsialDays,
+        sakitIzinDays: c.sakitIzinDays,
+        alpaDays: c.alpaDays,
+        attendanceRate: c.attendanceRate !== null ? `${c.attendanceRate}%` : '-',
+      })),
+      `rekap-kehadiran-harian-sekolah-${selectedAttendanceMonth}.csv`,
+      [
+        { key: 'month', label: 'Bulan' },
+        { key: 'className', label: 'Kelas' },
+        { key: 'studentCount', label: 'Jumlah Siswa' },
+        { key: 'recordedStudentDays', label: 'Hari-Siswa Tercatat' },
+        { key: 'hadirDays', label: 'Hadir (H)' },
+        { key: 'bolosParsialDays', label: 'Bolos Parsial (P)' },
+        { key: 'sakitIzinDays', label: 'Sakit/Izin (S/I)' },
+        { key: 'alpaDays', label: 'Alpa Full (A)' },
+        { key: 'attendanceRate', label: 'Persentase Kehadiran' },
+      ]
+    );
+  };
 
   return (
     <div className="space-y-6 flex flex-col">
@@ -409,47 +449,237 @@ export default function AdminDashboard() {
         </div>
       </div>
 
-      {/* Aktivitas Real Guru — hanya tampil jika sudah ada data absensi mengajar / RPP / LKPD real */}
+      {/* Akumulasi Kehadiran Harian Siswa Sekolah (per Kelas & Bulanan) */}
+      {schoolAttendance.byClass.length > 0 && (
+        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+            <h3 className="text-lg font-bold text-gray-900 flex items-center space-x-2">
+              <CalendarDays className="w-5 h-5 text-emerald-600" />
+              <span>Rekap Kehadiran Harian Siswa</span>
+            </h3>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {schoolAttendance.monthRate !== null && (
+                <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">
+                  Bulan Ini: {schoolAttendance.monthRate}%
+                </span>
+              )}
+              {schoolAttendance.todayRate !== null && (
+                <span className="px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200 font-semibold">
+                  Hari Ini: {schoolAttendance.todayRate}% ({schoolAttendance.todayHadir}/{schoolAttendance.todayRecorded})
+                </span>
+              )}
+              {schoolAttendance.monthBolosParsialDays > 0 && (
+                <span className="px-2.5 py-1 rounded-full bg-orange-50 text-orange-700 border border-orange-200 font-semibold">
+                  Bolos Parsial: {schoolAttendance.monthBolosParsialDays}
+                </span>
+              )}
+              {schoolAttendance.monthAlpaDays > 0 && (
+                <span className="px-2.5 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-200 font-semibold">
+                  Alpa Full: {schoolAttendance.monthAlpaDays}
+                </span>
+              )}
+              <input
+                type="month"
+                value={selectedAttendanceMonth}
+                onChange={(e) => setSelectedAttendanceMonth(e.target.value)}
+                className="border border-gray-300 rounded-lg px-2.5 py-1 text-xs font-medium text-gray-700 bg-white outline-none focus:border-indigo-500"
+                aria-label="Pilih bulan kehadiran sekolah"
+              />
+              <button
+                type="button"
+                onClick={handleExportSchoolAttendanceCsv}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition-colors"
+              >
+                <FileDown className="w-3.5 h-3.5" />
+                Export CSV
+              </button>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-gray-50 border-b border-gray-200">
+                <tr>
+                  <th className="px-4 py-3 font-semibold text-gray-600">Kelas</th>
+                  <th className="px-4 py-3 font-semibold text-gray-600 text-center">Siswa</th>
+                  <th className="px-4 py-3 font-semibold text-gray-600 text-center">Hari-Siswa</th>
+                  <th className="px-4 py-3 font-semibold text-emerald-700 text-center">Hadir (H)</th>
+                  <th className="px-4 py-3 font-semibold text-orange-700 text-center">Bolos Parsial (P)</th>
+                  <th className="px-4 py-3 font-semibold text-blue-700 text-center">Sakit / Izin</th>
+                  <th className="px-4 py-3 font-semibold text-rose-700 text-center">Alpa Full (A)</th>
+                  <th className="px-4 py-3 font-semibold text-gray-600 text-center">% Kehadiran</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {schoolAttendance.byClass.map((cls) => (
+                  <tr key={cls.className} className="hover:bg-gray-50 transition-colors">
+                    <td className="px-4 py-3 font-semibold text-gray-900">{cls.className}</td>
+                    <td className="px-4 py-3 text-center text-gray-700">{cls.studentCount}</td>
+                    <td className="px-4 py-3 text-center text-gray-700">{cls.recordedStudentDays}</td>
+                    <td className="px-4 py-3 text-center font-semibold text-emerald-700">{cls.hadirDays}</td>
+                    <td className="px-4 py-3 text-center font-semibold text-orange-600">
+                      {cls.bolosParsialDays > 0 ? cls.bolosParsialDays : <span className="text-gray-300">0</span>}
+                    </td>
+                    <td className="px-4 py-3 text-center text-blue-700">{cls.sakitIzinDays}</td>
+                    <td className="px-4 py-3 text-center font-semibold text-rose-600">
+                      {cls.alpaDays > 0 ? cls.alpaDays : <span className="text-gray-300">0</span>}
+                    </td>
+                    <td className="px-4 py-3 text-center">
+                      {cls.attendanceRate !== null ? (
+                        <div className="inline-flex flex-col items-center gap-1 min-w-[72px]">
+                          <span
+                            className={`font-bold text-xs ${
+                              cls.attendanceRate >= 90
+                                ? 'text-emerald-700'
+                                : cls.attendanceRate >= 75
+                                  ? 'text-amber-700'
+                                  : 'text-rose-600'
+                            }`}
+                          >
+                            {cls.attendanceRate}%
+                          </span>
+                          <div className="w-16 h-1.5 rounded-full bg-gray-100 overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${
+                                cls.attendanceRate >= 90
+                                  ? 'bg-emerald-500'
+                                  : cls.attendanceRate >= 75
+                                    ? 'bg-amber-500'
+                                    : 'bg-rose-500'
+                              }`}
+                              style={{ width: `${cls.attendanceRate}%` }}
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-gray-400">—</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Rapor Kepatuhan KBM, RPP & Titip Tugas Piket Guru */}
       {teacherActivities.length > 0 && (
         <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
-          <h3 className="text-lg font-bold text-gray-900 mb-2 flex items-center space-x-2">
-            <CheckCircle2 className="w-5 h-5 text-indigo-600" />
-            <span>Aktivitas Mengajar &amp; Perangkat Guru</span>
-          </h3>
-          <p className="text-sm text-gray-500 mb-5">
-            Rekap real berdasarkan jurnal absensi mengajar dan unggahan RPP/LKPD yang tersimpan di sistem.
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+            <h3 className="text-lg font-bold text-gray-900 flex items-center space-x-2">
+              <CheckCircle2 className="w-5 h-5 text-indigo-600" />
+              <span>Rapor Kepatuhan KBM, RPP &amp; Piket Guru</span>
+            </h3>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {teacherActivities.some((t) => t.sessionsWithoutRpp > 0) && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  {teacherActivities.reduce((s, t) => s + t.sessionsWithoutRpp, 0)} sesi tanpa RPP
+                </span>
+              )}
+              {hasModule('SUPERVISION') && hasPermission('academic.view') && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('supervision')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-semibold transition-colors"
+                >
+                  <ClipboardCheck className="w-3.5 h-3.5" />
+                  Buka Supervisi
+                </button>
+              )}
+            </div>
+          </div>
 
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead className="bg-gray-50 border-b border-gray-200">
                 <tr>
                   <th className="px-4 py-3 font-semibold text-gray-600">Nama Guru</th>
-                  <th className="px-4 py-3 font-semibold text-gray-600 text-center">Sesi Mengajar Tercatat</th>
-                  <th className="px-4 py-3 font-semibold text-gray-600 text-center">Dokumen RPP / Modul</th>
-                  <th className="px-4 py-3 font-semibold text-gray-600 text-center">Dokumen LKPD</th>
+                  <th className="px-4 py-3 font-semibold text-gray-600 text-center">Sesi KBM</th>
+                  <th className="px-4 py-3 font-semibold text-gray-600 text-center">Kepatuhan RPP</th>
+                  <th className="px-4 py-3 font-semibold text-gray-600 text-center">RPP / LKPD</th>
+                  <th className="px-4 py-3 font-semibold text-gray-600 text-center">Izin / Piket</th>
+                  <th className="px-4 py-3 font-semibold text-gray-600 text-center">Predikat</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {teacherActivities.map((t) => (
-                  <tr key={t.id} className="hover:bg-gray-50 transition-colors">
-                    <td className="px-4 py-3 font-medium text-gray-900 flex items-center space-x-3">
-                      <div className="w-8 h-8 rounded-full bg-indigo-100 flex items-center justify-center text-indigo-700 font-bold text-xs">
-                        {t.name.charAt(0).toUpperCase()}
-                      </div>
-                      <span>{t.name}</span>
-                    </td>
-                    <td className="px-4 py-3 text-center font-medium text-gray-800">
-                      {t.attendanceCount} sesi
-                    </td>
-                    <td className="px-4 py-3 text-center font-medium text-gray-800">
-                      {t.rppCount} file
-                    </td>
-                    <td className="px-4 py-3 text-center font-medium text-gray-800">
-                      {t.lkpdCount} file
-                    </td>
-                  </tr>
-                ))}
+                {teacherActivities.map((t) => {
+                  const gradeMeta = EVALUATION_GRADE_META[t.evaluationGrade];
+                  const piketTotal = Math.max(t.absenceHandoverCount, t.piketCoverCount);
+                  return (
+                    <tr key={t.id} className="hover:bg-gray-50 transition-colors">
+                      <td className="px-4 py-3 font-medium text-gray-900">
+                        <div className="flex items-center space-x-3">
+                          <div className="w-8 h-8 rounded-full bg-indigo-100 flex items-center justify-center text-indigo-700 font-bold text-xs shrink-0">
+                            {t.name.charAt(0).toUpperCase()}
+                          </div>
+                          <span>{t.name}</span>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-center">
+                        <div className="font-semibold text-gray-900">{t.attendanceCount} sesi</div>
+                        {t.attendanceCount > 0 && (
+                          <div className="text-[11px] text-gray-500">
+                            <span className="text-emerald-700 font-medium">{t.sessionsWithRpp} RPP</span>
+                            {' · '}
+                            <span className={t.sessionsWithoutRpp > 0 ? 'text-rose-600 font-semibold' : 'text-gray-400'}>
+                              {t.sessionsWithoutRpp} tanpa RPP
+                            </span>
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-center">
+                        {t.rppComplianceRate !== null ? (
+                          <div className="inline-flex flex-col items-center gap-1 min-w-[76px]">
+                            <span
+                              className={`font-bold text-xs ${
+                                t.rppComplianceRate >= 85
+                                  ? 'text-emerald-700'
+                                  : t.rppComplianceRate >= 60
+                                    ? 'text-blue-700'
+                                    : 'text-rose-600'
+                              }`}
+                            >
+                              {t.rppComplianceRate}%
+                            </span>
+                            <div className="w-16 h-1.5 rounded-full bg-gray-100 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${
+                                  t.rppComplianceRate >= 85
+                                    ? 'bg-emerald-500'
+                                    : t.rppComplianceRate >= 60
+                                      ? 'bg-blue-500'
+                                      : 'bg-rose-500'
+                                }`}
+                                style={{ width: `${t.rppComplianceRate}%` }}
+                              />
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-gray-400">—</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-center text-xs text-gray-700 font-medium">
+                        {t.rppCount} RPP · {t.lkpdCount} LKPD
+                      </td>
+                      <td className="px-4 py-3 text-center text-xs">
+                        {piketTotal > 0 ? (
+                          <span className="font-semibold text-amber-700">
+                            {piketTotal}x{t.absenceHandoverCount > 0 ? ` (${t.absenceHandledCount}/${t.absenceHandoverCount} ditangani)` : ''}
+                          </span>
+                        ) : (
+                          <span className="text-gray-400">0</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-center">
+                        <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border ${gradeMeta.badgeClass}`}>
+                          {gradeMeta.label}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

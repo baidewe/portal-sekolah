@@ -818,6 +818,227 @@ export function createLmsRouter(): Router {
     }
   });
 
+  // 5B. PIKET HANDOVER: Publish substitute task to student LMS room (owned by subject teacher)
+  router.post('/piket/publish-handover-task', async (req: Request, res: Response) => {
+    try {
+      const session = getSessionUser(req);
+      if (!session) return res.status(401).json({ success: false, error: 'Autentikasi diperlukan.' });
+
+      const {
+        tenantId,
+        absenceId,
+        absentTeacherId,
+        absentTeacherName,
+        className,
+        subject,
+        date,
+        taskInstructions,
+        notes,
+        attachmentUrl,
+        attachmentTitle,
+        dueDate,
+      } = req.body || {};
+
+      const info = await resolveUserInfo(session, tenantId);
+      if (!info.isTeacher) {
+        return res.status(403).json({ success: false, error: 'Akses ditolak (RBAC): Khusus Guru / Petugas Piket.' });
+      }
+
+      const cleanClass = String(className || '').trim();
+      const cleanSubject = String(subject || '').trim();
+      const cleanInstructions = String(taskInstructions || '').trim();
+      if (!cleanClass || !cleanSubject || !cleanInstructions) {
+        return res.status(400).json({
+          success: false,
+          error: 'Kelas, mata pelajaran, dan instruksi tugas wajib diisi untuk dibagikan ke LMS.',
+        });
+      }
+
+      const pool = getDbPool();
+      const activeTenantId = info.tenantId;
+      let ownerTeacherId = String(absentTeacherId || '').trim();
+      let ownerTeacherName = String(absentTeacherName || '').trim();
+      let verifiedAbsence = false;
+
+      // 1. Verify linked teacher_absences handover if absenceId provided
+      if (absenceId) {
+        const [absRows] = await pool.query<RowDataPacket[]>(
+          `SELECT doc_id, tenant_id, data FROM app_documents WHERE collection_path = 'teacher_absences' AND doc_id = ? LIMIT 1`,
+          [String(absenceId)]
+        );
+        if (absRows.length > 0) {
+          try {
+            const absData = JSON.parse(absRows[0].data);
+            const tenantOk =
+              !absData.tenantId ||
+              !activeTenantId ||
+              activeTenantId === 'default' ||
+              absData.tenantId === activeTenantId;
+            if (tenantOk && norm(absData.className) === norm(cleanClass) && norm(absData.subject) === norm(cleanSubject)) {
+              verifiedAbsence = true;
+              if (!ownerTeacherId && absData.teacherId) ownerTeacherId = String(absData.teacherId).trim();
+              if (!ownerTeacherName && absData.teacherName) ownerTeacherName = String(absData.teacherName).trim();
+            }
+          } catch {
+            // ignore malformed JSON
+          }
+        }
+      }
+
+      // 2. Resolve canonical subject teacher from official schedules / curriculum_data if needed
+      let hasOfficialClassSubject = false;
+      const [schedRows] = await pool.query<RowDataPacket[]>(
+        `SELECT data FROM app_documents WHERE collection_path = 'schedules'`
+      );
+      for (const r of schedRows) {
+        try {
+          const d = JSON.parse(r.data);
+          const tenantOk = !d.tenantId || !activeTenantId || activeTenantId === 'default' || d.tenantId === activeTenantId;
+          if (tenantOk && norm(d.className) === norm(cleanClass) && norm(d.subject) === norm(cleanSubject)) {
+            hasOfficialClassSubject = true;
+            if (!ownerTeacherId && d.teacherId) ownerTeacherId = String(d.teacherId).trim();
+            break;
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      let isScheduledPiket = false;
+      const [currRows] = await pool.query<RowDataPacket[]>(
+        `SELECT data FROM app_documents WHERE collection_path = 'curriculum_data'`
+      );
+      for (const r of currRows) {
+        try {
+          const d = JSON.parse(r.data);
+          if (Array.isArray(d.piketTeachers)) {
+            if (d.piketTeachers.some((p: any) => String(p?.teacherId || '') === info.uid)) {
+              isScheduledPiket = true;
+            }
+          }
+          if (Array.isArray(d.teachingLoads)) {
+            for (const l of d.teachingLoads) {
+              if (norm(l.className) === norm(cleanClass) && norm(l.subject) === norm(cleanSubject)) {
+                hasOfficialClassSubject = true;
+                if (!ownerTeacherId && l.teacherId) ownerTeacherId = String(l.teacherId).trim();
+              }
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (!info.isCurriculumManager && !verifiedAbsence && !isScheduledPiket && !hasOfficialClassSubject) {
+        return res.status(403).json({
+          success: false,
+          error: 'Akses ditolak (RBAC): Kelas/mapel tidak terdaftar di jadwal resmi atau antrean izin guru.',
+        });
+      }
+
+      if (!ownerTeacherId) ownerTeacherId = info.uid;
+      if (!ownerTeacherName) ownerTeacherName = info.name;
+
+      // 3. Find or auto-provision the canonical LMS room owned by the subject teacher
+      const [existingRooms] = await pool.query<RowDataPacket[]>(
+        `SELECT * FROM lms_rooms
+         WHERE tenant_id = ? AND LOWER(TRIM(class_name)) = ? AND LOWER(TRIM(subject)) = ? AND status = 'active'
+         ORDER BY (teacher_id = ?) DESC, updated_at DESC
+         LIMIT 1`,
+        [activeTenantId, norm(cleanClass), norm(cleanSubject), ownerTeacherId]
+      );
+
+      const now = Date.now();
+      let room = existingRooms[0];
+      if (!room) {
+        const roomId = genId('room');
+        await pool.query(
+          `INSERT IGNORE INTO lms_rooms (id, tenant_id, teacher_id, teacher_name, class_name, subject, title, description, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+          [
+            roomId,
+            activeTenantId,
+            ownerTeacherId,
+            ownerTeacherName,
+            cleanClass,
+            cleanSubject,
+            `${cleanSubject} — Kelas ${cleanClass}`,
+            `Ruang Kelas Digital resmi mata pelajaran ${cleanSubject} untuk Kelas ${cleanClass}.`,
+            now,
+            now,
+          ]
+        );
+        const [reloaded] = await pool.query<RowDataPacket[]>(
+          `SELECT * FROM lms_rooms
+           WHERE tenant_id = ? AND LOWER(TRIM(class_name)) = ? AND LOWER(TRIM(subject)) = ? AND status = 'active'
+           ORDER BY (teacher_id = ?) DESC, updated_at DESC
+           LIMIT 1`,
+          [activeTenantId, norm(cleanClass), norm(cleanSubject), ownerTeacherId]
+        );
+        room = reloaded[0];
+      }
+
+      if (!room) {
+        return res.status(500).json({ success: false, error: 'Gagal menyiapkan ruang Kelas Digital (LMS).' });
+      }
+
+      // 4. Create published assignment owned by room.teacher_id so students see it & subject teacher can grade it
+      const assId = genId('asg');
+      const cleanDate = String(date || new Date().toISOString().split('T')[0]).trim();
+      const cleanAttachUrl = String(attachmentUrl || '').trim();
+      const cleanAttachTitle = String(attachmentTitle || 'Lampiran Tugas Piket').trim();
+      const descParts = [cleanInstructions];
+      if (String(notes || '').trim()) {
+        descParts.push(`Catatan Piket: ${String(notes).trim()}`);
+      }
+      if (cleanAttachUrl) {
+        descParts.push(`Lampiran (${cleanAttachTitle}): ${cleanAttachUrl}`);
+      }
+      descParts.push(`Dibagikan melalui Guru Piket (${info.name}) mewakili ${ownerTeacherName}.`);
+
+      const title = `[Tugas Piket] ${cleanSubject} (${cleanDate})`;
+      const dueTs = dueDate ? (typeof dueDate === 'number' ? dueDate : Date.parse(String(dueDate)) || null) : null;
+
+      await pool.query(
+        `INSERT INTO lms_assignments (id, tenant_id, room_id, teacher_id, title, description, assignment_type, due_date, max_score, is_published, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'task', ?, 100, 1, ?, ?)`,
+        [assId, activeTenantId, room.id, room.teacher_id, title, descParts.join('\n\n'), dueTs, now, now]
+      );
+
+      // Optional companion link material when handover includes a file/URL attachment
+      if (cleanAttachUrl) {
+        const matId = genId('mat');
+        await pool.query(
+          `INSERT INTO lms_materials (id, tenant_id, room_id, teacher_id, source_type, source_ref_id, title, description, file_url, pertemuan, is_published, created_at)
+           VALUES (?, ?, ?, ?, 'link', ?, ?, ?, ?, ?, 1, ?)`,
+          [
+            matId,
+            activeTenantId,
+            room.id,
+            room.teacher_id,
+            absenceId ? String(absenceId) : null,
+            `[Lampiran Piket] ${cleanAttachTitle}`,
+            `Lampiran tugas titipan ${ownerTeacherName} (${cleanDate}) dibagikan oleh Guru Piket ${info.name}.`,
+            cleanAttachUrl,
+            '',
+            now,
+          ]
+        );
+      }
+
+      return res.json({
+        success: true,
+        id: assId,
+        roomId: room.id,
+        roomTitle: room.title,
+        ownerTeacherName: room.teacher_name,
+      });
+    } catch (err: any) {
+      console.error('[lms/piket/publish-handover-task POST] Error:', err);
+      return res.status(500).json({ success: false, error: 'Gagal membagikan tugas titipan piket ke LMS siswa.' });
+    }
+  });
+
   // DELETE ASSIGNMENT
   router.delete('/assignments/:assignmentId', async (req: Request, res: Response) => {
     try {

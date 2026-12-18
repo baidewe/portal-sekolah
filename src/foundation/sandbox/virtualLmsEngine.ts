@@ -653,6 +653,107 @@ export async function handleVirtualLmsRequest(
     return jsonResponse({ success: true, id, assignment: assDoc });
   }
 
+  // 8B. POST /api/lms/piket/publish-handover-task (Mode Virtual Piket -> Student LMS)
+  if (method === 'POST' && pathname === '/api/lms/piket/publish-handover-task') {
+    if (!isTeacher) {
+      return jsonResponse({ success: false, error: 'Akses ditolak (RBAC): Khusus Guru / Petugas Piket.' }, 403);
+    }
+    const cleanClass = String(body?.className || '').trim();
+    const cleanSubject = String(body?.subject || '').trim();
+    const cleanInstructions = String(body?.taskInstructions || '').trim();
+    if (!cleanClass || !cleanSubject || !cleanInstructions) {
+      return jsonResponse({ success: false, error: 'Kelas, mata pelajaran, dan instruksi tugas wajib diisi.' }, 400);
+    }
+
+    const allRooms = await ensureSandboxRoomsProvisioned(host, tenantId);
+    const tables = host.getTables();
+    const ownerTeacherId = String(body?.absentTeacherId || '').trim() || actor.uid;
+    const ownerTeacherName =
+      String(body?.absentTeacherName || '').trim() || getTeacherNameFromUsers(tables, ownerTeacherId, actor.name);
+
+    let room: any = allRooms.find(
+      (r: any) =>
+        norm(r.className) === norm(cleanClass) &&
+        norm(r.subject) === norm(cleanSubject) &&
+        r.teacherId === ownerTeacherId
+    );
+    if (!room) {
+      room = allRooms.find((r: any) => norm(r.className) === norm(cleanClass) && norm(r.subject) === norm(cleanSubject));
+    }
+    const now = Date.now();
+    if (!room) {
+      const roomId = `vroom_${safeKey(tenantId)}_${safeKey(ownerTeacherId)}_${safeKey(cleanClass)}_${safeKey(cleanSubject)}`;
+      room = {
+        id: roomId,
+        tenantId,
+        teacherId: ownerTeacherId,
+        teacherName: ownerTeacherName,
+        className: cleanClass,
+        subject: cleanSubject,
+        title: `${cleanSubject} — Kelas ${cleanClass}`,
+        description: `Ruang Kelas Digital (Mode Virtual) mata pelajaran ${cleanSubject} untuk Kelas ${cleanClass}.`,
+        status: 'active',
+        createdAt: now,
+        updatedAt: now,
+      };
+      await host.setDoc(COL_ROOMS, roomId, room);
+    }
+
+    const cleanDate = String(body?.date || new Date().toISOString().split('T')[0]).trim();
+    const cleanAttachUrl = String(body?.attachmentUrl || '').trim();
+    const cleanAttachTitle = String(body?.attachmentTitle || 'Lampiran Tugas Piket').trim();
+    const descParts = [cleanInstructions];
+    if (String(body?.notes || '').trim()) descParts.push(`Catatan Piket: ${String(body.notes).trim()}`);
+    if (cleanAttachUrl) descParts.push(`Lampiran (${cleanAttachTitle}): ${cleanAttachUrl}`);
+    descParts.push(`Dibagikan melalui Guru Piket (${actor.name}) mewakili ${ownerTeacherName}.`);
+
+    const assId = `vass_${now}`;
+    const assDoc = {
+      id: assId,
+      tenantId,
+      roomId: room.id,
+      className: room.className,
+      subject: room.subject,
+      teacherId: room.teacherId,
+      title: `[Tugas Piket] ${cleanSubject} (${cleanDate})`,
+      description: descParts.join('\n\n'),
+      assignmentType: 'task',
+      dueDate: body?.dueDate || null,
+      maxScore: 100,
+      questions: [],
+      syncedAssessmentId: null,
+      createdAt: now,
+    };
+    await host.setDoc(COL_ASSIGNMENTS, assId, assDoc);
+
+    if (cleanAttachUrl) {
+      const matId = `vmat_${now}`;
+      await host.setDoc(COL_MATERIALS, matId, {
+        id: matId,
+        tenantId,
+        roomId: room.id,
+        className: room.className,
+        subject: room.subject,
+        teacherId: room.teacherId,
+        sourceType: 'link',
+        sourceRefId: body?.absenceId || null,
+        title: `[Lampiran Piket] ${cleanAttachTitle}`,
+        description: `Lampiran tugas titipan ${ownerTeacherName} (${cleanDate}) dibagikan oleh Guru Piket ${actor.name}.`,
+        fileUrl: cleanAttachUrl,
+        pertemuan: '',
+        createdAt: now,
+      });
+    }
+
+    return jsonResponse({
+      success: true,
+      id: assId,
+      roomId: room.id,
+      roomTitle: room.title,
+      ownerTeacherName: room.teacherName,
+    });
+  }
+
   // 9. GET or DELETE /api/lms/assignments/:assignmentId
   const singleAssMatch = pathname.match(/^\/api\/lms\/assignments\/([^/]+)$/);
   if (singleAssMatch) {

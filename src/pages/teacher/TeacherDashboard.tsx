@@ -620,6 +620,7 @@ function AbsensiPanel({ profile, frozen }: any) {
             pertemuanAkhir: String(d.pertemuanAkhir || d.pertemuan || ''),
             fileUrl: d.fileUrl || d.link || '',
           }));
+        const hasLinkedRpp = chosenDocs.some((d) => /rpp|modul/i.test(String(d.jenis || '')));
 
         const log = {
           tenantId: activeTenant?.id,
@@ -636,6 +637,7 @@ function AbsensiPanel({ profile, frozen }: any) {
           lastTaughtNote: lastTaughtNote.trim() || materi.trim() || null,
           linkedDocIds: chosenDocs.map((d) => d.id),
           linkedDocs: chosenDocs,
+          rppCompliance: hasLinkedRpp ? 'WITH_RPP' : 'WITHOUT_RPP',
           classCondition,
           targetAchieved,
           homework: homework.trim() || null,
@@ -1582,14 +1584,25 @@ Sistem Administrasi Sekolah 🚀`;
                 <div>
                   <span className="text-gray-500">RPP / LKPD Tertaut Hari Ini:</span>{' '}
                   {selectedDocIds.length > 0 ? (
-                    <strong className="text-indigo-700">
-                      {classDocs
+                    <>
+                      <strong className="text-indigo-700">
+                        {classDocs
+                          .filter((d) => selectedDocIds.includes(d.id))
+                          .map((d) => `[${d.jenis}] ${d.judul}`)
+                          .join(', ')}
+                      </strong>
+                      {!classDocs
                         .filter((d) => selectedDocIds.includes(d.id))
-                        .map((d) => `[${d.jenis}] ${d.judul}`)
-                        .join(', ')}
-                    </strong>
+                        .some((d) => /rpp|modul/i.test(String(d.jenis || ''))) && (
+                        <div className="mt-1 text-amber-700 font-medium">
+                          Belum ada RPP/Modul Ajar tertaut — sesi tetap tersimpan sebagai Tanpa RPP di rekap KS.
+                        </div>
+                      )}
+                    </>
                   ) : (
-                    <span className="text-gray-400 italic">Tidak ada dokumen ditautkan</span>
+                    <span className="text-amber-700 font-medium">
+                      Belum ada RPP tertaut — sesi tetap tersimpan sebagai Tanpa RPP di rekap KS.
+                    </span>
                   )}
                 </div>
               </div>

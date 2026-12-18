@@ -47,9 +47,6 @@ export default function ActivateSchool() {
             <CheckCircle2 className="w-9 h-9" />
           </div>
           <div>
-            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 mb-3">
-              PORTAL SEKOLAH AKTIF
-            </span>
             <h2 className="text-2xl font-extrabold text-gray-900">
               Selamat! {activated.schoolName} Sudah Aktif
             </h2>

@@ -31,10 +31,22 @@ export default function BrightElementaryHome({
             }}
           >
             <div className="lg:col-span-7 space-y-5 relative z-10">
-              <span className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-white/20 text-white text-xs font-bold backdrop-blur-sm">
-                <Smile className="w-4 h-4" />
-                Belajar Ceria di {profile.shortName || profile.schoolName}
-              </span>
+              {(() => {
+                const badgeName = (profile.shortName || profile.schoolName || '').trim();
+                const norm = (s: string) =>
+                  s.toLowerCase().replace(/\bsmas\b/g, 'sma').replace(/\bsmps\b/g, 'smp').replace(/[^a-z0-9]/g, '');
+                const heroNorm = norm(profile.heroTitle || '');
+                const badgeNorm = norm(badgeName);
+                const isDuplicate =
+                  !badgeNorm || heroNorm === badgeNorm || heroNorm.includes(badgeNorm) || badgeNorm.includes(heroNorm);
+                if (isDuplicate) return null;
+                return (
+                  <span className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-white/20 text-white text-xs font-bold backdrop-blur-sm">
+                    <Smile className="w-4 h-4" />
+                    Belajar Ceria di {badgeName}
+                  </span>
+                );
+              })()}
               <h1 className={`${headingFontClass} text-3xl sm:text-5xl font-extrabold leading-tight`}>
                 {profile.heroTitle}
               </h1>

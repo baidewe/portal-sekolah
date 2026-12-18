@@ -18,10 +18,15 @@ export default function PiketPanel({ profile, frozen }: any) {
   const { activeTenant } = useTenant();
   const [selectedClass, setSelectedClass] = useState('');
   const [absentTeacher, setAbsentTeacher] = useState('');
+  const [absentTeacherId, setAbsentTeacherId] = useState('');
   const [subject, setSubject] = useState('');
   const [pertemuan, setPertemuan] = useState('1');
   const [materi, setMateri] = useState('');
   const [notes, setNotes] = useState('');
+  const [activeAttachmentUrl, setActiveAttachmentUrl] = useState('');
+  const [activeAttachmentTitle, setActiveAttachmentTitle] = useState('');
+  const [shareTaskToLms, setShareTaskToLms] = useState(true);
+  const [statusMessage, setStatusMessage] = useState('Laporan piket berhasil disimpan!');
   const [students, setStudents] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -155,6 +160,7 @@ export default function PiketPanel({ profile, frozen }: any) {
         tenantId: activeTenant?.id,
         piketTeacherId: profile.uid,
         piketTeacherName: profile.name,
+        absentTeacherId: absentTeacherId || null,
         absentTeacherName: absentTeacher,
         className: selectedClass,
         subject,
@@ -188,6 +194,8 @@ export default function PiketPanel({ profile, frozen }: any) {
           tenantId: activeTenant?.id,
           teacherId: profile.uid,
           teacherName: `${profile.name} (Piket: ${absentTeacher})`,
+          absentTeacherId: absentTeacherId || null,
+          absentTeacherName: absentTeacher,
           className: selectedClass,
           subject,
           pertemuan: Number(pertemuan) || 1,
@@ -195,11 +203,43 @@ export default function PiketPanel({ profile, frozen }: any) {
           tanggal: todayStr,
           date: todayStr,
           source: 'piket',
+          rppCompliance: 'PIKET',
           students: perStudentRecords,
           stats: { hadir: hadirCount, terlambat: terlambatCount, sakit: sakitCount, izin: izinCount, alfa: alfaCount },
         },
         studentsToUpdate: [],
       }).catch(() => null);
+
+      // Optional: publish substitute task to student LMS room (owned by subject teacher)
+      let publishedToLms = false;
+      if (shareTaskToLms && materi.trim()) {
+        try {
+          const lmsResp = await fetch('/api/lms/piket/publish-handover-task', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              tenantId: activeTenant?.id,
+              absenceId: activeAbsenceId,
+              absentTeacherId: absentTeacherId || undefined,
+              absentTeacherName: absentTeacher,
+              className: selectedClass,
+              subject,
+              date: todayStr,
+              taskInstructions: materi.trim(),
+              notes: notes.trim(),
+              attachmentUrl: activeAttachmentUrl || undefined,
+              attachmentTitle: activeAttachmentTitle || undefined,
+            }),
+          });
+          const lmsJson = await lmsResp.json().catch(() => null);
+          if (lmsResp.ok && lmsJson?.success) {
+            publishedToLms = true;
+          }
+        } catch (lmsErr) {
+          console.warn('Piket LMS publish skipped:', lmsErr);
+        }
+      }
 
       // Mark linked teacher_absence as HANDLED if taken over from the queue
       if (activeAbsenceId) {
@@ -208,11 +248,17 @@ export default function PiketPanel({ profile, frozen }: any) {
           handledById: profile.uid,
           handledByName: profile.name || profile.email,
           handledAt: Date.now(),
+          publishedToLms,
         }).catch(() => null);
         setActiveAbsenceId(null);
         await loadAbsencesQueue();
       }
 
+      setStatusMessage(
+        publishedToLms
+          ? 'Laporan piket tersimpan & tugas dibagikan ke Kelas Digital (LMS) siswa.'
+          : 'Laporan piket berhasil disimpan!'
+      );
       setStatus('success');
       
       // Reset form
@@ -220,9 +266,12 @@ export default function PiketPanel({ profile, frozen }: any) {
       setSelectedClass('');
       setSearchClass('');
       setAbsentTeacher('');
+      setAbsentTeacherId('');
       setSubject('');
       setMateri('');
       setNotes('');
+      setActiveAttachmentUrl('');
+      setActiveAttachmentTitle('');
     } catch (error) {
       console.error(error);
       setStatus('error');
@@ -347,8 +396,12 @@ export default function PiketPanel({ profile, frozen }: any) {
                           setSearchClass(item.className);
                           setSubject(item.subject);
                           setAbsentTeacher(item.teacherName);
+                          setAbsentTeacherId(item.teacherId || '');
                           setMateri(item.taskInstructions);
                           setNotes(`Titip tugas (${item.reason}) dari ${item.teacherName}`);
+                          setActiveAttachmentUrl(item.attachmentUrl || '');
+                          setActiveAttachmentTitle(item.attachmentTitle || '');
+                          setShareTaskToLms(true);
                           fetchStudents(item.className);
                         }}
                         className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-3.5 py-1.5 rounded-lg transition-colors"
@@ -374,9 +427,13 @@ export default function PiketPanel({ profile, frozen }: any) {
               const idx = e.target.value;
               if (idx !== '') {
                 const s = todaySchedules[Number(idx)];
+                setActiveAbsenceId(null);
                 setSearchClass(s.className);
                 setSubject(s.subject);
                 setAbsentTeacher(teachers[s.teacherId] || '');
+                setAbsentTeacherId(s.teacherId || '');
+                setActiveAttachmentUrl('');
+                setActiveAttachmentTitle('');
                 fetchStudents(s.className);
               }
             }}
@@ -463,8 +520,8 @@ export default function PiketPanel({ profile, frozen }: any) {
             />
           </div>
           
-          <div className="md:col-span-2">
-            <label className="block text-sm font-medium text-gray-700 mb-1">Materi / Tugas yang Diberikan</label>
+          <div className="md:col-span-2 space-y-2">
+            <label className="block text-sm font-medium text-gray-700">Materi / Tugas yang Diberikan</label>
             <input
               type="text"
               value={materi}
@@ -472,6 +529,18 @@ export default function PiketPanel({ profile, frozen }: any) {
               placeholder="Contoh: Mengerjakan LKS Halaman 45"
               className="w-full p-2 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500"
             />
+            <label className="inline-flex items-center gap-2 text-xs text-gray-700 cursor-pointer select-none pt-1">
+              <input
+                type="checkbox"
+                checked={shareTaskToLms}
+                onChange={(e) => setShareTaskToLms(e.target.checked)}
+                className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+              />
+              <span>
+                Bagikan instruksi tugas ini ke <strong>Kelas Digital (LMS)</strong> siswa
+                {activeAttachmentUrl ? ` (termasuk lampiran: ${activeAttachmentTitle || 'Dokumen'})` : ''}
+              </span>
+            </label>
           </div>
 
           <div className="md:col-span-2">
@@ -564,7 +633,7 @@ export default function PiketPanel({ profile, frozen }: any) {
       {status === 'success' && (
         <div className="fixed bottom-4 right-4 bg-green-600 text-white p-4 rounded-lg shadow-lg flex items-center">
           <CheckCircle className="w-5 h-5 mr-2" />
-          Laporan piket berhasil disimpan!
+          {statusMessage}
         </div>
       )}
     </div>
