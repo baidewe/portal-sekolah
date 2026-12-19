@@ -254,10 +254,59 @@ export default function PiketPanel({ profile, frozen }: any) {
         await loadAbsencesQueue();
       }
 
+      // Non-blocking WhatsApp group report (same BYOK Fonnte gateway as regular teacher attendance)
+      const now = new Date();
+      const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      const [yy, mm, dd] = todayStr.split('-');
+      const formattedDateTime = `${dd}/${mm}/${yy} ${timeStr}`;
+
+      let rekapAbsensi = `✅ Hadir: ${hadirCount}`;
+      if (terlambatCount > 0) rekapAbsensi += `\n🕒 Terlambat: ${terlambatCount}`;
+      if (sakitCount > 0) rekapAbsensi += `\n🤒 Sakit: ${sakitCount}`;
+      if (izinCount > 0) rekapAbsensi += `\n💌 Izin: ${izinCount}`;
+      if (alfaCount > 0) rekapAbsensi += `\n❌ Alfa: ${alfaCount}`;
+
+      const lmsLine = publishedToLms ? '\n📲 LMS: Tugas dibagikan ke Kelas Digital siswa' : '';
+      const piketWaMessage = `*LAPORAN GURU PIKET (PENGAMBILALIHAN KELAS)*
+👮 Guru Piket: ${profile.name || profile.email || 'Guru Piket'}
+👤 Menggantikan: ${absentTeacher || '-'}
+📁 Kelas: ${selectedClass} (${subject})
+📅 ${formattedDateTime}
+📚 Pertemuan ke: ${pertemuan}
+📝 Tugas/Materi: ${materi || notes || '-'}${lmsLine}
+
+*Rekap Absensi:*
+${rekapAbsensi}
+
+Sistem Administrasi Sekolah 🚀`;
+
+      let waSuffix = '';
+      try {
+        const waResp = await fetch('/api/send-wa', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            tenantId: activeTenant?.id,
+            message: piketWaMessage,
+          }),
+        });
+        const waJson = await waResp.json().catch(() => ({ success: false }));
+        if (waJson?.success) {
+          waSuffix = ' & notifikasi WA grup terkirim.';
+        } else if (waJson?.code === 'WA_TOKEN_NOT_CONFIGURED') {
+          waSuffix = ' (WA grup dilewati: Fonnte sekolah belum diatur).';
+        } else {
+          waSuffix = ` (WA grup gagal: ${waJson?.error || 'cek integrasi WA'}).`;
+        }
+      } catch {
+        waSuffix = ' (Notifikasi WA grup dilewati).';
+      }
+
       setStatusMessage(
         publishedToLms
-          ? 'Laporan piket tersimpan & tugas dibagikan ke Kelas Digital (LMS) siswa.'
-          : 'Laporan piket berhasil disimpan!'
+          ? `Laporan piket tersimpan, tugas dibagikan ke LMS siswa${waSuffix}`
+          : `Laporan piket berhasil disimpan${waSuffix}`
       );
       setStatus('success');
       
