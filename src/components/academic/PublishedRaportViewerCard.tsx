@@ -4,9 +4,16 @@ import { collection, query, where, getDocs } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { loadSchoolLetterhead } from '../../domains/legal/legalDocumentService';
 import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
-import type { StudentRaportRecord } from '../../domains/academic/raportUtils';
-import { printIsolatedRaportElement } from '../../domains/academic/raportPrintUtils';
+import type {
+  RaportPrintScope,
+  StudentRaportRecord,
+} from '../../domains/academic/raportUtils';
+import {
+  printIsolatedRaportElement,
+  type RaportPaperSize,
+} from '../../domains/academic/raportPrintUtils';
 import OfficialRaportDocument from './OfficialRaportDocument';
+import OfficialRaportFrontMatter from './OfficialRaportFrontMatter';
 
 interface PublishedRaportViewerCardProps {
   studentId?: string | null;
@@ -21,6 +28,8 @@ export default function PublishedRaportViewerCard({
 }: PublishedRaportViewerCardProps) {
   const [records, setRecords] = useState<StudentRaportRecord[]>([]);
   const [selectedRecord, setSelectedRecord] = useState<StudentRaportRecord | null>(null);
+  const [paperSize, setPaperSize] = useState<RaportPaperSize>('A4');
+  const [printScope, setPrintScope] = useState<RaportPrintScope>('full_bundle');
   const raportPrintRef = useRef<HTMLDivElement | null>(null);
   const [letterhead, setLetterhead] = useState<SchoolLetterheadInfo>({
     schoolName: schoolName || 'SEKOLAH',
@@ -114,18 +123,42 @@ export default function PublishedRaportViewerCard({
               <div className="font-bold text-sm">
                 E-Raport — {selectedRecord.studentName} ({selectedRecord.academicYear} • {selectedRecord.semester})
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={printScope}
+                  onChange={(e) => setPrintScope(e.target.value as RaportPrintScope)}
+                  className="bg-slate-800 border border-slate-700 text-white rounded-lg px-2.5 py-1 text-xs font-medium outline-none"
+                >
+                  <option value="full_bundle">Bundel Lengkap</option>
+                  <option value="grades_only">Rapor Nilai</option>
+                  <option value="front_matter">Cover &amp; Identitas</option>
+                </select>
+                <div className="inline-flex rounded-lg bg-slate-800 border border-slate-700 p-0.5 text-xs">
+                  {(['A4', 'F4'] as RaportPaperSize[]).map((sz) => (
+                    <button
+                      key={sz}
+                      type="button"
+                      onClick={() => setPaperSize(sz)}
+                      className={`px-2 py-0.5 rounded font-bold ${
+                        paperSize === sz ? 'bg-indigo-600 text-white' : 'text-slate-300'
+                      }`}
+                    >
+                      {sz}
+                    </button>
+                  ))}
+                </div>
                 <button
                   type="button"
                   onClick={() =>
                     printIsolatedRaportElement(
                       raportPrintRef.current,
-                      `Rapor_${selectedRecord.studentName}_${selectedRecord.className}_${selectedRecord.academicYear}`
+                      `Rapor_${selectedRecord.studentName}_${selectedRecord.className}_${selectedRecord.academicYear}_${paperSize}`,
+                      paperSize
                     )
                   }
                   className="inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-3.5 py-1.5 rounded-lg"
                 >
-                  <Printer className="w-4 h-4" /> Cetak / PDF
+                  <Printer className="w-4 h-4" /> Cetak {paperSize}
                 </button>
                 <button
                   type="button"
@@ -139,25 +172,44 @@ export default function PublishedRaportViewerCard({
 
             <div className="p-6 overflow-y-auto print:overflow-visible print:p-0">
               <div ref={raportPrintRef}>
-              <OfficialRaportDocument
-                letterhead={letterhead}
-                studentName={selectedRecord.studentName}
-                nisn={selectedRecord.nisn}
-                className={selectedRecord.className}
-                phase={selectedRecord.phase}
-                semester={selectedRecord.semester}
-                academicYear={selectedRecord.academicYear}
-                subjects={selectedRecord.publishedSnapshot?.subjects || []}
-                extracurriculars={selectedRecord.extracurriculars || []}
-                absences={selectedRecord.publishedSnapshot?.absences || { sakit: 0, izin: 0, alpa: 0 }}
-                homeroomNote={selectedRecord.homeroomNote || ''}
-                promotionStatus={selectedRecord.promotionStatus}
-                homeroomTeacherName={selectedRecord.publishedSnapshot?.homeroomTeacherName}
-                homeroomTeacherNip={selectedRecord.publishedSnapshot?.homeroomTeacherNip}
-                principalName={selectedRecord.publishedSnapshot?.principalName}
-                principalNip={selectedRecord.publishedSnapshot?.principalNip}
-                cityDateLabel={selectedRecord.publishedSnapshot?.cityDateLabel}
-              />
+                {printScope !== 'grades_only' && (
+                  <OfficialRaportFrontMatter
+                    letterhead={letterhead}
+                    studentName={selectedRecord.studentName}
+                    nis={selectedRecord.publishedSnapshot?.nis}
+                    nisn={selectedRecord.nisn}
+                    studentPhotoUrl={selectedRecord.publishedSnapshot?.studentPhotoUrl}
+                    biodata={selectedRecord.publishedSnapshot?.studentBiodata}
+                    principalName={selectedRecord.publishedSnapshot?.principalName}
+                    principalNip={selectedRecord.publishedSnapshot?.principalNip}
+                    cityDateLabel={selectedRecord.publishedSnapshot?.cityDateLabel}
+                    coverTheme={selectedRecord.publishedSnapshot?.coverTheme || 'navy'}
+                  />
+                )}
+                {printScope !== 'front_matter' && (
+                  <div className={printScope === 'full_bundle' ? 'raport-page-break-before pt-8 print:pt-0' : ''}>
+                    <OfficialRaportDocument
+                      letterhead={letterhead}
+                      studentName={selectedRecord.studentName}
+                      nisn={selectedRecord.nisn}
+                      nis={selectedRecord.publishedSnapshot?.nis}
+                      className={selectedRecord.className}
+                      phase={selectedRecord.phase}
+                      semester={selectedRecord.semester}
+                      academicYear={selectedRecord.academicYear}
+                      subjects={selectedRecord.publishedSnapshot?.subjects || []}
+                      extracurriculars={selectedRecord.extracurriculars || []}
+                      absences={selectedRecord.publishedSnapshot?.absences || { sakit: 0, izin: 0, alpa: 0 }}
+                      homeroomNote={selectedRecord.homeroomNote || ''}
+                      promotionStatus={selectedRecord.promotionStatus}
+                      homeroomTeacherName={selectedRecord.publishedSnapshot?.homeroomTeacherName}
+                      homeroomTeacherNip={selectedRecord.publishedSnapshot?.homeroomTeacherNip}
+                      principalName={selectedRecord.publishedSnapshot?.principalName}
+                      principalNip={selectedRecord.publishedSnapshot?.principalNip}
+                      cityDateLabel={selectedRecord.publishedSnapshot?.cityDateLabel}
+                    />
+                  </div>
+                )}
               </div>
             </div>
           </div>

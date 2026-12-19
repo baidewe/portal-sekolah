@@ -16,6 +16,33 @@ import {
 } from './dailyAttendanceUtils';
 
 export type RaportSubjectGroup = 'UMUM' | 'PILIHAN';
+export type RaportCoverTheme = 'navy' | 'emerald' | 'maroon';
+export type RaportPrintScope = 'grades_only' | 'front_matter' | 'full_bundle';
+
+export interface StudentRaportBiodata {
+  birthPlace?: string;
+  birthDate?: string; // ISO YYYY-MM-DD
+  gender?: 'Laki-Laki' | 'Perempuan' | '';
+  religion?: string;
+  previousEducation?: string;
+  address?: string;
+  fatherName?: string;
+  motherName?: string;
+  fatherJob?: string;
+  motherJob?: string;
+  parentAddressStreet?: string;
+  parentAddressVillage?: string;
+  parentAddressDistrict?: string;
+  parentAddressCity?: string;
+  parentAddressProvince?: string;
+  guardianName?: string;
+  guardianJob?: string;
+  guardianAddress?: string;
+  biodataStatus?: 'INCOMPLETE' | 'PENDING_VERIFICATION' | 'VERIFIED';
+  biodataLocked?: boolean;
+  biodataVerifiedBy?: string;
+  biodataVerifiedAt?: number;
+}
 
 export interface RaportExtracurricularItem {
   id: string;
@@ -53,6 +80,10 @@ export interface StudentRaportRecord {
     homeroomTeacherName?: string;
     homeroomTeacherNip?: string;
     cityDateLabel?: string;
+    studentBiodata?: StudentRaportBiodata;
+    studentPhotoUrl?: string;
+    nis?: string;
+    coverTheme?: RaportCoverTheme;
   };
   publishedAt?: number | null;
   updatedAt: number;
@@ -459,4 +490,134 @@ export function formatIndonesianDateLong(d = new Date()): string {
     month: 'long',
     year: 'numeric',
   });
+}
+
+export function formatBirthPlaceDate(place?: string, isoDate?: string): string {
+  const cleanPlace = String(place || '').trim();
+  const rawDate = String(isoDate || '').trim();
+  let datePart = '';
+  if (rawDate) {
+    const parsed = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
+      ? new Date(`${rawDate}T00:00:00`)
+      : new Date(rawDate);
+    if (!Number.isNaN(parsed.getTime())) {
+      datePart = formatIndonesianDateLong(parsed);
+    } else {
+      datePart = rawDate;
+    }
+  }
+  if (cleanPlace && datePart) return `${cleanPlace}, ${datePart}`;
+  return cleanPlace || datePart || '-';
+}
+
+export function extractStudentBiodataFromUser(user: any): StudentRaportBiodata {
+  if (!user) return {};
+  return {
+    birthPlace: String(user.birthPlace || user.tempatLahir || '').trim(),
+    birthDate: String(user.birthDate || user.tanggalLahir || '').trim(),
+    gender:
+      user.gender === 'Laki-Laki' || user.gender === 'L' || user.jenisKelamin === 'Laki-Laki'
+        ? 'Laki-Laki'
+        : user.gender === 'Perempuan' || user.gender === 'P' || user.jenisKelamin === 'Perempuan'
+          ? 'Perempuan'
+          : '',
+    religion: String(user.religion || user.agama || '').trim(),
+    previousEducation: String(user.previousEducation || user.asalSekolah || '').trim(),
+    address: String(user.address || user.alamat || '').trim(),
+    fatherName: String(user.fatherName || user.namaAyah || '').trim(),
+    motherName: String(user.motherName || user.namaIbu || '').trim(),
+    fatherJob: String(user.fatherJob || user.pekerjaanAyah || '').trim(),
+    motherJob: String(user.motherJob || user.pekerjaanIbu || '').trim(),
+    parentAddressStreet: String(user.parentAddressStreet || user.address || '').trim(),
+    parentAddressVillage: String(user.parentAddressVillage || '').trim(),
+    parentAddressDistrict: String(user.parentAddressDistrict || '').trim(),
+    parentAddressCity: String(user.parentAddressCity || '').trim(),
+    parentAddressProvince: String(user.parentAddressProvince || '').trim(),
+    guardianName: String(user.guardianName || '').trim(),
+    guardianJob: String(user.guardianJob || '').trim(),
+    guardianAddress: String(user.guardianAddress || '').trim(),
+    biodataStatus: user.biodataStatus,
+    biodataLocked: Boolean(user.biodataLocked),
+    biodataVerifiedBy: user.biodataVerifiedBy,
+    biodataVerifiedAt: user.biodataVerifiedAt,
+  };
+}
+
+export function computeStudentBiodataCompleteness(user: any): {
+  filled: number;
+  total: number;
+  percent: number;
+  status: 'VERIFIED' | 'PENDING_VERIFICATION' | 'INCOMPLETE';
+} {
+  const b = extractStudentBiodataFromUser(user);
+  const coreFields = [
+    b.birthPlace,
+    b.birthDate,
+    b.gender,
+    b.religion,
+    b.previousEducation,
+    b.address,
+    b.fatherName,
+    b.motherName,
+    b.fatherJob,
+    b.motherJob,
+  ];
+  const filled = coreFields.filter((v) => String(v || '').trim().length > 0).length;
+  const total = coreFields.length;
+  const percent = Math.round((filled / total) * 100);
+
+  if (b.biodataLocked || b.biodataStatus === 'VERIFIED') {
+    return { filled, total, percent, status: 'VERIFIED' };
+  }
+  if (b.biodataStatus === 'PENDING_VERIFICATION' || filled >= 6) {
+    return { filled, total, percent, status: 'PENDING_VERIFICATION' };
+  }
+  return { filled, total, percent, status: 'INCOMPLETE' };
+}
+
+export function getOfficialLevelAndMinistry(jenjang?: string, schoolName?: string): {
+  levelHeading: string;
+  ministryLine: string;
+} {
+  const combined = `${String(jenjang || '')} ${String(schoolName || '')}`.toUpperCase();
+  if (/\bMA\b|MADRASAH ALIYAH/.test(combined)) {
+    return {
+      levelHeading: 'MADRASAH ALIYAH (MA)',
+      ministryLine: 'KEMENTERIAN AGAMA REPUBLIK INDONESIA',
+    };
+  }
+  if (/\bMTS\b|MADRASAH TSANAWIYAH/.test(combined)) {
+    return {
+      levelHeading: 'MADRASAH TSANAWIYAH (MTs)',
+      ministryLine: 'KEMENTERIAN AGAMA REPUBLIK INDONESIA',
+    };
+  }
+  if (/\bMI\b|MADRASAH IBTIDAIYAH/.test(combined)) {
+    return {
+      levelHeading: 'MADRASAH IBTIDAIYAH (MI)',
+      ministryLine: 'KEMENTERIAN AGAMA REPUBLIK INDONESIA',
+    };
+  }
+  if (/\bSMK\b|KEJURUAN/.test(combined)) {
+    return {
+      levelHeading: 'SEKOLAH MENENGAH KEJURUAN (SMK)',
+      ministryLine: 'KEMENTERIAN PENDIDIKAN DASAR DAN MENENGAH REPUBLIK INDONESIA',
+    };
+  }
+  if (/\bSMP\b|PERTAMA/.test(combined)) {
+    return {
+      levelHeading: 'SEKOLAH MENENGAH PERTAMA (SMP)',
+      ministryLine: 'KEMENTERIAN PENDIDIKAN DASAR DAN MENENGAH REPUBLIK INDONESIA',
+    };
+  }
+  if (/\bSD\b|SEKOLAH DASAR/.test(combined)) {
+    return {
+      levelHeading: 'SEKOLAH DASAR (SD)',
+      ministryLine: 'KEMENTERIAN PENDIDIKAN DASAR DAN MENENGAH REPUBLIK INDONESIA',
+    };
+  }
+  return {
+    levelHeading: 'SEKOLAH MENENGAH ATAS (SMA)',
+    ministryLine: 'KEMENTERIAN PENDIDIKAN DASAR DAN MENENGAH REPUBLIK INDONESIA',
+  };
 }

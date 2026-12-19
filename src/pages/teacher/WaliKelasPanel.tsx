@@ -6,6 +6,8 @@ import { useTenant } from '../../foundation/tenant/TenantContext';
 import { usePeriod } from '../../contexts/PeriodContext';
 import { exportToCSV } from '../../lib/exportUtils';
 import OfficialRaportDocument from '../../components/academic/OfficialRaportDocument';
+import OfficialRaportFrontMatter, { RAPORT_COVER_PALETTES } from '../../components/academic/OfficialRaportFrontMatter';
+import StudentBiodataFormCard from '../../components/academic/StudentBiodataFormCard';
 import { loadSchoolLetterhead } from '../../domains/legal/legalDocumentService';
 import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
 import {
@@ -16,14 +18,21 @@ import {
 } from '../../domains/academic/dailyAttendanceUtils';
 import {
   computeSemesterAbsenceSummary,
+  computeStudentBiodataCompleteness,
   computeStudentSubjectRaport,
+  extractStudentBiodataFromUser,
   formatIndonesianDateLong,
   inferPhaseFromClassName,
+  type RaportCoverTheme,
   type RaportExtracurricularItem,
+  type RaportPrintScope,
   type StudentRaportRecord,
   type StudentSubjectRaportRow,
 } from '../../domains/academic/raportUtils';
-import { printIsolatedRaportElement } from '../../domains/academic/raportPrintUtils';
+import {
+  printIsolatedRaportElement,
+  type RaportPaperSize,
+} from '../../domains/academic/raportPrintUtils';
 
 export default function WaliKelasPanel({ profile, className, frozen }: { profile: any; className: string; frozen: boolean }) {
   const [activeSubTab, setActiveSubTab] = useState('jurnal');
@@ -68,7 +77,7 @@ export default function WaliKelasPanel({ profile, className, frozen }: { profile
         {activeSubTab === 'jurnal' && (
           <JurnalKelasTab className={className} onCreateCase={handleCreateCaseFromHeatmap} />
         )}
-        {activeSubTab === 'siswa' && <DaftarSiswaTab className={className} />}
+        {activeSubTab === 'siswa' && <DaftarSiswaTab className={className} profile={profile} frozen={frozen} />}
         {activeSubTab === 'kasus' && (
           <CatatanKasusTab
             className={className}
@@ -463,9 +472,10 @@ function JurnalKelasTab({ className, onCreateCase }: { className: string; onCrea
   );
 }
 
-function DaftarSiswaTab({ className }: { className: string }) {
+function DaftarSiswaTab({ className, profile, frozen }: { className: string; profile?: any; frozen?: boolean }) {
   const [students, setStudents] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [verifyingStudent, setVerifyingStudent] = useState<any | null>(null);
 
   useEffect(() => {
     const fetchStudents = async () => {
@@ -493,8 +503,8 @@ function DaftarSiswaTab({ className }: { className: string }) {
 
   return (
     <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
-      <div className="p-4 border-b border-gray-200 bg-gray-50 flex justify-between items-center">
-        <h4 className="font-semibold text-gray-800">Daftar Siswa Kelas {className}</h4>
+      <div className="p-4 border-b border-gray-200 bg-gray-50 flex flex-wrap justify-between items-center gap-2">
+        <h4 className="font-semibold text-gray-800">Daftar Siswa &amp; Verifikasi Biodata Rapor — Kelas {className}</h4>
         <span className="bg-indigo-100 text-indigo-800 text-xs font-medium px-2.5 py-0.5 rounded-full">
           {students.length} Siswa
         </span>
@@ -506,29 +516,89 @@ function DaftarSiswaTab({ className }: { className: string }) {
               <th className="py-3 px-4 font-semibold">NIS/NISN</th>
               <th className="py-3 px-4 font-semibold">Nama Lengkap</th>
               <th className="py-3 px-4 font-semibold">Email</th>
-              <th className="py-3 px-4 font-semibold text-center">Status</th>
+              <th className="py-3 px-4 font-semibold text-center">Biodata Rapor</th>
+              <th className="py-3 px-4 font-semibold text-right">Aksi</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
             {students.length === 0 ? (
               <tr>
-                <td colSpan={4} className="py-8 text-center text-gray-500">Belum ada data siswa.</td>
+                <td colSpan={5} className="py-8 text-center text-gray-500">Belum ada data siswa.</td>
               </tr>
             ) : (
-              students.map((s, i) => (
-                <tr key={s.uid || s.id || i} className="hover:bg-gray-50">
-                  <td className="py-3 px-4 font-medium text-gray-600 font-mono text-xs">{s.nisn || s.nis || '-'}</td>
-                  <td className="py-3 px-4 font-medium text-gray-900">{s.name}</td>
-                  <td className="py-3 px-4 text-gray-600">{s.email || '-'}</td>
-                  <td className="py-3 px-4 text-center">
-                    <span className="bg-emerald-100 text-emerald-800 text-xs font-medium px-2.5 py-0.5 rounded-full">Aktif</span>
-                  </td>
-                </tr>
-              ))
+              students.map((s, i) => {
+                const bio = computeStudentBiodataCompleteness(s);
+                return (
+                  <tr key={s.uid || s.id || i} className="hover:bg-gray-50">
+                    <td className="py-3 px-4 font-medium text-gray-600 font-mono text-xs">{s.nisn || s.nis || '-'}</td>
+                    <td className="py-3 px-4 font-medium text-gray-900">{s.name}</td>
+                    <td className="py-3 px-4 text-gray-600">{s.email || '-'}</td>
+                    <td className="py-3 px-4 text-center">
+                      {bio.status === 'VERIFIED' ? (
+                        <span className="inline-flex items-center gap-1 bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-semibold px-2.5 py-0.5 rounded-full">
+                          <CheckCircle2 className="w-3 h-3" /> Terverifikasi ({bio.percent}%)
+                        </span>
+                      ) : bio.status === 'PENDING_VERIFICATION' ? (
+                        <span className="inline-flex bg-amber-50 text-amber-800 border border-amber-200 text-xs font-semibold px-2.5 py-0.5 rounded-full">
+                          Perlu Verifikasi ({bio.percent}%)
+                        </span>
+                      ) : (
+                        <span className="inline-flex bg-gray-100 text-gray-600 text-xs font-medium px-2.5 py-0.5 rounded-full">
+                          Belum Lengkap ({bio.percent}%)
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      <button
+                        type="button"
+                        onClick={() => setVerifyingStudent(s)}
+                        className="text-indigo-600 hover:text-indigo-900 font-semibold text-xs inline-flex items-center gap-1"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5" /> Periksa Biodata
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>
       </div>
+
+      {verifyingStudent && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="bg-white rounded-2xl w-full max-w-3xl max-h-[90vh] overflow-hidden shadow-2xl flex flex-col">
+            <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between">
+              <div>
+                <h3 className="font-bold text-sm">Verifikasi Biodata Rapor — {verifyingStudent.name}</h3>
+                <p className="text-xs text-slate-300">NIS/NISN: {verifyingStudent.nis || '-'} / {verifyingStudent.nisn || '-'}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVerifyingStudent(null)}
+                className="text-slate-400 hover:text-white p-1"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-4 overflow-y-auto">
+              <StudentBiodataFormCard
+                student={verifyingStudent}
+                mode="verifier"
+                verifierName={profile?.name || 'Wali Kelas'}
+                frozen={frozen}
+                onSaved={(updatedFields) => {
+                  const uid = verifyingStudent.uid || verifyingStudent.id;
+                  setStudents((prev) =>
+                    prev.map((st) => ((st.uid || st.id) === uid ? { ...st, ...updatedFields } : st))
+                  );
+                  setVerifyingStudent((prev: any) => (prev ? { ...prev, ...updatedFields } : null));
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -761,6 +831,9 @@ function ERaportTab({ className, profile, frozen }: { className: string; profile
 
   const [previewStudent, setPreviewStudent] = useState<any | null>(null);
   const [modalView, setModalView] = useState<'preview' | 'edit'>('preview');
+  const [paperSize, setPaperSize] = useState<RaportPaperSize>('A4');
+  const [printScope, setPrintScope] = useState<RaportPrintScope>('full_bundle');
+  const [coverTheme, setCoverTheme] = useState<RaportCoverTheme>('navy');
   const raportPrintRef = useRef<HTMLDivElement | null>(null);
   const [homeroomNote, setHomeroomNote] = useState('');
   const [extracurriculars, setExtracurriculars] = useState<RaportExtracurricularItem[]>([]);
@@ -1049,6 +1122,10 @@ function ERaportTab({ className, profile, frozen }: { className: string; profile
           homeroomTeacherName: profile?.name || 'Wali Kelas',
           homeroomTeacherNip: profile?.nip || '',
           cityDateLabel,
+          studentBiodata: extractStudentBiodataFromUser(previewStudent),
+          studentPhotoUrl: previewStudent.photoUrl || '',
+          nis: previewStudent.nis || '',
+          coverTheme,
         },
         publishedAt: targetStatus === 'PUBLISHED' ? Date.now() : savedRecords[previewStudent.uid]?.publishedAt || null,
         updatedAt: Date.now(),
@@ -1254,7 +1331,8 @@ function ERaportTab({ className, profile, frozen }: { className: string; profile
                     const doPrint = () =>
                       printIsolatedRaportElement(
                         raportPrintRef.current,
-                        `Rapor_${previewStudent.name}_${className}_${academicYearLabel}`
+                        `Rapor_${previewStudent.name}_${className}_${academicYearLabel}_${paperSize}`,
+                        paperSize
                       );
                     if (modalView !== 'preview') {
                       setModalView('preview');
@@ -1265,7 +1343,7 @@ function ERaportTab({ className, profile, frozen }: { className: string; profile
                   }}
                   className="inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-3.5 py-1.5 rounded-lg"
                 >
-                  <Printer className="w-4 h-4" /> Cetak / PDF
+                  <Printer className="w-4 h-4" /> Cetak {paperSize}
                 </button>
                 <button
                   type="button"
@@ -1277,6 +1355,74 @@ function ERaportTab({ className, profile, frozen }: { className: string; profile
               </div>
             </div>
 
+            {/* Print Options Sub-Bar (Paper A4/F4, Package Scope, Cover Theme) */}
+            {modalView === 'preview' && (
+              <div className="px-5 py-2.5 bg-slate-100 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs print:hidden">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-gray-600">Paket:</span>
+                  <select
+                    value={printScope}
+                    onChange={(e) => setPrintScope(e.target.value as RaportPrintScope)}
+                    className="border border-gray-300 rounded-lg px-2.5 py-1 bg-white font-semibold text-gray-800 outline-none focus:border-indigo-500"
+                  >
+                    <option value="full_bundle">Bundel Lengkap (Cover + Identitas + Nilai)</option>
+                    <option value="grades_only">Hanya Rapor Nilai Semester</option>
+                    <option value="front_matter">Hanya Cover &amp; Identitas (Hal. 1–3)</option>
+                  </select>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-semibold text-gray-600">Kertas:</span>
+                    <div className="inline-flex rounded-lg bg-white border border-gray-300 p-0.5">
+                      {(['A4', 'F4'] as RaportPaperSize[]).map((sz) => (
+                        <button
+                          key={sz}
+                          type="button"
+                          onClick={() => setPaperSize(sz)}
+                          className={`px-2.5 py-0.5 rounded font-bold transition-colors ${
+                            paperSize === sz ? 'bg-indigo-600 text-white' : 'text-gray-600 hover:text-gray-900'
+                          }`}
+                        >
+                          {sz === 'F4' ? 'F4 (Folio)' : 'A4'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {printScope !== 'grades_only' && (
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-semibold text-gray-600">Cover:</span>
+                      <div className="inline-flex items-center gap-1">
+                        {(['navy', 'emerald', 'maroon'] as RaportCoverTheme[]).map((th) => {
+                          const pal = RAPORT_COVER_PALETTES[th];
+                          const selected = coverTheme === th;
+                          return (
+                            <button
+                              key={th}
+                              type="button"
+                              onClick={() => setCoverTheme(th)}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold transition-colors ${
+                                selected
+                                  ? 'bg-white border-gray-900 text-gray-900 shadow-2xs'
+                                  : 'bg-white/70 border-gray-300 text-gray-600 hover:bg-white'
+                              }`}
+                            >
+                              <span
+                                className="w-2.5 h-2.5 rounded-full inline-block"
+                                style={{ backgroundColor: pal.primary }}
+                              />
+                              {pal.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
             {saveFeedback && (
               <div className="px-5 py-2 bg-emerald-50 border-b border-emerald-200 text-xs font-semibold text-emerald-800 print:hidden">
                 {saveFeedback}
@@ -1286,27 +1432,45 @@ function ERaportTab({ className, profile, frozen }: { className: string; profile
             <div className="p-6 overflow-y-auto print:overflow-visible print:p-0">
               {modalView === 'preview' ? (
                 <div ref={raportPrintRef}>
-                <OfficialRaportDocument
-                  letterhead={letterhead}
-                  studentName={previewStudent.name}
-                  nisn={previewStudent.nisn}
-                  nis={previewStudent.nis}
-                  className={className}
-                  phase={phase}
-                  semester={semesterLabel}
-                  academicYear={academicYearLabel}
-                  subjects={previewStudent.subjects || []}
-                  extracurriculars={extracurriculars}
-                  absences={effectiveAbsences}
-                  homeroomNote={homeroomNote}
-                  promotionStatus={promotionStatus}
-                  homeroomTeacherName={profile?.name || 'Wali Kelas'}
-                  homeroomTeacherNip={profile?.nip || ''}
-                  principalName={letterhead.principalName}
-                  principalNip={letterhead.principalNip}
-                  cityDateLabel={cityDateLabel}
-                  isDraft={savedRecords[previewStudent.uid]?.status !== 'PUBLISHED'}
-                />
+                  {printScope !== 'grades_only' && (
+                    <OfficialRaportFrontMatter
+                      letterhead={letterhead}
+                      studentName={previewStudent.name}
+                      nis={previewStudent.nis}
+                      nisn={previewStudent.nisn}
+                      studentPhotoUrl={previewStudent.photoUrl}
+                      biodata={extractStudentBiodataFromUser(previewStudent)}
+                      principalName={letterhead.principalName}
+                      principalNip={letterhead.principalNip}
+                      cityDateLabel={cityDateLabel}
+                      coverTheme={coverTheme}
+                    />
+                  )}
+                  {printScope !== 'front_matter' && (
+                    <div className={printScope === 'full_bundle' ? 'raport-page-break-before pt-8 print:pt-0' : ''}>
+                      <OfficialRaportDocument
+                        letterhead={letterhead}
+                        studentName={previewStudent.name}
+                        nisn={previewStudent.nisn}
+                        nis={previewStudent.nis}
+                        className={className}
+                        phase={phase}
+                        semester={semesterLabel}
+                        academicYear={academicYearLabel}
+                        subjects={previewStudent.subjects || []}
+                        extracurriculars={extracurriculars}
+                        absences={effectiveAbsences}
+                        homeroomNote={homeroomNote}
+                        promotionStatus={promotionStatus}
+                        homeroomTeacherName={profile?.name || 'Wali Kelas'}
+                        homeroomTeacherNip={profile?.nip || ''}
+                        principalName={letterhead.principalName}
+                        principalNip={letterhead.principalNip}
+                        cityDateLabel={cityDateLabel}
+                        isDraft={savedRecords[previewStudent.uid]?.status !== 'PUBLISHED'}
+                      />
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="space-y-6">

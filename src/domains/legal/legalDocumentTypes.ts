@@ -126,6 +126,12 @@ export interface SchoolLetterheadInfo {
   principalNip?: string;
   principalSignatureUrl?: string;
   schoolStampUrl?: string;
+  jenjang?: string; // SD | MI | SMP | MTs | SMA | MA | SMK
+  postalCode?: string;
+  village?: string; // Desa / Kelurahan
+  district?: string; // Kecamatan
+  city?: string; // Kabupaten / Kota
+  province?: string;
 }
 
 /**

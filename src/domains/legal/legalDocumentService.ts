@@ -133,6 +133,12 @@ export async function loadSchoolLetterhead(tenantId: string, fallbackSchoolName?
       principalNip: sp.principalNip || '',
       principalSignatureUrl: sp.principalSignatureUrl || '',
       schoolStampUrl: sp.schoolStampUrl || '',
+      jenjang: sp.jenjang || sp.schoolLevel || gs.jenjang || '',
+      postalCode: sp.postalCode || sp.kodePos || '',
+      village: sp.village || sp.kelurahan || sp.desa || '',
+      district: sp.district || sp.kecamatan || '',
+      city: sp.city || sp.kabupaten || sp.kota || '',
+      province: sp.province || sp.provinsi || '',
     };
   } catch {
     return {

@@ -1,19 +1,56 @@
 /**
- * Isolated A4 Print Utility for Official E-Raport Document
+ * Isolated A4 & F4 (Folio) Print Utility for Official E-Raport Documents
  *
- * Prints ONLY the rendered OfficialRaportDocument element inside a hidden iframe
- * with exact stylesheets and A4 print rules so parent dashboards, tabs, and modals
- * never leak into the printed/PDF pages.
+ * Prints ONLY the rendered OfficialRaport element inside a hidden iframe
+ * with exact stylesheets and A4 (210x297mm) or F4/Folio (215x330mm) print rules
+ * so parent dashboards, tabs, and modals never leak into printed/PDF pages.
  */
+
+export type RaportPaperSize = 'A4' | 'F4';
+
+export const RAPORT_PAPER_SPECS: Record<
+  RaportPaperSize,
+  {
+    id: RaportPaperSize;
+    label: string;
+    shortLabel: string;
+    cssPageSize: string;
+    pageHeightMm: number;
+    pageWidthMm: number;
+    usableHeightMm: number;
+  }
+> = {
+  A4: {
+    id: 'A4',
+    label: 'A4 (210 × 297 mm)',
+    shortLabel: 'A4',
+    cssPageSize: '210mm 297mm',
+    pageWidthMm: 210,
+    pageHeightMm: 297,
+    usableHeightMm: 271, // 297 - (13*2)
+  },
+  F4: {
+    id: 'F4',
+    label: 'F4 / Folio (215 × 330 mm)',
+    shortLabel: 'F4 (Folio)',
+    cssPageSize: '215mm 330mm',
+    pageWidthMm: 215,
+    pageHeightMm: 330,
+    usableHeightMm: 304, // 330 - (13*2)
+  },
+};
 
 export function printIsolatedRaportElement(
   element: HTMLElement | null,
-  documentTitle = 'Laporan Hasil Belajar (Rapor)'
+  documentTitle = 'Laporan Hasil Belajar (Rapor)',
+  paperSize: RaportPaperSize = 'A4'
 ): void {
   if (!element || typeof window === 'undefined' || typeof document === 'undefined') {
     window.print();
     return;
   }
+
+  const paper = RAPORT_PAPER_SPECS[paperSize] || RAPORT_PAPER_SPECS.A4;
 
   // Remove any stale print iframe from earlier prints
   const existing = document.getElementById('eduos-raport-print-frame');
@@ -56,8 +93,8 @@ export function printIsolatedRaportElement(
   ${headNodes}
   <style>
     @page {
-      size: A4 portrait;
-      margin: 12mm 14mm;
+      size: ${paper.cssPageSize};
+      margin: 13mm 14mm;
     }
     html, body {
       background: #ffffff !important;
@@ -75,6 +112,20 @@ export function printIsolatedRaportElement(
       width: 100%;
       max-width: 100%;
       background: #ffffff;
+    }
+    .raport-sheet-page {
+      min-height: ${paper.usableHeightMm - 4}mm !important;
+      box-sizing: border-box !important;
+      page-break-after: always;
+      break-after: page;
+    }
+    .raport-sheet-page:last-child {
+      page-break-after: auto;
+      break-after: auto;
+    }
+    .raport-page-break-before {
+      page-break-before: always;
+      break-before: page;
     }
     table {
       page-break-inside: auto;
@@ -102,14 +153,12 @@ export function printIsolatedRaportElement(
       iframe.contentWindow?.focus();
       iframe.contentWindow?.print();
     } finally {
-      // Clean up iframe after print dialog closes
       setTimeout(() => {
         iframe.remove();
       }, 1500);
     }
   };
 
-  // Wait briefly for external stylesheets & school logo image inside iframe to finish loading
   const images = Array.from(iframeDoc.images || []);
   const pendingImages = images.filter((img) => !img.complete);
   if (pendingImages.length === 0) {

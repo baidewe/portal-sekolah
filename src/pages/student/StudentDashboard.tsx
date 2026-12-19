@@ -15,6 +15,7 @@ import StudentCardPreview from '../../components/student/StudentCardPreview';
 import StudentLmsPanel from './StudentLmsPanel';
 import AlumniBookShelfView from './AlumniBookShelfView';
 import PublishedRaportViewerCard from '../../components/academic/PublishedRaportViewerCard';
+import StudentBiodataFormCard from '../../components/academic/StudentBiodataFormCard';
 import AccountSecurityCard from '../../components/auth/AccountSecurityCard';
 import PassportPhotoCropperModal from '../../components/shared/PassportPhotoCropperModal';
 import { StudentCardTemplateConfig, createDefaultStudentCardConfig } from '../../lib/studentCardRenderer';
@@ -885,6 +886,12 @@ function ProfileTab({ profile, refreshProfile }: { profile: any; refreshProfile:
           setPendingCropFile(null);
           handlePhotoUpload(croppedFile);
         }}
+      />
+
+      <StudentBiodataFormCard
+        student={profile}
+        mode="student"
+        onSaved={refreshProfile}
       />
 
       <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
