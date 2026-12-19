@@ -4,7 +4,7 @@ import { collection, query, where, getDocs, orderBy, addDoc, deleteDoc, doc } fr
 import { db } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTenant } from '../../foundation/tenant/TenantContext';
-import { getCurriculumConfig, getMasterCurriculumConfig } from '../../domains/academic/services';
+import { getCurriculumConfig, getMasterCurriculumConfig, getAcademicCalendar } from '../../domains/academic/services';
 import {
   computeTeacherComplianceRows,
   EVALUATION_GRADE_META,
@@ -60,14 +60,45 @@ export default function AdminDashboard() {
   const [totalClasses, setTotalClasses] = useState(0);
   const [financialTotal, setFinancialTotal] = useState(0);
 
-  const [teacherActivities, setTeacherActivities] = useState<TeacherComplianceRow[]>([]);
   const [rawStudents, setRawStudents] = useState<any[]>([]);
+  const [rawTeachers, setRawTeachers] = useState<any[]>([]);
   const [rawAttendanceLogs, setRawAttendanceLogs] = useState<any[]>([]);
+  const [rawTeacherDocs, setRawTeacherDocs] = useState<any[]>([]);
+  const [rawTeacherAbsences, setRawTeacherAbsences] = useState<any[]>([]);
+  const [rawPiketLogs, setRawPiketLogs] = useState<any[]>([]);
+  const [rawSchedules, setRawSchedules] = useState<any[]>([]);
+  const [rawCalendarEvents, setRawCalendarEvents] = useState<any[]>([]);
   const [selectedAttendanceMonth, setSelectedAttendanceMonth] = useState(() => {
     const now = new Date();
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
   });
   const [payments, setPayments] = useState<any[]>([]);
+
+  const teacherActivities: TeacherComplianceRow[] = useMemo(
+    () =>
+      computeTeacherComplianceRows({
+        teachers: rawTeachers,
+        attendanceLogs: rawAttendanceLogs,
+        teacherDocs: rawTeacherDocs,
+        teacherAbsences: rawTeacherAbsences,
+        piketLogs: rawPiketLogs,
+        schedules: rawSchedules,
+        calendarEvents: rawCalendarEvents,
+        evaluationMonth: selectedAttendanceMonth,
+        tenantId: activeTenant?.id,
+      }),
+    [
+      rawTeachers,
+      rawAttendanceLogs,
+      rawTeacherDocs,
+      rawTeacherAbsences,
+      rawPiketLogs,
+      rawSchedules,
+      rawCalendarEvents,
+      selectedAttendanceMonth,
+      activeTenant?.id,
+    ]
+  );
 
   useEffect(() => {
     let isMounted = true;
@@ -86,6 +117,8 @@ export default function AdminDashboard() {
           snapTeacherDocs,
           snapTeacherAbsences,
           snapPiketLogs,
+          snapSchedules,
+          calRes,
         ] = await Promise.all([
           getDocs(query(collection(db, 'users'), where('role', '==', 'student'))).catch(() => null),
           getDocs(query(collection(db, 'users'), where('role', '==', 'teacher'))).catch(() => null),
@@ -98,6 +131,8 @@ export default function AdminDashboard() {
           getDocs(collection(db, 'teacher_documents')).catch(() => null),
           getDocs(collection(db, 'teacher_absences')).catch(() => null),
           getDocs(collection(db, 'piket_logs')).catch(() => null),
+          getDocs(collection(db, 'schedules')).catch(() => null),
+          getAcademicCalendar(activeTenant?.id).catch(() => null),
         ]);
 
         if (!isMounted) return;
@@ -168,18 +203,22 @@ export default function AdminDashboard() {
           ? snapPiketLogs.docs.map((d) => ({ id: d.id, ...(d.data() as any) }))
           : [];
 
-        setRawStudents(studentsRaw);
-        setRawAttendanceLogs(attendanceRaw);
+        const schedulesRaw = snapSchedules
+          ? snapSchedules.docs.map((d) => ({ id: d.id, ...(d.data() as any) }))
+          : [];
+        const calEventsRaw =
+          calRes && calRes.isSuccess && Array.isArray(calRes.getValue()?.academic_calendar)
+            ? calRes.getValue()!.academic_calendar
+            : [];
 
-        const realTeacherRows = computeTeacherComplianceRows({
-          teachers: teachersRaw,
-          attendanceLogs: attendanceRaw,
-          teacherDocs: docsRaw,
-          teacherAbsences: absencesRaw,
-          piketLogs: piketRaw,
-          tenantId: activeTenant?.id,
-        });
-        setTeacherActivities(realTeacherRows);
+        setRawStudents(studentsRaw);
+        setRawTeachers(teachersRaw);
+        setRawAttendanceLogs(attendanceRaw);
+        setRawTeacherDocs(docsRaw);
+        setRawTeacherAbsences(absencesRaw);
+        setRawPiketLogs(piketRaw);
+        setRawSchedules(schedulesRaw);
+        setRawCalendarEvents(calEventsRaw);
       } catch (error) {
         console.error('Error loading admin overview data:', error);
       }
@@ -569,9 +608,15 @@ export default function AdminDashboard() {
           <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
             <h3 className="text-lg font-bold text-gray-900 flex items-center space-x-2">
               <CheckCircle2 className="w-5 h-5 text-indigo-600" />
-              <span>Rapor Kepatuhan KBM, RPP &amp; Piket Guru</span>
+              <span>Rapor Kepatuhan KBM, SOP Absen, RPP &amp; Piket Guru</span>
             </h3>
             <div className="flex flex-wrap items-center gap-2 text-xs">
+              {teacherActivities.some((t) => t.missedSopSessions > 0) && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-200 font-semibold">
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  {teacherActivities.reduce((s, t) => s + t.missedSopSessions, 0)} sesi lalai SOP absen
+                </span>
+              )}
               {teacherActivities.some((t) => t.sessionsWithoutRpp > 0) && (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
                   <AlertTriangle className="w-3.5 h-3.5" />
@@ -597,6 +642,7 @@ export default function AdminDashboard() {
                 <tr>
                   <th className="px-4 py-3 font-semibold text-gray-600">Nama Guru</th>
                   <th className="px-4 py-3 font-semibold text-gray-600 text-center">Sesi KBM</th>
+                  <th className="px-4 py-3 font-semibold text-gray-600 text-center">SOP Absen</th>
                   <th className="px-4 py-3 font-semibold text-gray-600 text-center">Kepatuhan RPP</th>
                   <th className="px-4 py-3 font-semibold text-gray-600 text-center">RPP / LKPD</th>
                   <th className="px-4 py-3 font-semibold text-gray-600 text-center">Izin / Piket</th>
@@ -627,6 +673,56 @@ export default function AdminDashboard() {
                               {t.sessionsWithoutRpp} tanpa RPP
                             </span>
                           </div>
+                        )}
+                      </td>
+                      <td
+                        className="px-4 py-3 text-center"
+                        title={
+                          t.missedSopDetails.length > 0
+                            ? `Belum absen:\n${t.missedSopDetails
+                                .slice(0, 8)
+                                .map((m) => `• ${m.dateLabelId} — ${m.className} (${m.subject}, Pertemuan ke-${m.pertemuanKe})`)
+                                .join('\n')}`
+                            : 'Disiplin menjalankan SOP absen'
+                        }
+                      >
+                        {t.sopAttendanceRate !== null ? (
+                          <div className="inline-flex flex-col items-center gap-0.5 min-w-[82px]">
+                            <span
+                              className={`font-bold text-xs ${
+                                t.sopAttendanceRate >= 90
+                                  ? 'text-emerald-700'
+                                  : t.sopAttendanceRate >= 75
+                                    ? 'text-blue-700'
+                                    : 'text-rose-600'
+                              }`}
+                            >
+                              {t.sopAttendanceRate}%
+                            </span>
+                            <div className="w-16 h-1.5 rounded-full bg-gray-100 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${
+                                  t.sopAttendanceRate >= 90
+                                    ? 'bg-emerald-500'
+                                    : t.sopAttendanceRate >= 75
+                                      ? 'bg-blue-500'
+                                      : 'bg-rose-500'
+                                }`}
+                                style={{ width: `${t.sopAttendanceRate}%` }}
+                              />
+                            </div>
+                            <span
+                              className={`text-[10px] font-semibold ${
+                                t.missedSopSessions > 0 ? 'text-rose-600' : 'text-emerald-700'
+                              }`}
+                            >
+                              {t.missedSopSessions > 0
+                                ? `${t.missedSopSessions} tidak absen`
+                                : `${t.scheduledSopSessions} sesi tertib`}
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-gray-400">—</span>
                         )}
                       </td>
                       <td className="px-4 py-3 text-center">

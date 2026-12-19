@@ -33,6 +33,10 @@ import {
   UpcomingExamAlert,
   NormalizedCalendarEvent,
 } from '../../lib/academicCalendarUtils';
+import {
+  computeTeacherSopAudit,
+  MissedSopSession,
+} from '../../domains/academic/teacherComplianceUtils';
 
 interface TeacherTodaySummaryProps {
   profile: any;
@@ -56,6 +60,8 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
   const [latestAnnouncement, setLatestAnnouncement] = useState<{ title: string; content: string; date?: string } | null>(null);
   const [schoolClasses, setSchoolClasses] = useState<string[]>([]);
   const [teacherDocs, setTeacherDocs] = useState<any[]>([]);
+  const [missedSopSessions, setMissedSopSessions] = useState<MissedSopSession[]>([]);
+  const [showAllMissedSop, setShowAllMissedSop] = useState(false);
   const [loading, setLoading] = useState(true);
 
   // Leave / Task Handover Modal state
@@ -82,16 +88,19 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
     }
     setLoading(true);
     try {
-      const [schedRes, masterRes, docsRes, attSnap, absSnap, annSnap, calRes, examRes] = await Promise.all([
-        getTeacherSchedulesResult(profile.uid),
-        getCurriculumMasterResult(),
-        getTeacherDocumentsResult(profile.uid),
-        getDocs(query(collection(db, 'attendance_logs'), where('teacherId', '==', profile.uid))),
-        getDocs(query(collection(db, 'teacher_absences'), where('date', '==', todayIso))),
-        getDocs(collection(db, 'school_announcements')),
-        getAcademicCalendar(tenantId || undefined),
-        getTeacherExamSchedulesResult(profile.uid),
-      ]);
+      const [schedRes, masterRes, docsRes, attSnap, absSnap, myAbsSnap, piketSnap, annSnap, calRes, examRes] =
+        await Promise.all([
+          getTeacherSchedulesResult(profile.uid),
+          getCurriculumMasterResult(),
+          getTeacherDocumentsResult(profile.uid),
+          getDocs(query(collection(db, 'attendance_logs'), where('teacherId', '==', profile.uid))),
+          getDocs(query(collection(db, 'teacher_absences'), where('date', '==', todayIso))),
+          getDocs(query(collection(db, 'teacher_absences'), where('teacherId', '==', profile.uid))).catch(() => null),
+          getDocs(collection(db, 'piket_logs')).catch(() => null),
+          getDocs(collection(db, 'school_announcements')),
+          getAcademicCalendar(tenantId || undefined),
+          getTeacherExamSchedulesResult(profile.uid),
+        ]);
 
       const allScheds = schedRes.isSuccess ? schedRes.getValue() || [] : [];
       const teacherClasses = Array.from(new Set(allScheds.map((s: any) => String(s.className || '')).filter(Boolean))) as string[];
@@ -120,9 +129,32 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
       setTodaySchedules(groupedToday);
 
       // Count how many of today's grouped sessions have already been logged
-      const todayLogs = attSnap.docs
-        .map((d) => d.data() as any)
-        .filter((a) => String(a.tanggal || a.date || '') === todayIso);
+      const allMyLogs = attSnap.docs.map((d) => d.data() as any);
+      const todayLogs = allMyLogs.filter((a) => String(a.tanggal || a.date || '') === todayIso);
+
+      // Compute SOP Attendance reminder list (last 14 days + today, excluding holidays/exams & Piket/Izin)
+      const lookbackStart = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 14);
+      const lookbackIso = `${lookbackStart.getFullYear()}-${String(lookbackStart.getMonth() + 1).padStart(2, '0')}-${String(lookbackStart.getDate()).padStart(2, '0')}`;
+      const myAbsencesAll = myAbsSnap ? myAbsSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })) : [];
+      const piketAll = piketSnap ? piketSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })) : [];
+      const teacherNameMap = new Map<string, string>([
+        [String(profile.uid), String(profile.name || profile.displayName || '').trim().toLowerCase()],
+      ]);
+      const sopAudit = computeTeacherSopAudit({
+        schedules: allScheds,
+        attendanceLogs: allMyLogs,
+        teacherAbsences: myAbsencesAll,
+        piketLogs: piketAll,
+        calendarEvents: calEventsRaw,
+        startIso: lookbackIso,
+        endIso: todayIso,
+        todayIso,
+        includeTodayInMissed: true,
+        teacherIdFilter: String(profile.uid),
+        teacherNameMap,
+        tenantId: tenantId || undefined,
+      });
+      setMissedSopSessions(sopAudit.missedSessions);
 
       const done = groupedToday.filter((session) => {
         const samePairCount = groupedToday.filter(
@@ -275,6 +307,78 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
           )}
         </div>
       )}
+
+      {!loading && missedSopSessions.length > 0 && (() => {
+        const pastMissedCount = missedSopSessions.filter((s) => !s.isToday).length;
+        const isUrgent = pastMissedCount > 0;
+        const visibleItems = showAllMissedSop ? missedSopSessions : missedSopSessions.slice(0, 4);
+        return (
+          <div
+            className={`p-4 rounded-2xl border space-y-2.5 ${
+              isUrgent
+                ? 'bg-rose-50/90 border-rose-200 text-rose-950'
+                : 'bg-amber-50/80 border-amber-200 text-amber-950'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs sm:text-sm font-bold">
+                <ShieldAlert className={`w-4 h-4 shrink-0 ${isUrgent ? 'text-rose-600' : 'text-amber-600'}`} />
+                <span>
+                  {isUrgent
+                    ? `Pengingat SOP Absen: ${missedSopSessions.length} Sesi Belum Diabsen (${pastMissedCount} Terlewat)`
+                    : `Pengingat SOP Absen Hari Ini: ${missedSopSessions.length} Sesi Belum Diabsen`}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('absensi')}
+                className={`text-xs font-bold px-3 py-1 rounded-lg text-white transition-colors ${
+                  isUrgent ? 'bg-rose-600 hover:bg-rose-700' : 'bg-amber-600 hover:bg-amber-700'
+                }`}
+              >
+                Isi Absen Sekarang →
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {visibleItems.map((item, idx) => (
+                <div
+                  key={`${item.dateIso}-${item.className}-${item.subject}-${item.pertemuanKe}-${idx}`}
+                  className={`inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs border bg-white ${
+                    item.isToday ? 'border-amber-200 text-slate-800' : 'border-rose-200 text-slate-800'
+                  }`}
+                >
+                  <span
+                    className={`font-bold px-1.5 py-0.5 rounded text-[11px] ${
+                      item.isToday ? 'bg-amber-100 text-amber-900' : 'bg-rose-100 text-rose-800'
+                    }`}
+                  >
+                    Pertemuan ke-{item.pertemuanKe}
+                  </span>
+                  <span className="font-semibold">
+                    {item.className} • {item.subject}
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    ({item.isToday ? 'Hari Ini' : item.dateLabelId}, {item.periodRangeLabel})
+                  </span>
+                </div>
+              ))}
+            </div>
+            {missedSopSessions.length > 4 && (
+              <button
+                type="button"
+                onClick={() => setShowAllMissedSop((v) => !v)}
+                className={`text-[11px] font-semibold underline ${
+                  isUrgent ? 'text-rose-700' : 'text-amber-800'
+                }`}
+              >
+                {showAllMissedSop
+                  ? 'Tampilkan lebih sedikit'
+                  : `Lihat semua (${missedSopSessions.length} sesi belum diabsen)`}
+              </button>
+            )}
+          </div>
+        );
+      })()}
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {/* CARD 1: AGENDA MENGAJAR HARI INI */}
