@@ -668,6 +668,169 @@ class VirtualDatabaseEngine {
           );
         }
 
+        if (method === 'POST' && pathname === '/api/ai/teacher/generate-rpp-structured') {
+          let body: any = {};
+          try {
+            if (typeof init?.body === 'string') body = JSON.parse(init.body);
+          } catch {}
+          const subj = String(body.subject || 'Matematika');
+          const cls = String(body.className || 'XI-IPA');
+          const topic = String(body.topic || 'Penerapan Konsep dalam Masalah Nyata');
+          const jpCount = Math.max(1, Math.min(8, Number(body.jpCount || 2)));
+          const totalMenit = jpCount * 45;
+          const m1 = Math.max(10, Math.round(totalMenit * 0.12));
+          const m2 = Math.max(15, Math.round(totalMenit * 0.28));
+          const m4 = Math.max(10, Math.round(totalMenit * 0.15));
+          const m5 = Math.max(5, Math.round(totalMenit * 0.10));
+          const m3 = Math.max(15, totalMenit - m1 - m2 - m4 - m5);
+          const fase = /^X\b|^10\b/i.test(cls) ? 'E' : 'F';
+          return new Response(
+            JSON.stringify({
+              success: true,
+              virtualMode: true,
+              model: 'Mode Demo (Preview Struktur PPA 2025)',
+              grounding: { phase: fase, kktp: 75, verbatimCpMatched: true },
+              rpp: {
+                judulRpp: `Perencanaan Pembelajaran Mendalam: ${topic}`,
+                format: body.format === 'rpp_ringkas' ? 'rpp_ringkas' : 'rpm_deep_learning',
+                identitas: {
+                  satuanPendidikan: 'SMA Nusantara Mandiri',
+                  mataPelajaran: subj,
+                  fase,
+                  kelas: cls,
+                  semester: String(body.semester || 'Ganjil'),
+                  tahunPelajaran: String(body.academicYear || '2026/2027'),
+                  pertemuanKe: Number(body.pertemuan || 1),
+                  alokasiWaktuLabel: `${jpCount} JP × 45 menit (${totalMenit} menit)`,
+                  totalMenit,
+                  jpCount,
+                  namaGuru: String(body.teacherNameOverride || 'Rizal Pratama, S.Pd.'),
+                  kepalaSekolah: 'Drs. H. Ahmad Fauzi, M.Pd.',
+                  modelPembelajaranLabel:
+                    body.pedagogicalModel === 'pjbl'
+                      ? 'Project-Based Learning (PjBL)'
+                      : body.pedagogicalModel === 'discovery'
+                        ? 'Discovery / Inquiry Learning'
+                        : body.pedagogicalModel === 'praktikum'
+                          ? 'Praktikum / Eksperimen Ilmiah'
+                          : body.pedagogicalModel === 'kolaboratif'
+                            ? 'Diskusi Kolaboratif & Studi Kasus'
+                            : 'Problem-Based Learning (PBL)',
+                },
+                identifikasi: {
+                  kesiapanMurid: `Murid kelas ${cls} telah mengenal konsep prasyarat ${subj}, namun memiliki variasi kecepatan analisis masalah kontekstual.`,
+                  asesmenAwal: `2 pertanyaan diagnostik cepat (5 menit) untuk memetakan pemahaman dasar tentang ${topic}.`,
+                  tindakLanjutSiap: 'Jika >60% murid menjawab benar minimal 1 dari 2 soal awal, pembelajaran berlanjut langsung ke tahap Memahami & Mengaplikasi.',
+                  tindakLanjutBelumSiap: 'Jika <=60% murid belum siap, guru mengulas singkat konsep prasyarat menggunakan contoh konkret sebelum diskusi kelompok.',
+                  karakteristikMateri: `Materi ${topic} mencakup pengetahuan esensial, aplikatif pada situasi nyata, serta penguatan penalaran kritis dan kolaborasi.`,
+                  dimensiProfilLulusan: ['Penalaran Kritis', 'Kolaborasi', 'Kemandirian', 'Komunikasi'],
+                },
+                desainPembelajaran: {
+                  capaianPembelajaran: `Mengacu pada KepKa BSKAP No. 046/H/KR/2025 mata pelajaran ${subj} Fase ${fase}.`,
+                  tujuanPembelajaran: body.selectedTp
+                    ? [String(body.selectedTp)]
+                    : [
+                        `Menganalisis konsep inti ${topic} secara mendalam (Taksonomi SOLO: Relasional).`,
+                        `Menerapkan pemahaman ${topic} untuk menyelesaikan permasalahan kontekstual nyata dan mempresentasikan argumennya.`,
+                      ],
+                  pemahamanBermakna: `Pemahaman terhadap ${topic} membantu murid memecahkan persoalan nyata secara sistematis dan berbasis bukti.`,
+                  pertanyaanPemantik: [
+                    `Fenomena nyata apa di sekitar kita yang melibatkan konsep ${topic}?`,
+                    `Bagaimana kita membuktikan solusi yang kita pilih adalah yang paling tepat?`,
+                  ],
+                  praktikPedagogis: 'Pembelajaran berpusat pada murid dengan prinsip Berkesadaran, Bermakna, dan Menggembirakan (Deep Learning PPA 2025).',
+                  kemitraanPembelajaran: 'Kolaborasi kelompok heterogen di kelas dan refleksi penerapan bersama orang tua di rumah.',
+                  lingkunganPembelajaran: 'Suasana belajar aman, inklusif, saling memuliakan, serta terbuka terhadap pertanyaan kritis murid.',
+                  pemanfaatanDigital: 'Integrasi Buku Digital Interaktif EduOS dan media visual/simulasi kontekstual sesuai ketersediaan sarana.',
+                },
+                pengalamanBelajar: [
+                  {
+                    tahap: 'Pendahuluan',
+                    prinsip: ['Berkesadaran', 'Menggembirakan'],
+                    levelSolo: 'Unistruktural',
+                    durasiMenit: m1,
+                    aktivitasGuru: ['Membuka kelas dengan salam, doa, cek kesiapan emosi/fokus, dan menyampaikan tujuan belajar.', 'Melaksanakan asesmen awal diagnostik singkat.'],
+                    aktivitasMurid: ['Menjawab pertanyaan pemantik dan memetakan pengetahuan awal yang sudah dimiliki.'],
+                  },
+                  {
+                    tahap: 'Memahami',
+                    prinsip: ['Berkesadaran', 'Bermakna'],
+                    levelSolo: 'Multistruktural',
+                    durasiMenit: m2,
+                    aktivitasGuru: [`Menyajikan kasus kontekstual tentang ${topic} dan memfasilitasi konstruksi konsep esensial.`],
+                    aktivitasMurid: ['Mengeksplorasi sumber belajar, mengidentifikasi konsep inti, dan merumuskan pertanyaan kritis.'],
+                  },
+                  {
+                    tahap: 'Mengaplikasi',
+                    prinsip: ['Bermakna', 'Menggembirakan'],
+                    levelSolo: 'Relasional',
+                    durasiMenit: m3,
+                    aktivitasGuru: ['Membimbing diskusi kelompok heterogen (diferensiasi scaffolding) dan melakukan observasi asesmen formatif.'],
+                    aktivitasMurid: [`Menyelesaikan studi kasus / tantangan nyata ${topic} dalam kelompok lalu mempresentasikan hasilnya.`],
+                  },
+                  {
+                    tahap: 'Merefleksi',
+                    prinsip: ['Berkesadaran', 'Bermakna'],
+                    levelSolo: 'Abstrak yang Diperluas',
+                    durasiMenit: m4,
+                    aktivitasGuru: ['Memandu refleksi metakognitif: strategi belajar apa yang berhasil dan bagaimana menerapkan konsep di konteks lain.'],
+                    aktivitasMurid: ['Menilai diri & memberi umpan balik sejawat, lalu menuliskan rencana tindak lanjut belajar mandiri.'],
+                  },
+                  {
+                    tahap: 'Penutup',
+                    prinsip: ['Berkesadaran'],
+                    levelSolo: '-',
+                    durasiMenit: m5,
+                    aktivitasGuru: ['Menyimpulkan poin esensial bersama murid, memberi apresiasi, dan menyampaikan agenda pertemuan berikutnya.'],
+                    aktivitasMurid: ['Mencatat simpulan akhir dan menutup pembelajaran dengan doa.'],
+                  },
+                ],
+                diferensiasi: {
+                  perluBimbingan: 'Diberikan lembar kerja bertahap (scaffolding), contoh terbimbing, dan bimbingan langsung guru saat diskusi.',
+                  cukup: 'Mengerjakan tantangan inti pemecahan masalah secara berkelompok sesuai rubrik KKTP.',
+                  mahir: 'Diberikan kasus perluasan kontekstual (SOLO Abstrak yang Diperluas) serta berperan sebagai tutor sebaya.',
+                },
+                asesmen: {
+                  assessmentAsLearning: 'Penilaian diri (lembar refleksi metakognitif) dan umpan balik antarteman saat presentasi kelompok.',
+                  assessmentForLearning: 'Observasi keaktifan diskusi, cek pemahaman berkala, dan umpan balik lisan langsung selama proses belajar.',
+                  assessmentOfLearning: `Tugas pemecahan masalah autentik tentang ${topic} yang dinilai dengan rubrik KKTP (Tuntas minimal kriteria Cakap / 75).`,
+                  contohSoalAtauTugas: [
+                    `Identifikasi unsur utama konsep ${topic} dari kasus yang disajikan.`,
+                    `Analisis dan susun langkah penyelesaian untuk permasalahan kontekstual terkait ${topic}.`,
+                    `Evaluasi hasil solusi kelompok lain dan rumuskan penerapan baru di kehidupan sehari-hari.`,
+                  ],
+                  rubrikKktp: [
+                    {
+                      aspek: `Pemahaman & Analisis Konsep ${topic}`,
+                      baruMemulai: 'Mengidentifikasi satu unsur dasar dengan bimbingan penuh (Unistruktural).',
+                      berkembang: 'Menyebutkan beberapa konsep namun belum menghubungkan keterkaitannya (Multistruktural).',
+                      cakap: 'Menganalisis hubungan antar konsep dan menerapkannya dengan tepat (Relasional — Tuntas).',
+                      mahir: 'Mengevaluasi kritis dan mentransfer konsep ke konteks masalah baru (Abstrak Diperluas).',
+                    },
+                    {
+                      aspek: 'Kolaborasi & Komunikasi Argumen',
+                      baruMemulai: 'Masih pasif dalam diskusi kelompok dan belum menyampaikan argumen.',
+                      berkembang: 'Berpartisipasi saat diminta namun penjelasan belum runtut.',
+                      cakap: 'Aktif berkolaborasi dan memaparkan argumen berbasis bukti secara jelas.',
+                      mahir: 'Memimpin diskusi inklusif, menanggapi kritis argumen lain dengan santun & reflektif.',
+                    },
+                  ],
+                },
+                remedialPengayaan: {
+                  remedial: 'Bimbingan ulang konsep prasyarat dan latihan soal bertahap bagi murid pada kriteria Baru Memulai/Berkembang.',
+                  pengayaan: 'Proyek mini riset/aplikasi lanjutan bagi murid yang telah mencapai kriteria Mahir.',
+                },
+                referensiRegulasi: [
+                  'Permendikdasmen No. 10 & No. 13 Tahun 2025 (8 Dimensi Profil Lulusan & Pembelajaran Mendalam)',
+                  'Keputusan Kepala BSKAP No. 046/H/KR/2025 (Capaian Pembelajaran Resmi)',
+                  'Panduan Pembelajaran dan Asesmen (PPA) BSKAP Edisi Revisi Ke-3, Juli 2025',
+                ],
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+
         if (
           method === 'POST' &&
           (pathname.startsWith('/api/ai/') ||

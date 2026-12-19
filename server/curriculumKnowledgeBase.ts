@@ -1,14 +1,15 @@
+import bskap046Raw from './data/bskap046OfficialCp.json';
+
 /**
- * Tier-1 National Curriculum Knowledge Base (Indonesia — Updated 2025/2026)
+ * Tier-1 National Curriculum Knowledge Base (Indonesia — Official 2025/2026)
  *
- * Grounded in:
- * - Keputusan Kepala BSKAP Kemendikdasmen No. 046/H/KR/2025
- *   (Perubahan atas Keputusan Kepala BSKAP No. 032/H/KR/2024 tentang Capaian Pembelajaran PAUD, Dikdas, Dikmen)
- * - Permendikdasmen No. 13 Tahun 2025
- *   (Perubahan atas Permendikbudristek No. 12 Tahun 2024 tentang Kurikulum — 8 Dimensi Profil Lulusan,
- *    Pendekatan Pembelajaran Mendalam / Deep Learning, serta Mapel Pilihan Koding & Kecerdasan Artifisial)
- * - Permendikbudristek No. 16 Tahun 2022 (Standar Proses — Komponen Minimum Perencanaan Pembelajaran)
- * - Panduan Pembelajaran dan Asesmen BSKAP Terbaru (KKTP & Deskripsi E-Raport)
+ * Grounded directly in official primary regulations:
+ * - Keputusan Kepala BSKAP Kemendikdasmen No. 046/H/KR/2025 (46 official subjects verbatim Lampiran II)
+ * - Permendikdasmen No. 10 Tahun 2025 (Standar Kompetensi Lulusan — 8 Dimensi Profil Lulusan)
+ * - Permendikdasmen No. 12 Tahun 2025 (Standar Isi)
+ * - Permendikdasmen No. 13 Tahun 2025 (Perubahan Permendikbudristek 12/2024 — Pembelajaran Mendalam / Deep Learning & KKA)
+ * - Panduan Pembelajaran dan Asesmen (PPA) BSKAP Edisi Revisi Ke-3, Juli 2025
+ * - Permendikbudristek No. 16 Tahun 2022 (Standar Proses) & No. 21 Tahun 2022 (Standar Penilaian)
  */
 
 export type CurriculumPhase = 'A' | 'B' | 'C' | 'D' | 'E' | 'F';
@@ -33,25 +34,70 @@ export const DEEP_LEARNING_PRINCIPLES = [
 ];
 
 export const DEEP_LEARNING_EXPERIENCE_STAGES = [
-  'Memahami (konstruksi pengetahuan esensial, aplikatif, dan nilai/karakter)',
-  'Mengaplikasi (penerapan kontekstual pada persoalan dunia nyata & lintas disiplin)',
-  'Merefleksi (evaluasi diri, metakognisi, dan rencana tindak lanjut belajar)',
+  'Memahami (konstruksi pengetahuan esensial, aplikatif, serta nilai dan karakter)',
+  'Mengaplikasi (penerapan kontekstual pada kehidupan nyata, pemecahan masalah, atau karya)',
+  'Merefleksi (evaluasi proses & hasil, regulasi diri, metakognisi, serta transfer pengetahuan ke konteks baru)',
 ];
 
+/**
+ * Official SOLO Taxonomy levels from PPA Revisi Ke-3 Juli 2025 (Lampiran 1, hal. 75–77)
+ */
+export const SOLO_TAXONOMY_LEVELS = [
+  {
+    level: 'Prastruktural',
+    summary: 'Belum memahami materi atau informasi masih terpisah tanpa struktur.',
+    verbs: ['Belum menangkap inti permasalahan'],
+  },
+  {
+    level: 'Unistruktural',
+    summary: 'Memahami satu aspek dari suatu topik namun belum menghubungkan antar ide.',
+    verbs: ['Mengidentifikasi', 'Menyebutkan', 'Mengikuti prosedur sederhana'],
+  },
+  {
+    level: 'Multistruktural',
+    summary: 'Memahami beberapa aspek secara terpisah tanpa melihat keterkaitan utuhnya.',
+    verbs: ['Mendeskripsikan', 'Membuat daftar', 'Melakukan keterampilan berurutan', 'Menggabungkan'],
+  },
+  {
+    level: 'Relasional',
+    summary: 'Menghubungkan berbagai aspek secara kohesif menjadi pemahaman yang utuh (inti Pembelajaran Mendalam).',
+    verbs: ['Menganalisis', 'Menerapkan', 'Membandingkan/Membedakan', 'Menjelaskan sebab-akibat', 'Berargumen', 'Mengaitkan'],
+  },
+  {
+    level: 'Abstrak yang Diperluas',
+    summary: 'Melampaui materi yang dipelajari, menggeneralisasi dan mentransfer ke konteks baru.',
+    verbs: ['Menciptakan', 'Merumuskan', 'Membuat hipotesis', 'Merefleksikan', 'Menyimpulkan secara kritis'],
+  },
+];
+
+/**
+ * Official 4-tier KKTP Rubric Scale from PPA Revisi Ke-3 Juli 2025
+ */
+export const KKTP_RUBRIC_CRITERIA = [
+  'Baru Memulai',
+  'Berkembang',
+  'Cakap',
+  'Mahir',
+] as const;
+
+export interface OfficialCpElementDetail {
+  element: string;
+  text: string;
+}
+
+export interface NationalCpPhaseSpec {
+  elements: string[];
+  coreScope: string[];
+  cpSummary: string;
+  elementDetails?: OfficialCpElementDetail[];
+}
+
 export interface NationalCpEntry {
+  code?: string;
   subjectKey: string;
   subjectName: string;
   aliases: string[];
-  phases: Partial<
-    Record<
-      CurriculumPhase,
-      {
-        elements: string[];
-        coreScope: string[];
-        cpSummary: string;
-      }
-    >
-  >;
+  phases: Partial<Record<CurriculumPhase, NationalCpPhaseSpec>>;
 }
 
 export const PHASE_DESCRIPTIONS: Record<
@@ -66,17 +112,27 @@ export const PHASE_DESCRIPTIONS: Record<
   F: { grades: 'Kelas 11–12 SMA/MA/SMK', levelHint: 'SMA/MA/SMK', jpMinutes: 45, p5RatioHint: '~20–30% JP untuk Kokurikuler' },
 };
 
+/**
+ * Deterministically maps registered SchoolLevel to its valid Kurikulum Merdeka Phases.
+ * Example: SMA/MA/SMK -> ['E', 'F']; SMP/MTs -> ['D']; SD/MI -> ['A', 'B', 'C'].
+ */
+export function getAllowedPhasesForSchoolLevel(level?: SchoolLevel | string): CurriculumPhase[] {
+  const norm = String(level || 'SMA').toUpperCase();
+  if (norm === 'SD' || norm === 'MI') return ['A', 'B', 'C'];
+  if (norm === 'SMP' || norm === 'MTS') return ['D'];
+  return ['E', 'F'];
+}
+
 export const MANDATORY_MODUL_AJAR_RULES = [
-  'Identitas Perencanaan Pembelajaran (Satuan Pendidikan, Mapel, Fase/Kelas, Alokasi JP, dan 8 Dimensi Profil Lulusan sesuai Permendikdasmen 13/2025)',
-  'Tujuan Pembelajaran (TP) yang diturunkan langsung dari Elemen & CP resmi BSKAP No. 046/H/KR/2025 Fase terkait',
-  'Kerangka Pembelajaran Mendalam (Deep Learning): Praktik Pedagogis, Kemitraan Pembelajaran, Lingkungan Belajar, dan Pemanfaatan Digital',
-  'Pengalaman Belajar Terstruktur berbasis prinsip Berkesadaran, Bermakna, dan Menggembirakan: tahapan Memahami → Mengaplikasi → Merefleksi (berdiferensiasi)',
-  'Asesmen (Asesmen Awal/Diagnostik, Asesmen Proses/Formatif, Asesmen Akhir/Sumatif + Kriteria Ketercapaian Tujuan Pembelajaran / KKTP)',
-  'Rencana Pengayaan & Remedial',
+  'Blok 1 — Identifikasi (PPA Revisi 2025 hal. 30): Asesmen Awal + skenario tindak lanjut kesiapan murid, karakteristik materi, serta pilihan Dimensi Profil Lulusan (DPL1–DPL8, Permendikdasmen 10 & 13/2025)',
+  'Blok 2 — Desain Pembelajaran (Backward Design): Tujuan Pembelajaran operasional (Kompetensi + Konten) dari CP verbatim BSKAP No. 046/H/KR/2025, Praktik Pedagogis, Kemitraan Pembelajaran, Lingkungan Pembelajaran saling memuliakan, dan Pemanfaatan Digital',
+  'Blok 3 — Pengalaman Belajar (PPA Revisi 2025 hal. 31): Langkah terstruktur Memahami → Mengaplikasi → Merefleksi dengan penandaan eksplisit prinsip Berkesadaran, Bermakna, dan/atau Menggembirakan serta kedalaman Taksonomi SOLO (Relasional–Abstrak yang Diperluas)',
+  'Blok 4 — Asesmen Pembelajaran: Assessment as Learning (diri/sejawat), Assessment for Learning (formatif proses & tindak lanjut), dan Assessment of Learning (sumatif autentik + Rubrik KKTP 4 kriteria: Baru Memulai, Berkembang, Cakap, Mahir)',
+  'Rencana Diferensiasi Kesiapan Murid, Pengayaan & Remedial yang selaras dengan hasil asesmen awal',
 ];
 
 export const MANDATORY_RAPORT_ASSESSMENT_RULES = [
-  'Gunakan bahasa Indonesia yang santun, objektif, empatik, dan memotivasi (Panduan Pembelajaran & Asesmen BSKAP Kemendikdasmen).',
+  'Gunakan bahasa Indonesia yang santun, objektif, empatik, dan memotivasi (Panduan Pembelajaran & Asesmen BSKAP Revisi 2025).',
   'Wajib menyebutkan apresiasi capaian tertinggi/keunggulan nyata siswa berdasarkan data nilai & kehadiran.',
   'Wajib menyebutkan area yang masih perlu pendampingan secara konstruktif (fokus pada langkah perbaikan di sekolah & rumah).',
   'DILARANG melabeli siswa dengan kata negatif/menghakimi (seperti: bodoh, malas, nakal, gagal, tidak mampu).',
@@ -94,385 +150,225 @@ export const FORBIDDEN_LABELING_WORDS = [
   'pemalas',
 ];
 
-export const NATIONAL_CP_CATALOG: NationalCpEntry[] = [
-  {
-    subjectKey: 'matematika',
-    subjectName: 'Matematika',
-    aliases: ['matematika', 'mtk', 'matematika wajib', 'matematika peminatan', 'matematika tingkat lanjut'],
-    phases: {
-      D: {
-        elements: ['Bilangan', 'Aljabar', 'Pengukuran', 'Geometri', 'Analisis Data dan Peluang'],
-        coreScope: ['Bilangan Bulat & Rasional', 'Rasio & Proporsi', 'Persamaan & Pertidaksamaan Linear', 'Fungsi Linear', 'Teorema Pythagoras', 'Bangun Datar & Ruang', 'Statistika & Peluang'],
-        cpSummary: 'Peserta didik mampu mengoperasikan bilangan rasional, memodelkan masalah aljabar linear, menerapkan sifat geometri bangun datar/ruang, serta menginterpretasi data dan peluang sederhana.',
-      },
-      E: {
-        elements: ['Bilangan', 'Aljabar dan Fungsi', 'Geometri', 'Analisis Data dan Peluang'],
-        coreScope: ['Eksponen dan Logaritma', 'Barisan dan Deret (Aritmetika & Geometri)', 'Vektor dan Operasinya', 'Trigonometri Dasar (Segitiga Siku-siku)', 'Sistem Persamaan & Pertidaksamaan Linear', 'Fungsi Kuadrat', 'Statistika (Ukuran Pemusatan & Penyebaran)', 'Peluang Kejadian Majemuk'],
-        cpSummary: 'Pada akhir Fase E, peserta didik menggeneralisasi sifat eksponen & logaritma, menyelesaikan barisan/deret, memodelkan sistem persamaan & fungsi kuadrat, menerapkan trigonometri segitiga siku-siku, serta menganalisis data statistik dan peluang.',
-      },
-      F: {
-        elements: ['Bilangan', 'Aljabar dan Fungsi', 'Geometri', 'Analisis Data dan Peluang', 'Kalkulus (Tingkat Lanjut)'],
-        coreScope: ['Komposisi & Invers Fungsi', 'Lingkaran & Garis Singgung', 'Statistika Bivariat (Diagram Pencar & Regresi Linear)', 'Matriks & Transformasi Geometri', 'Kombinatorika & Peluang', 'Limit, Turunan, dan Integral (Tingkat Lanjut)'],
-        cpSummary: 'Pada akhir Fase F, peserta didik memodelkan pinjaman/investasi bunga majemuk, mengoperasikan komposisi/invers fungsi, menerapkan teorema lingkaran, menganalisis data bivariat/regresi, serta kombinatorika dan peluang.',
-      },
-    },
-  },
-  {
-    subjectKey: 'bahasa_indonesia',
-    subjectName: 'Bahasa Indonesia',
-    aliases: ['bahasa indonesia', 'b. indonesia', 'bindo', 'b indonesia'],
-    phases: {
-      D: {
-        elements: ['Menyimak', 'Membaca dan Memirsa', 'Berbicara dan Mempresentasikan', 'Menulis'],
-        coreScope: ['Teks Deskripsi', 'Teks Narasi/Cerita Fantasi', 'Teks Prosedur', 'Teks Laporan Hasil Observasi', 'Teks Berita', 'Teks Persuasi & Tanggapan', 'Teks Pidato & Puisi'],
-        cpSummary: 'Peserta didik memahami informasi dari beragam teks lisan/tulis/audiovisual serta memproduksi teks deskripsi, narasi, prosedur, berita, dan persuasi secara santun dan efektif.',
-      },
-      E: {
-        elements: ['Menyimak', 'Membaca dan Memirsa', 'Berbicara dan Mempresentasikan', 'Menulis'],
-        coreScope: ['Teks Laporan Hasil Observasi (LHO)', 'Teks Anekdot', 'Teks Hikayat & Cerpen', 'Teks Negosiasi', 'Teks Biografi', 'Puisi dan Apresiasi Sastra'],
-        cpSummary: 'Pada akhir Fase E, peserta didik mengevaluasi gagasan dari teks LHO, anekdot, hikayat, negosiasi, biografi, dan puisi, serta menyajikan gagasan kritis dalam bentuk lisan dan tulisan.',
-      },
-      F: {
-        elements: ['Menyimak', 'Membaca dan Memirsa', 'Berbicara dan Mempresentasikan', 'Menulis'],
-        coreScope: ['Teks Argumentasi & Berita', 'Cerpen Sejarah & Novel', 'Teks Prosedur Kompleks', 'Proposal & Karya Ilmiah', 'Drama & Resensi', 'Teks Editorial & Surat Lamaran Pekerjaan'],
-        cpSummary: 'Pada akhir Fase F, peserta didik mengkritisi informasi dari teks argumentasi, karya ilmiah, teks sastra, dan editorial serta menulis karya ilmiah, resensi, dan gagasan berbasis data secara sistematis.',
-      },
-    },
-  },
-  {
-    subjectKey: 'bahasa_inggris',
-    subjectName: 'Bahasa Inggris',
-    aliases: ['bahasa inggris', 'b. inggris', 'bing', 'english', 'bahasa inggris tingkat lanjut'],
-    phases: {
-      D: {
-        elements: ['Menyimak–Berbicara', 'Membaca–Memirsa', 'Menulis–Mempresentasikan'],
-        coreScope: ['Greeting & Self-Introduction', 'Descriptive Text', 'Recount Text', 'Procedure Text', 'Narrative Text', 'Report Text'],
-        cpSummary: 'Peserta didik berinteraksi dalam konteks sehari-hari dan sekolah serta memahami/memproduksi teks deskriptif, recount, prosedur, narasi, dan report sederhana.',
-      },
-      E: {
-        elements: ['Menyimak–Berbicara', 'Membaca–Memirsa', 'Menulis–Mempresentasikan'],
-        coreScope: ['Recount Text (Sports/Events)', 'Descriptive Text (Great Athletes/Places)', 'Procedure Text (Healthy Life)', 'Exposition Text (Analytical/Hortatory)', 'Narrative Text (Fractured Stories)', 'Graffiti & Visual Literacy'],
-        cpSummary: 'Pada akhir Fase E, peserta didik berkomunikasi efektif dalam bahasa Inggris untuk memahami dan memproduksi teks narasi, deskripsi, prosedur, eksposisi, dan recount lintas moda.',
-      },
-      F: {
-        elements: ['Menyimak–Berbicara', 'Membaca–Memirsa', 'Menulis–Mempresentasikan'],
-        coreScope: ['Digital Literacies & Narrative', 'Analytical Exposition', 'Hortatory Exposition', 'Discussion Text', 'Argumentative Essay', 'Application Letter & Caption'],
-        cpSummary: 'Pada akhir Fase F, peserta didik mengkomunikasikan ide kompleks dan argumen kritis dalam bahasa Inggris melalui teks eksposisi, diskusi, dan esai argumentatif secara koheren.',
-      },
-    },
-  },
-  {
-    subjectKey: 'fisika',
-    subjectName: 'Fisika',
-    aliases: ['fisika', 'ipa fisika'],
-    phases: {
-      E: {
-        elements: ['Pemahaman Fisika', 'Keterampilan Proses'],
-        coreScope: ['Pengukuran & Angka Penting dalam Kerja Ilmiah', 'Energi Terbarukan & Sumber Energi', 'Pemanasan Global & Perubahan Iklim', 'Penerapan Prinsip Fisika dalam Kehidupan'],
-        cpSummary: 'Pada akhir Fase E, peserta didik menerapkan konsep pengukuran ilmiah, menganalisis transformasi energi terbarukan, dan mengevaluasi solusi pemanasan global melalui penyelidikan ilmiah.',
-      },
-      F: {
-        elements: ['Pemahaman Fisika', 'Keterampilan Proses'],
-        coreScope: ['Vektor', 'Kinematika Gerak Lurus & Parabola', 'Dinamika Gerak (Hukum Newton & Rotasi)', 'Fluida Statis & Dinamis', 'Gelombang, Bunyi & Cahaya', 'Suhu, Kalor & Termodinamika', 'Listrik Statis, Dinamis & Magnet', 'Fisika Modern & Relativitas'],
-        cpSummary: 'Pada akhir Fase F, peserta didik menerapkan konsep vektor, kinematika, dinamika, fluida, gelombang, termodinamika, elektromagnetisme, dan fisika modern dalam pemecahan masalah dan praktikum.',
-      },
-    },
-  },
-  {
-    subjectKey: 'kimia',
-    subjectName: 'Kimia',
-    aliases: ['kimia', 'ipa kimia'],
-    phases: {
-      E: {
-        elements: ['Pemahaman Kimia', 'Keterampilan Proses'],
-        coreScope: ['Kimia Hijau (Green Chemistry)', 'Struktur Atom & Nanoteknologi', 'Sistem Periodik Unsur', 'Hukum Dasar Kimia & Stoikiometri Sederhana'],
-        cpSummary: 'Pada akhir Fase E, peserta didik memahami prinsip kimia hijau, struktur atom, nanoteknologi, dan menerapkan hukum dasar kimia dalam reaksi sehari-hari.',
-      },
-      F: {
-        elements: ['Pemahaman Kimia', 'Keterampilan Proses'],
-        coreScope: ['Ikatan Kimia & Bentuk Molekul', 'Stoikiometri Lanjut', 'Hidrokarbon & Minyak Bumi', 'Termokimia', 'Laju Reaksi & Kesetimbangan Kimia', 'Asam Basa, Larutan Penyangga & Hidrolisis', 'Elektrokimia & Kimia Unsur', 'Senyawa Karbon & Makromolekul'],
-        cpSummary: 'Pada akhir Fase F, peserta didik menganalisis struktur molekul, stoikiometri, termokimia, kinetika, kesetimbangan, asam-basa, elektrokimia, dan senyawa organik secara eksperimental.',
-      },
-    },
-  },
-  {
-    subjectKey: 'biologi',
-    subjectName: 'Biologi',
-    aliases: ['biologi', 'ipa biologi'],
-    phases: {
-      E: {
-        elements: ['Pemahaman Biologi', 'Keterampilan Proses'],
-        coreScope: ['Keanekaragaman Hayati & Klasifikasi', 'Virus dan Peranannya', 'Inovasi Teknologi Biologi (Bioteknologi)', 'Komponen Ekosistem & Perubahan Lingkungan'],
-        cpSummary: 'Pada akhir Fase E, peserta didik menganalisis keanekaragaman hayati, struktur dan peranan virus, inovasi bioteknologi, serta interaksi ekosistem dan solusi perubahan lingkungan.',
-      },
-      F: {
-        elements: ['Pemahaman Biologi', 'Keterampilan Proses'],
-        coreScope: ['Struktur & Transport Sel', 'Struktur & Fungsi Jaringan Tumbuhan/Hewan', 'Sistem Organ Manusia (Gerak, Sirkulasi, Pencernaan, Pernapasan, Ekskresi, Koordinasi, Reproduksi, Imun)', 'Metabolisme & Enzim', 'Genetika, Pembelahan Sel & Hukum Mendel', 'Evolusi & Bioteknologi Modern'],
-        cpSummary: 'Pada akhir Fase F, peserta didik mengaitkan struktur sel, sistem organ, metabolisme, pewarisan sifat, evolusi, dan bioteknologi modern untuk memecahkan isu kesehatan dan lingkungan.',
-      },
-    },
-  },
-  {
-    subjectKey: 'ipa',
-    subjectName: 'Ilmu Pengetahuan Alam (IPA)',
-    aliases: ['ipa', 'ilmu pengetahuan alam', 'ipas'],
-    phases: {
-      C: {
-        elements: ['Pemahaman IPAS', 'Keterampilan Proses'],
-        coreScope: ['Cahaya & Bunyi', 'Ekosistem & Rantai Makanan', 'Listrik & Magnet Sederhana', 'Sistem Organ Tubuh', 'Tata Surya & Bumi'],
-        cpSummary: 'Peserta didik memahami fenomena alam, ekosistem, energi, organ tubuh, dan tata surya melalui pengamatan dan percobaan sederhana.',
-      },
-      D: {
-        elements: ['Pemahaman IPA', 'Keterampilan Proses'],
-        coreScope: ['Hakikat Ilmu Sains & Pengukuran', 'Zat dan Perubahannya', 'Suhu, Kalor & Pemuaian', 'Gerak dan Gaya', 'Klasifikasi Makhluk Hidup & Ekologi', 'Sistem Organ Manusia', 'Getaran, Gelombang, Listrik & Magnet', 'Pewarisan Sifat & Bioteknologi'],
-        cpSummary: 'Pada akhir Fase D, peserta didik menginvestigasi konsep pengukuran, zat, energi, gaya, ekosistem, sistem organ, listrik-magnet, dan pewarisan sifat secara ilmiah.',
-      },
-      E: {
-        elements: ['Pemahaman IPA (Fisika, Kimia, Biologi)', 'Keterampilan Proses'],
-        coreScope: ['Pengukuran Kerja Ilmiah', 'Virus & Keanekaragaman Hayati', 'Kimia Hijau & Hukum Dasar Kimia', 'Energi Terbarukan & Pemanasan Global'],
-        cpSummary: 'Pada akhir Fase E, peserta didik memadukan konsep dasar Fisika, Kimia, dan Biologi untuk menjawab isu energi terbarukan, kesehatan, dan keberlanjutan lingkungan.',
-      },
-    },
-  },
-  {
-    subjectKey: 'pai',
-    subjectName: 'Pendidikan Agama Islam dan Budi Pekerti',
-    aliases: ['pai', 'pendidikan agama islam', 'agama islam', 'pabp', 'alquran hadits', 'fiqih', 'akidah akhlak', 'ski'],
-    phases: {
-      D: {
-        elements: ['Al-Qur’an dan Hadis', 'Akidah', 'Akhlak', 'Fikih', 'Sejarah Peradaban Islam'],
-        coreScope: ['Tajwid & Ayat Pilihan', 'Iman kepada Kitab, Rasul & Hari Akhir', 'Akhlak Terpuji & Adab Pergaulan', 'Thaharah, Salat, Zakat & Puasa', 'Sejarah Bani Umayyah & Abbasiyah'],
-        cpSummary: 'Peserta didik memahami ayat Al-Qur’an dan Hadis pilihan, mengokohkan akidah, membiasakan akhlak mulia, melaksanakan fikih ibadah, serta meneladani sejarah peradaban Islam.',
-      },
-      E: {
-        elements: ['Al-Qur’an dan Hadis', 'Akidah', 'Akhlak', 'Fikih', 'Sejarah Peradaban Islam'],
-        coreScope: ['Kompetisi dalam Kebaikan & Etos Kerja', 'Syubahul Iman (Cabang Iman)', 'Menghindari Foya-foya, Riya, Sum’ah, Takabur & Hasad', 'Asuransi, Bank & Koperasi Syariah', 'Masuknya Islam di Nusantara & Wali Songo'],
-        cpSummary: 'Pada akhir Fase E, peserta didik menganalisis ayat etos kerja & pergaulan sehat, menerapkan cabang iman, akhlak bermedia, prinsip muamalah syariah, serta sejarah dakwah Islam di Indonesia.',
-      },
-      F: {
-        elements: ['Al-Qur’an dan Hadis', 'Akidah', 'Akhlak', 'Fikih', 'Sejarah Peradaban Islam'],
-        coreScope: ['Berpikir Kritis & Semangat IPTEK', 'Toleransi & Moderasi Beragama', 'Adab Menggunakan Media Sosial', 'Fikih Munakahat & Mawaris', 'Peradaban Islam Masa Modern & Organisasi Islam'],
-        cpSummary: 'Pada akhir Fase F, peserta didik mengaktualisasikan berpikir kritis, moderasi beragama, akhlak digital, fikih keluarga/waris, dan kontribusi peradaban Islam modern.',
-      },
-    },
-  },
-  {
-    subjectKey: 'pendidikan_pancasila',
-    subjectName: 'Pendidikan Pancasila',
-    aliases: ['pendidikan pancasila', 'ppkn', 'pkn', 'pancasila'],
-    phases: {
-      D: {
-        elements: ['Pancasila', 'Undang-Undang Dasar NRI Tahun 1945', 'Bhinneka Tunggal Ika', 'Negara Kesatuan Republik Indonesia'],
-        coreScope: ['Sejarah Kelahiran Pancasila', 'Norma & UUD 1945', 'Keberagaman Suku, Agama, Ras & Antargolongan', 'Wilayah NKRI & Bela Negara'],
-        cpSummary: 'Peserta didik memahami nilai Pancasila, norma & konstitusi UUD 1945, menjaga kebinekaan, dan berpartisipasi aktif mempertahankan keutuhan NKRI.',
-      },
-      E: {
-        elements: ['Pancasila', 'UUD NRI Tahun 1945', 'Bhinneka Tunggal Ika', 'NKRI'],
-        coreScope: ['Pancasila sebagai Pemersatu Bangsa', 'Membangun Budaya Taat Hukum & Hierarki Perundang-undangan', 'Mengelola Kebinekaan sebagai Modal Sosial', 'Menjaga Keutuhan NKRI & Hak Kewajiban Warga Negara'],
-        cpSummary: 'Pada akhir Fase E, peserta didik menerapkan nilai Pancasila dalam kehidupan bernegara, menganalisis hierarki hukum & UUD 1945, serta merawat kebinekaan dan kedaulatan NKRI.',
-      },
-      F: {
-        elements: ['Pancasila', 'UUD NRI Tahun 1945', 'Bhinneka Tunggal Ika', 'NKRI'],
-        coreScope: ['Pancasila sebagai Ideologi Terbuka & Globalisasi', 'Demokrasi Pancasila & Sistem Pemerintahan', 'Harmoni dalam Keberagaman', 'Pertahanan, Keamanan & Peran Indonesia di Dunia'],
-        cpSummary: 'Pada akhir Fase F, peserta didik mengkaji implementasi Pancasila di era global, praktik demokrasi konstitusional, resolusi konflik kebinekaan, dan diplomasi NKRI.',
-      },
-    },
-  },
-  {
-    subjectKey: 'ekonomi_ips',
-    subjectName: 'Ekonomi / IPS',
-    aliases: ['ekonomi', 'ips', 'ilmu pengetahuan sosial', 'akuntansi'],
-    phases: {
-      D: {
-        elements: ['Pemahaman Konsep IPS', 'Keterampilan Proses'],
-        coreScope: ['Keberagaman Lingkungan & Interaksi Sosial', 'Kegiatan Ekonomi & Kebutuhan Manusia', 'Pembangunan & Perubahan Sosial Budaya', 'Perdagangan Internasional'],
-        cpSummary: 'Peserta didik menganalisis interaksi manusia dengan ruang, dinamika sosial budaya, dan kegiatan ekonomi dalam konteks lokal hingga global.',
-      },
-      E: {
-        elements: ['Pemahaman Konsep Ekonomi', 'Keterampilan Proses'],
-        coreScope: ['Konsep Dasar Ilmu Ekonomi & Kelangkaan', 'Kegiatan Ekonomi, Permintaan, Penawaran & Pasar', 'Lembaga Jasa Keuangan & OJK', 'Alat Pembayaran & Literasi Keuangan'],
-        cpSummary: 'Pada akhir Fase E, peserta didik memahami kelangkaan, mekanisme pasar, peran lembaga keuangan, serta menerapkan literasi keuangan dalam pengambilan keputusan ekonomi.',
-      },
-      F: {
-        elements: ['Pemahaman Konsep Ekonomi', 'Keterampilan Proses'],
-        coreScope: ['Badan Usaha & Koperasi', 'Pendapatan Nasional & Kesenjangan Ekonomi', 'Ketenagakerjaan & Inflasi', 'Kebijakan Moneter & Fiskal', 'APBN/APBD & Perpajakan', 'Perdagangan Internasional & Akuntansi Dasar'],
-        cpSummary: 'Pada akhir Fase F, peserta didik menganalisis indikator makroekonomi, kebijakan moneter-fiskal, perdagangan internasional, serta menyusun siklus akuntansi perusahaan jasa/dagang.',
-      },
-    },
-  },
-  {
-    subjectKey: 'sosiologi',
-    subjectName: 'Sosiologi',
-    aliases: ['sosiologi'],
-    phases: {
-      E: {
-        elements: ['Pemahaman Konsep Sosiologi', 'Keterampilan Proses'],
-        coreScope: ['Fungsi Sosiologi & Gejala Sosial', 'Identitas Diri, Tindakan & Hubungan Sosial', 'Lembaga Sosial', 'Penelitian Sosial Sederhana'],
-        cpSummary: 'Pada akhir Fase E, peserta didik memahami gejala sosial, interaksi dan lembaga sosial, serta melakukan penelitian sosial sederhana di lingkungan sekitar.',
-      },
-      F: {
-        elements: ['Pemahaman Konsep Sosiologi', 'Keterampilan Proses'],
-        coreScope: ['Kelompok Sosial & Permasalahan Sosial', 'Kesetaraan, Konflik & Integrasi Sosial', 'Perubahan Sosial & Globalisasi', 'Pemberdayaan Komunitas Berbasis Kearifan Lokal'],
-        cpSummary: 'Pada akhir Fase F, peserta didik menganalisis dinamika kelompok, ketimpangan, konflik sosial, globalisasi, serta merancang aksi pemberdayaan komunitas.',
-      },
-    },
-  },
-  {
-    subjectKey: 'geografi',
-    subjectName: 'Geografi',
-    aliases: ['geografi'],
-    phases: {
-      E: {
-        elements: ['Pemahaman Konsep Geografi', 'Keterampilan Proses'],
-        coreScope: ['Konsep Dasar & Pendekatan Geografi', 'Peta, Penginderaan Jauh & SIG', 'Penelitian Geografi', 'Dinamika Litosfer, Atmosfer & Hidrosfer'],
-        cpSummary: 'Pada akhir Fase E, peserta didik menguasai konsep geografi, pemetaan/SIG, serta menganalisis fenomena geosfer (litosfer, atmosfer, hidrosfer) bagi kehidupan.',
-      },
-      F: {
-        elements: ['Pemahaman Konsep Geografi', 'Keterampilan Proses'],
-        coreScope: ['Posisi Strategis Indonesia & Sumber Daya Alam', 'Keanekaragaman Hayati & Ketahanan Pangan/Energi', 'Dinamika Kependudukan & Mitigasi Bencana', 'Pengembangan Wilayah, Tata Ruang & Kerja Sama Negara'],
-        cpSummary: 'Pada akhir Fase F, peserta didik mengevaluasi potensi wilayah Indonesia, dinamika demografi, mitigasi bencana, dan pembangunan berkelanjutan berbasis data spasial.',
-      },
-    },
-  },
-  {
-    subjectKey: 'sejarah',
-    subjectName: 'Sejarah',
-    aliases: ['sejarah', 'sejarah indonesia', 'sejarah peminatan'],
-    phases: {
-      E: {
-        elements: ['Pemahaman Konsep Sejarah', 'Keterampilan Proses Sejarah'],
-        coreScope: ['Pengantar Ilmu Sejarah & Penelitian Sejarah', 'Asal-usul Nenek Moyang & Jalur Rempah', 'Kerajaan Hindu-Buddha di Nusantara', 'Kerajaan Islam & Akulturasi Budaya'],
-        cpSummary: 'Pada akhir Fase E, peserta didik memahami konsep diakronis/sinkronis sejarah serta menganalisis jalur rempah dan perkembangan kerajaan Hindu-Buddha hingga Islam di Nusantara.',
-      },
-      F: {
-        elements: ['Pemahaman Konsep Sejarah', 'Keterampilan Proses Sejarah'],
-        coreScope: ['Kolonialisme & Perlawanan Bangsa Indonesia', 'Pergerakan Nasional & Sumpah Pemuda', 'Pendudukan Jepang & Proklamasi Kemerdekaan', 'Perjuangan Mempertahankan Kemerdekaan', 'Demokrasi Liberal, Terpimpin, Orde Baru & Reformasi'],
-        cpSummary: 'Pada akhir Fase F, peserta didik mengkaji secara kritis pergerakan nasional, kemerdekaan, dinamika politik-ekonomi Indonesia hingga Reformasi berbasis sumber sejarah.',
-      },
-    },
-  },
-  {
-    subjectKey: 'koding_kka',
-    subjectName: 'Koding dan Kecerdasan Artifisial (KKA)',
-    aliases: [
-      'koding dan kecerdasan artifisial',
-      'koding & kecerdasan artifisial',
-      'koding',
-      'kecerdasan artifisial',
-      'kka',
-      'basic ai engineer',
-      'basic ai engginer',
-      'ai engineer',
-      'artificial intelligence',
-      'coding',
-    ],
-    phases: {
-      C: {
-        elements: ['Berpikir Komputasional', 'Literasi Digital', 'Literasi dan Etika Kecerdasan Artifisial', 'Pemanfaatan dan Pengembangan Kecerdasan Artifisial'],
-        coreScope: ['Pemecahan Masalah & Pola Sehari-hari', 'Algoritma Sederhana & Koding Visual/Blok', 'Keamanan & Etika Digital Dasar', 'Pengenalan Konsep Kecerdasan Artifisial di Sekitar Kita'],
-        cpSummary: 'Pada akhir Fase C (BSKAP 046/H/KR/2025), peserta didik mampu memecahkan masalah sederhana dengan berpikir komputasional, menyusun instruksi/koding visual dasar, serta mengenal konsep dan etika pemanfaatan KA secara aman.',
-      },
-      D: {
-        elements: ['Berpikir Komputasional', 'Literasi Digital', 'Literasi dan Etika Kecerdasan Artifisial', 'Pemanfaatan dan Pengembangan Kecerdasan Artifisial'],
-        coreScope: ['Dekomposisi, Abstraksi & Algoritma Terstruktur', 'Pemrograman Visual ke Teks Dasar', 'Cara Kerja Data & Mesin Belajar Sederhana', 'Etika, Bias, Privasi, dan Penggunaan KA Generatif yang Bertanggung Jawab'],
-        cpSummary: 'Pada akhir Fase D (BSKAP 046/H/KR/2025), peserta didik merancang algoritma dan program sederhana, memahami peran data dalam sistem KA, serta menerapkan prinsip etika, verifikasi informasi, dan literasi KA.',
-      },
-      E: {
-        elements: ['Berpikir Komputasional', 'Literasi Digital', 'Algoritma dan Pemrograman', 'Analisis Data', 'Literasi dan Etika Kecerdasan Artifisial', 'Pemanfaatan dan Pengembangan Kecerdasan Artifisial'],
-        coreScope: ['Algoritma & Pemrograman Dasar (Python / JavaScript)', 'Pengolahan & Kurasi Data untuk KA', 'Rekayasa Prompt (Prompt Engineering) & Evaluasi Output KA Generatif', 'Konsep Machine Learning (Klasifikasi & Prediksi Dasar)', 'Etika, Hak Cipta, Bias Data, dan Keamanan Sistem KA', 'Proyek Prototipe Solusi Berbasis KA'],
-        cpSummary: 'Pada akhir Fase E (BSKAP 046/H/KR/2025 & Permendikdasmen 13/2025), peserta didik mampu membangun program dasar, mengolah dataset sederhana, merancang prompt efektif, menganalisis prinsip kerja serta etika KA, dan membuat purwarupa solusi kontekstual.',
-      },
-      F: {
-        elements: ['Berpikir Komputasional', 'Algoritma dan Pemrograman', 'Analisis Data', 'Literasi dan Etika Kecerdasan Artifisial', 'Pemanfaatan dan Pengembangan Kecerdasan Artifisial'],
-        coreScope: ['Pemrograman Modular & Integrasi API/Model KA', 'Pipeline Data, Pelatihan & Evaluasi Model Machine Learning', 'Pengembangan Aplikasi Cerdas / Agen AI Sederhana', 'Audit Bias, Keamanan Siber, Privasi & Tata Kelola KA', 'Proyek Capstone Inovasi KA Lintas Bidang'],
-        cpSummary: 'Pada akhir Fase F (BSKAP 046/H/KR/2025 & Permendikdasmen 13/2025), peserta didik merancang, mengimplementasikan, dan mengevaluasi solusi aplikasi berbasis koding dan kecerdasan artifisial secara etis, kritis, dan berdampak nyata.',
-      },
-    },
-  },
-  {
-    subjectKey: 'informatika',
-    subjectName: 'Informatika',
-    aliases: ['informatika', 'tik', 'komputer', 'pemrograman'],
-    phases: {
-      D: {
-        elements: ['Berpikir Komputasional', 'Teknologi Informasi dan Komunikasi', 'Sistem Komputer', 'Jaringan Komputer & Internet', 'Analisis Data', 'Algoritma & Pemrograman', 'Dampak Sosial Informatika'],
-        coreScope: ['Berpikir Komputasional (Dekomposisi & Pola)', 'Aplikasi Perkantoran & Literasi Digital', 'Perangkat Keras/Lunak & Jaringan', 'Pengolahan Data Spreadsheet', 'Pemrograman Visual/Blok', 'Keamanan & Etika Digital'],
-        cpSummary: 'Peserta didik menerapkan berpikir komputasional, mengolah data, memahami sistem komputer/jaringan, membuat program visual sederhana, serta beretika di ruang digital.',
-      },
-      E: {
-        elements: ['Berpikir Komputasional', 'Literasi Digital', 'Analisis Data', 'Algoritma & Pemrograman', 'Dampak Sosial Informatika'],
-        coreScope: ['Struktur Data & Algoritma Pencarian/Pengurutan', 'Integrasi Aplikasi Perkantoran', 'Sistem Komputer & Jaringan Internet', 'Analisis Data & Privasi', 'Pemrograman Prosedural (Python/C)', 'Praktik Lintas Bidang'],
-        cpSummary: 'Pada akhir Fase E, peserta didik menerapkan strategi algoritmik, menganalisis data, menulis program prosedural, serta mengevaluasi dampak sosial teknologi digital.',
-      },
-      F: {
-        elements: ['Berpikir Komputasional', 'Literasi Digital', 'Analisis Data', 'Algoritma & Pemrograman', 'Dampak Sosial Informatika'],
-        coreScope: ['Algoritma Rekursif & Graf', 'Pengembangan Aplikasi Web/Basis Data', 'Keamanan Siber & Jaringan Lanjut', 'Kecerdasan Artifisial (AI) & Etika Data', 'Proyek Informatika Lintas Bidang'],
-        cpSummary: 'Pada akhir Fase F, peserta didik merancang solusi komputasional kompleks, membangun aplikasi berbasis data, dan menerapkan prinsip keamanan serta etika kecerdasan artifisial.',
-      },
-    },
-  },
-  {
-    subjectKey: 'pjok',
-    subjectName: 'PJOK',
-    aliases: ['pjok', 'penjas', 'penjasorkes', 'olahraga'],
-    phases: {
-      E: {
-        elements: ['Terampil Bergerak', 'Belajar Melalui Gerak', 'Bergaya Hidup Aktif', 'Memilih Hidup yang Menyehatkan'],
-        coreScope: ['Permainan Invasi, Net & Lapangan', 'Atletik & Bela Diri', 'Senam & Aktivitas Gerak Berirama', 'Kebugaran Jasmani', 'Kesehatan Reproduksi & Pencegahan Pergaulan Bebas'],
-        cpSummary: 'Pada akhir Fase E, peserta didik merancang strategi gerak olahraga, mempraktikkan program kebugaran jasmani, dan menerapkan pola hidup sehat serta sportivitas.',
-      },
-      F: {
-        elements: ['Terampil Bergerak', 'Belajar Melalui Gerak', 'Bergaya Hidup Aktif', 'Memilih Hidup yang Menyehatkan'],
-        coreScope: ['Taktik & Strategi Permainan Olahraga', 'Program Latihan Kebugaran Mandiri', 'Aktivitas Air / Ritmik', 'Pola Makan Sehat & Pencegahan NAPZA/Penyakit'],
-        cpSummary: 'Pada akhir Fase F, peserta didik mengevaluasi performa gerak dan merancang program kebugaran jasmani mandiri serta gaya hidup sehat jangka panjang.',
-      },
-    },
-  },
-  {
-    subjectKey: 'seni_prakarya',
-    subjectName: 'Seni Budaya & Prakarya (SBK / PKWU)',
-    aliases: ['seni budaya', 'seni rupa', 'seni musik', 'seni tari', 'seni teater', 'prakarya', 'pkwu', 'sbk'],
-    phases: {
-      E: {
-        elements: ['Mengalami', 'Menciptakan', 'Merefleksikan', 'Berpikir dan Bekerja Artistik', 'Berdampak'],
-        coreScope: ['Apresiasi & Eksplorasi Karya Seni Nusantara', 'Desain & Produksi Kerajinan / Pengolahan / Rekayasa', 'Kewirausahaan & Pemasaran Produk Kreatif'],
-        cpSummary: 'Pada akhir Fase E, peserta didik mengeksplorasi teknik berkarya seni/prakarya berbasis kearifan lokal, merefleksikan nilai estetis, dan merancang gagasan kewirausahaan kreatif.',
-      },
-      F: {
-        elements: ['Mengalami', 'Menciptakan', 'Merefleksikan', 'Berpikir dan Bekerja Artistik', 'Berdampak'],
-        coreScope: ['Penciptaan Karya Seni Orisinal & Pameran', 'Analisis Peluang Usaha & Prototipe Produk', 'Evaluasi & Pemasaran Digital Produk'],
-        cpSummary: 'Pada akhir Fase F, peserta didik menciptakan karya artistik atau produk wirausaha inovatif yang berdampak positif bagi komunitas sekolah dan masyarakat.',
-      },
-    },
-  },
-];
+const EXTRA_ALIASES_BY_CODE: Record<string, string[]> = {
+  'I.1': ['pai', 'pendidikan agama islam', 'agama islam', 'pabp', 'paibp', 'alquran hadits', 'fiqih', 'akidah akhlak', 'ski'],
+  'I.2': ['pak', 'agama kristen', 'pendidikan agama kristen'],
+  'I.3': ['agama katolik', 'pendidikan agama katolik'],
+  'I.4': ['agama hindu', 'pendidikan agama hindu'],
+  'I.5': ['agama buddha', 'pendidikan agama buddha'],
+  'I.6': ['agama khonghucu', 'pendidikan agama khonghucu'],
+  II: ['pendidikan pancasila', 'ppkn', 'pkn', 'pancasila'],
+  'III.1': ['bahasa indonesia', 'b. indonesia', 'bindo', 'b indonesia'],
+  'III.2': ['bahasa indonesia tingkat lanjut', 'bindo lanjut', 'sastra indonesia'],
+  'IV.1': ['matematika', 'mtk', 'matematika wajib', 'matematika umum'],
+  'IV.2': ['matematika tingkat lanjut', 'matematika peminatan', 'mtk lanjut', 'mtk tl'],
+  'V.1': ['bahasa inggris', 'b. inggris', 'bing', 'english', 'bahasa inggris umum'],
+  'V.2': ['bahasa inggris tingkat lanjut', 'bing lanjut', 'english advanced'],
+  VI: ['ipas', 'ilmu pengetahuan alam dan sosial'],
+  VII: ['ipa', 'ilmu pengetahuan alam'],
+  VIII: ['fisika', 'ipa fisika'],
+  IX: ['kimia', 'ipa kimia'],
+  X: ['biologi', 'ipa biologi'],
+  XI: ['informatika', 'tik', 'komputer'],
+  XII: ['ips', 'ilmu pengetahuan sosial'],
+  'XIII.1': ['sejarah', 'sejarah indonesia'],
+  'XIII.2': ['sejarah tingkat lanjut', 'sejarah peminatan'],
+  XIV: ['geografi'],
+  XV: ['ekonomi', 'akuntansi'],
+  XVI: ['sosiologi'],
+  XVII: ['antropologi'],
+  'XVIII.1': ['seni musik', 'seni budaya'],
+  'XVIII.2': ['seni rupa', 'seni budaya'],
+  'XVIII.3': ['seni tari', 'seni budaya'],
+  'XVIII.4': ['seni teater', 'seni budaya'],
+  'XIX.1': ['prakarya budi daya', 'prakarya', 'pkwu'],
+  'XIX.2': ['prakarya kerajinan', 'prakarya', 'pkwu'],
+  'XIX.3': ['prakarya pengolahan', 'prakarya', 'pkwu'],
+  'XIX.4': ['prakarya rekayasa', 'prakarya', 'pkwu'],
+  'XX.1': ['pkwu budi daya', 'pkwu', 'prakarya dan kewirausahaan'],
+  'XX.2': ['pkwu kerajinan', 'pkwu', 'prakarya dan kewirausahaan'],
+  'XX.3': ['pkwu pengolahan', 'pkwu', 'prakarya dan kewirausahaan'],
+  'XX.4': ['pkwu rekayasa', 'pkwu', 'prakarya dan kewirausahaan'],
+  XXI: ['pjok', 'penjas', 'penjasorkes', 'olahraga'],
+  XXII: ['bahasa arab', 'b. arab'],
+  XXIII: ['bahasa jepang', 'b. jepang'],
+  XXIV: ['bahasa jerman', 'b. jerman'],
+  XXV: ['bahasa korea', 'b. korea'],
+  XXVI: ['bahasa mandarin', 'b. mandarin'],
+  XXVII: ['bahasa prancis', 'b. prancis'],
+  XXVIII: [
+    'koding dan kecerdasan artifisial',
+    'koding & kecerdasan artifisial',
+    'koding',
+    'kecerdasan artifisial',
+    'kka',
+    'basic ai engineer',
+    'basic ai engginer',
+    'ai engineer',
+    'artificial intelligence',
+    'coding',
+  ],
+};
+
+interface RawBskapSubject {
+  code: string;
+  subjectKey: string;
+  subjectName: string;
+  phases: Partial<
+    Record<
+      CurriculumPhase,
+      {
+        elements: string[];
+        elementDetails: OfficialCpElementDetail[];
+      }
+    >
+  >;
+}
+
+function buildOfficialCatalog(): NationalCpEntry[] {
+  const rawList = (bskap046Raw as unknown as RawBskapSubject[]) || [];
+  return rawList.map((item) => {
+    const phases: Partial<Record<CurriculumPhase, NationalCpPhaseSpec>> = {};
+    for (const [phKey, phVal] of Object.entries(item.phases || {})) {
+      if (!phVal) continue;
+      const ph = phKey as CurriculumPhase;
+      const details = Array.isArray(phVal.elementDetails) ? phVal.elementDetails : [];
+      const cpSummary = details
+        .map((d) => `${d.element}: ${d.text}`)
+        .join(' ')
+        .trim();
+      phases[ph] = {
+        elements: Array.isArray(phVal.elements) ? phVal.elements : details.map((d) => d.element),
+        coreScope: Array.isArray(phVal.elements) ? phVal.elements : [],
+        cpSummary,
+        elementDetails: details,
+      };
+    }
+
+    const baseAlias = item.subjectName.toLowerCase();
+    const extra = EXTRA_ALIASES_BY_CODE[item.code] || [];
+    const aliases = Array.from(new Set([baseAlias, ...extra]));
+
+    return {
+      code: item.code,
+      subjectKey: item.subjectKey,
+      subjectName: item.subjectName,
+      aliases,
+      phases,
+    };
+  });
+}
+
+export const NATIONAL_CP_CATALOG: NationalCpEntry[] = buildOfficialCatalog();
+
+/**
+ * Returns the Tier-1 National CP Catalog filtered strictly to phases valid for the tenant's school level.
+ * E.g. SMA -> only Fase E & F, hiding SD/SMP-only phases (A–D) and subjects with no E/F phase.
+ */
+export function getNationalCpCatalogForLevel(level?: SchoolLevel | string): NationalCpEntry[] {
+  if (!level) return NATIONAL_CP_CATALOG;
+  const allowed = new Set<CurriculumPhase>(getAllowedPhasesForSchoolLevel(level));
+  const filtered: NationalCpEntry[] = [];
+
+  for (const entry of NATIONAL_CP_CATALOG) {
+    const scopedPhases: Partial<Record<CurriculumPhase, NationalCpPhaseSpec>> = {};
+    for (const ph of Object.keys(entry.phases) as CurriculumPhase[]) {
+      if (allowed.has(ph) && entry.phases[ph]) {
+        scopedPhases[ph] = entry.phases[ph];
+      }
+    }
+    if (Object.keys(scopedPhases).length > 0) {
+      filtered.push({
+        ...entry,
+        phases: scopedPhases,
+      });
+    }
+  }
+  return filtered;
+}
+
+const FASE_E_IPA_SUBJECTS = new Set(['fisika', 'kimia', 'biologi', 'ipa fisika', 'ipa kimia', 'ipa biologi']);
+const FASE_E_IPS_SUBJECTS = new Set(['sejarah', 'geografi', 'ekonomi', 'sosiologi', 'sejarah indonesia']);
 
 export function findNationalCpReference(
   subject: string,
   phase: CurriculumPhase
 ): {
   matched: boolean;
+  code?: string;
   subjectName: string;
   phase: CurriculumPhase;
   elements: string[];
   coreScope: string[];
   cpSummary: string;
+  elementDetails: OfficialCpElementDetail[];
 } {
   const norm = String(subject || '').toLowerCase().trim();
-  for (const entry of NATIONAL_CP_CATALOG) {
-    const isMatch = entry.aliases.some((alias) => norm === alias || norm.includes(alias) || alias.includes(norm));
-    if (isMatch) {
-      const phaseData = entry.phases[phase] || entry.phases.E || entry.phases.F || entry.phases.D || Object.values(entry.phases)[0];
-      if (phaseData) {
+
+  // Official BSKAP 046/2025 Kelas X (Fase E) mapping:
+  // Fisika/Kimia/Biologi in Fase E are formally under IPA (code VII) Fase E;
+  // Sejarah/Geografi/Ekonomi/Sosiologi in Fase E are formally under IPS (code XII) Fase E.
+  if (phase === 'E') {
+    if (FASE_E_IPA_SUBJECTS.has(norm)) {
+      const ipaEntry = NATIONAL_CP_CATALOG.find((e) => e.code === 'VII');
+      const phaseData = ipaEntry?.phases.E;
+      if (ipaEntry && phaseData) {
         return {
           matched: true,
-          subjectName: entry.subjectName,
+          code: ipaEntry.code,
+          subjectName: `${subject} (Rumpun ${ipaEntry.subjectName} — Fase E BSKAP 046/2025)`,
           phase,
           elements: phaseData.elements,
           coreScope: phaseData.coreScope,
           cpSummary: phaseData.cpSummary,
+          elementDetails: phaseData.elementDetails || [],
         };
       }
+    }
+    if (FASE_E_IPS_SUBJECTS.has(norm)) {
+      const ipsEntry = NATIONAL_CP_CATALOG.find((e) => e.code === 'XII');
+      const phaseData = ipsEntry?.phases.E;
+      if (ipsEntry && phaseData) {
+        return {
+          matched: true,
+          code: ipsEntry.code,
+          subjectName: `${subject} (Rumpun ${ipsEntry.subjectName} — Fase E BSKAP 046/2025)`,
+          phase,
+          elements: phaseData.elements,
+          coreScope: phaseData.coreScope,
+          cpSummary: phaseData.cpSummary,
+          elementDetails: phaseData.elementDetails || [],
+        };
+      }
+    }
+  }
+
+  // Prefer exact alias match first (so "Matematika Tingkat Lanjut" doesn't collide with "Matematika")
+  const exactMatch = NATIONAL_CP_CATALOG.find((entry) => entry.aliases.some((alias) => norm === alias));
+  const fuzzyMatch =
+    exactMatch ||
+    NATIONAL_CP_CATALOG.find((entry) =>
+      entry.aliases.some((alias) => norm.includes(alias) || alias.includes(norm))
+    );
+
+  if (fuzzyMatch) {
+    const phaseData =
+      fuzzyMatch.phases[phase] ||
+      fuzzyMatch.phases.F ||
+      fuzzyMatch.phases.E ||
+      fuzzyMatch.phases.D ||
+      Object.values(fuzzyMatch.phases)[0];
+    if (phaseData) {
+      return {
+        matched: true,
+        code: fuzzyMatch.code,
+        subjectName: fuzzyMatch.subjectName,
+        phase,
+        elements: phaseData.elements,
+        coreScope: phaseData.coreScope,
+        cpSummary: phaseData.cpSummary,
+        elementDetails: phaseData.elementDetails || [],
+      };
     }
   }
 
@@ -483,5 +379,6 @@ export function findNationalCpReference(
     elements: ['Pemahaman Konsep', 'Keterampilan Proses / Penerapan'],
     coreScope: [],
     cpSummary: `Capaian Pembelajaran Fase ${phase} (${PHASE_DESCRIPTIONS[phase].grades}) mengacu pada Kurikulum Merdeka (Keputusan Kepala BSKAP No. 046/H/KR/2025 & Permendikdasmen No. 13 Tahun 2025).`,
+    elementDetails: [],
   };
 }

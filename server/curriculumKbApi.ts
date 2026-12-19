@@ -7,11 +7,12 @@ import {
   CurriculumFramework,
   CurriculumPhase,
   SchoolLevel,
-  NATIONAL_CP_CATALOG,
   PHASE_DESCRIPTIONS,
   MANDATORY_MODUL_AJAR_RULES,
   MANDATORY_RAPORT_ASSESSMENT_RULES,
   findNationalCpReference,
+  getAllowedPhasesForSchoolLevel,
+  getNationalCpCatalogForLevel,
 } from './curriculumKnowledgeBase';
 import {
   SchoolCurriculumKB,
@@ -98,12 +99,22 @@ export function createCurriculumKbRouter(): Router {
       }
 
       const schoolKb = await getSchoolCurriculumKB(ctx.tenantId);
+      const requestedLevel = String(req.query.schoolLevel || '').trim();
+      const effectiveLevel = (VALID_LEVELS.find((l) => l.toUpperCase() === requestedLevel.toUpperCase()) ||
+        schoolKb.schoolLevel) as SchoolLevel;
+      const allowedPhases = getAllowedPhasesForSchoolLevel(effectiveLevel);
+      const scopedPhaseDescriptions: Record<string, (typeof PHASE_DESCRIPTIONS)[CurriculumPhase]> = {};
+      for (const ph of allowedPhases) {
+        scopedPhaseDescriptions[ph] = PHASE_DESCRIPTIONS[ph];
+      }
+
       return res.json({
         success: true,
         tenantId: ctx.tenantId,
         schoolKb,
-        nationalCatalog: NATIONAL_CP_CATALOG,
-        phaseDescriptions: PHASE_DESCRIPTIONS,
+        allowedPhases,
+        nationalCatalog: getNationalCpCatalogForLevel(effectiveLevel),
+        phaseDescriptions: scopedPhaseDescriptions,
         mandatoryModulAjarRules: MANDATORY_MODUL_AJAR_RULES,
         mandatoryRaportRules: MANDATORY_RAPORT_ASSESSMENT_RULES,
       });

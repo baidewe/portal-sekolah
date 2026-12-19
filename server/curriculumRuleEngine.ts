@@ -119,13 +119,34 @@ export async function getSchoolCurriculumKB(tenantId: string): Promise<SchoolCur
     [tenantId]
   );
 
-  // Also read tenant / school_profiles name for smart defaults
+  // Also read tenant & school_profiles registration data for accurate schoolLevel default
   const [tenantRows] = await pool.query<RowDataPacket[]>(
     `SELECT data FROM app_documents WHERE collection_path = 'tenants' AND doc_id = ? LIMIT 1`,
     [tenantId]
   );
-  const tenantName = tenantRows.length > 0 ? String(JSON.parse(tenantRows[0].data)?.name || '') : '';
-  const inferredLevel = inferSchoolLevelFromName(tenantName);
+  const [profileRows] = await pool.query<RowDataPacket[]>(
+    `SELECT data FROM app_documents WHERE collection_path = 'school_profiles' AND doc_id = ? LIMIT 1`,
+    [tenantId]
+  );
+  let tenantObj: any = {};
+  let profileObj: any = {};
+  try {
+    if (tenantRows.length > 0) tenantObj = JSON.parse(tenantRows[0].data) || {};
+  } catch {
+    // ignore
+  }
+  try {
+    if (profileRows.length > 0) profileObj = JSON.parse(profileRows[0].data) || {};
+  } catch {
+    // ignore
+  }
+  const explicitRegLevel = String(
+    profileObj.schoolLevel || profileObj.level || tenantObj.schoolLevel || tenantObj.level || ''
+  ).trim();
+  const validLevels: SchoolLevel[] = ['SD', 'MI', 'SMP', 'MTs', 'SMA', 'MA', 'SMK'];
+  const matchedExplicit = validLevels.find((lv) => lv.toUpperCase() === explicitRegLevel.toUpperCase());
+  const registeredSchoolName = String(profileObj.schoolName || profileObj.name || tenantObj.name || '');
+  const inferredLevel: SchoolLevel = matchedExplicit || inferSchoolLevelFromName(registeredSchoolName);
 
   const defaults: SchoolCurriculumKB = {
     tenantId,

@@ -37,6 +37,11 @@ import { extractProtaTpOptions, computeStudentSubjectRaport } from '../../domain
 import { useVirtualMode } from '../../contexts/VirtualModeContext';
 import SchoolNotReadyBanner from '../../components/onboarding/SchoolNotReadyBanner';
 import { useTenant } from '../../foundation/tenant/TenantContext';
+import StructuredRppDocumentModal, {
+  StructuredRppDocumentClient,
+} from '../../components/academic/StructuredRppDocumentModal';
+import { loadSchoolLetterhead } from '../../domains/legal/legalDocumentService';
+import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
 
 export default function TeacherDashboard() {
   const { profile } = useAuth();
@@ -1765,7 +1770,84 @@ function MateriPanel({ profile, frozen }: any) {
   const [allMyPromes, setAllMyPromes] = useState<any[]>([]);
   const [selectedPromesChapter, setSelectedPromesChapter] = useState<{ title: string; targetJP: number } | null>(null);
 
+  // RPP Specialist Skill Engine state (PPA Revisi 2025 + Verbatim BSKAP 046/2025)
+  const [rppFormat, setRppFormat] = useState<'rpm_deep_learning' | 'rpp_ringkas'>('rpm_deep_learning');
+  const [rppModel, setRppModel] = useState<'pbl' | 'pjbl' | 'discovery' | 'praktikum' | 'kolaboratif'>('pbl');
+  const [rppFacility, setRppFacility] = useState<'offline_papan' | 'proyektor_digital' | 'lab_praktik'>('proyektor_digital');
+  const [rppDiff, setRppDiff] = useState<'heterogen_3_level' | 'reguler'>('heterogen_3_level');
+  const [rppJpCount, setRppJpCount] = useState<number>(2);
+  const [rppSelectedTp, setRppSelectedTp] = useState<string>('');
+  const [rppTeacherNotes, setRppTeacherNotes] = useState<string>('');
+  const [structuredRpp, setStructuredRpp] = useState<StructuredRppDocumentClient | null>(null);
+  const [structuredRppModel, setStructuredRppModel] = useState<string>('');
+  const [showRppModal, setShowRppModal] = useState(false);
+  const [schoolLetterhead, setSchoolLetterhead] = useState<SchoolLetterheadInfo | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleGenerateStructuredRpp = async () => {
+    const finalSubject = selectedSubject;
+    if (!selectedClass || !finalSubject || !judul.trim()) {
+      setAiDraftError('Pilih Kelas, Mata Pelajaran penugasan Anda, dan isi Judul Topik terlebih dahulu.');
+      return;
+    }
+    setAiDraftLoading(true);
+    setAiDraftError('');
+    setAiDraftGrounding(null);
+    try {
+      const [lh, res] = await Promise.all([
+        schoolLetterhead
+          ? Promise.resolve(schoolLetterhead)
+          : loadSchoolLetterhead(activeTenant?.id || 'default', activeTenant?.name || 'Satuan Pendidikan'),
+        fetch('/api/ai/teacher/generate-rpp-structured', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            tenantId: activeTenant?.id,
+            subject: finalSubject,
+            className: selectedClass,
+            topic: judul.trim(),
+            pertemuan: Number(pertemuan) || 1,
+            jpCount: rppJpCount,
+            format: rppFormat,
+            pedagogicalModel: rppModel,
+            classroomMode: rppFacility,
+            differentiationMode: rppDiff,
+            selectedTp: rppSelectedTp || undefined,
+            linkedPromesTitle: selectedPromesChapter?.title,
+            linkedPromesJP: selectedPromesChapter?.targetJP,
+            teacherNotes: rppTeacherNotes.trim() || undefined,
+            teacherNameOverride: profile?.name || profile?.displayName || undefined,
+          }),
+        }),
+      ]);
+      if (lh && !schoolLetterhead) setSchoolLetterhead(lh);
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success || !json?.rpp) {
+        setAiDraftError(json?.error || 'Gagal menyusun RPP Pembelajaran Mendalam dengan AI.');
+        return;
+      }
+      setStructuredRpp(json.rpp);
+      setStructuredRppModel(json.model || '');
+      setAiDraftGrounding(json.grounding || null);
+      setShowRppModal(true);
+    } catch {
+      setAiDraftError('Gagal terhubung ke server AI.');
+    } finally {
+      setAiDraftLoading(false);
+    }
+  };
+
+  const handleAttachStructuredRppHtml = (htmlString: string, docObj: StructuredRppDocumentClient) => {
+    const blob = new Blob([htmlString], { type: 'text/html' });
+    const safeTitle = (docObj.judulRpp || judul || 'RPP').replace(/[^a-zA-Z0-9_\-]+/g, '_').slice(0, 48);
+    const virtualFile = new File([blob], `RPP_DeepLearning_${safeTitle}.html`, { type: 'text/html' });
+    setUploadMode('file');
+    setSelectedFile(virtualFile);
+    setShowRppModal(false);
+    alert('Dokumen RPP resmi ber-kop sekolah telah dilampirkan! Klik "Upload & Simpan" untuk menyimpan ke arsip RPP sekolah.');
+  };
 
   const handleGenerateAiDraft = async () => {
     const finalSubject = selectedSubject;
@@ -1919,6 +2001,24 @@ function MateriPanel({ profile, frozen }: any) {
     });
     return list;
   }, [allMyPromes, selectedClass, selectedSubject, subjectsForSelectedClass]);
+
+  const promesTpOptionsForSelection = useMemo(() => {
+    const activeSubj = selectedSubject.trim().toLowerCase();
+    const activeCls = selectedClass.trim().toLowerCase();
+    if (!activeSubj && !activeCls) return [];
+    const matched = allMyPromes.filter((p) => {
+      const clsMatch = !activeCls || String(p.className || '').trim().toLowerCase() === activeCls;
+      const subjMatch = !activeSubj || String(p.subject || '').trim().toLowerCase() === activeSubj;
+      return clsMatch && subjMatch;
+    });
+    const out: string[] = [];
+    matched.forEach((p) => {
+      extractProtaTpOptions(p).forEach((item) => {
+        if (item?.tp && !out.includes(item.tp)) out.push(item.tp);
+      });
+    });
+    return out;
+  }, [allMyPromes, selectedClass, selectedSubject]);
 
   const handleClassChange = (cls: string) => {
     setSelectedClass(cls);
@@ -2208,15 +2308,38 @@ function MateriPanel({ profile, frozen }: any) {
             <div className="flex flex-col space-y-1">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="text-sm font-semibold text-gray-700">Judul Topik / Dokumen:</label>
-                <button
-                  type="button"
-                  onClick={handleGenerateAiDraft}
-                  disabled={aiDraftLoading}
-                  className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-3 py-1 rounded-lg disabled:opacity-50"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  {aiDraftLoading ? 'Menyusun Draft AI...' : `Buat Draft ${jenis} dengan AI`}
-                </button>
+                {jenis === 'RPP' ? (
+                  <div className="flex items-center gap-2">
+                    {structuredRpp && (
+                      <button
+                        type="button"
+                        onClick={() => setShowRppModal(true)}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2.5 py-1 rounded-lg"
+                      >
+                        <Eye className="w-3.5 h-3.5" /> Buka Pratinjau RPP
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleGenerateStructuredRpp}
+                      disabled={aiDraftLoading}
+                      className="inline-flex items-center gap-1.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 px-3 py-1.5 rounded-lg disabled:opacity-50 shadow-2xs"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      {aiDraftLoading ? 'Menyusun RPP PPA 2025...' : 'Buat RPP Pembelajaran Mendalam (AI Skill)'}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleGenerateAiDraft}
+                    disabled={aiDraftLoading}
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-3 py-1 rounded-lg disabled:opacity-50"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    {aiDraftLoading ? 'Menyusun Draft AI...' : `Buat Draft ${jenis} dengan AI`}
+                  </button>
+                )}
               </div>
               <input
                 type="text"
@@ -2227,6 +2350,106 @@ function MateriPanel({ profile, frozen }: any) {
                 required
               />
             </div>
+
+            {jenis === 'RPP' && (
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-indigo-600" />
+                    Pengaturan Skill RPP (PPA Revisi 2025 + CP Verbatim BSKAP 046/2025)
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">Format RPP</label>
+                    <select
+                      value={rppFormat}
+                      onChange={(e) => setRppFormat(e.target.value as 'rpm_deep_learning' | 'rpp_ringkas')}
+                      className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
+                    >
+                      <option value="rpm_deep_learning">RPM Deep Learning Lengkap</option>
+                      <option value="rpp_ringkas">RPP Ringkas (1–2 Hal)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">Model Pembelajaran</label>
+                    <select
+                      value={rppModel}
+                      onChange={(e) => setRppModel(e.target.value as any)}
+                      className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
+                    >
+                      <option value="pbl">Problem-Based Learning (PBL)</option>
+                      <option value="pjbl">Project-Based Learning (PjBL)</option>
+                      <option value="discovery">Discovery / Inquiry</option>
+                      <option value="praktikum">Praktikum / Eksperimen</option>
+                      <option value="kolaboratif">Diskusi Kolaboratif</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">Alokasi JP</label>
+                    <select
+                      value={rppJpCount}
+                      onChange={(e) => setRppJpCount(Number(e.target.value) || 2)}
+                      className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
+                    >
+                      {[1, 2, 3, 4, 5, 6].map((jp) => (
+                        <option key={jp} value={jp}>{jp} JP</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">Sarana Kelas</label>
+                    <select
+                      value={rppFacility}
+                      onChange={(e) => setRppFacility(e.target.value as any)}
+                      className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
+                    >
+                      <option value="proyektor_digital">Proyektor / Digital</option>
+                      <option value="offline_papan">Papan Tulis (Luring)</option>
+                      <option value="lab_praktik">Lab / Perangkat Murid</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">Diferensiasi</label>
+                    <select
+                      value={rppDiff}
+                      onChange={(e) => setRppDiff(e.target.value as any)}
+                      className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
+                    >
+                      <option value="heterogen_3_level">3 Level Kesiapan Murid</option>
+                      <option value="reguler">Adaptif Reguler</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+                  {promesTpOptionsForSelection.length > 0 && (
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-1">Tautkan TP dari Prota/Promes (Opsional)</label>
+                      <select
+                        value={rppSelectedTp}
+                        onChange={(e) => setRppSelectedTp(e.target.value)}
+                        className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
+                      >
+                        <option value="">-- Biarkan AI menurunkan TP dari CP BSKAP 046/2025 --</option>
+                        {promesTpOptionsForSelection.map((tpText, idx) => (
+                          <option key={idx} value={tpText}>{tpText}</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  <div className={promesTpOptionsForSelection.length > 0 ? '' : 'md:col-span-2'}>
+                    <label className="block font-semibold text-slate-600 mb-1">Catatan Khusus Guru (Opsional)</label>
+                    <input
+                      type="text"
+                      value={rppTeacherNotes}
+                      onChange={(e) => setRppTeacherNotes(e.target.value)}
+                      placeholder="Misal: Kaitkan dengan konteks pertanian lokal, siapkan 2 soal cerita berbasis eksperimen..."
+                      className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
 
             {aiDraftError && (
               <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
@@ -2458,6 +2681,22 @@ function MateriPanel({ profile, frozen }: any) {
           </h4>
           <p className="text-gray-500 text-sm">Upload RPP, LKPD, atau materi tambahan untuk diarsipkan.</p>
         </div>
+      )}
+
+      {showRppModal && structuredRpp && (
+        <StructuredRppDocumentModal
+          rpp={structuredRpp}
+          letterhead={
+            schoolLetterhead || {
+              schoolName: activeTenant?.name || structuredRpp.identitas.satuanPendidikan,
+              principalName: structuredRpp.identitas.kepalaSekolah,
+            }
+          }
+          modelUsed={structuredRppModel}
+          onChange={setStructuredRpp}
+          onAttachOfficialHtml={handleAttachStructuredRppHtml}
+          onClose={() => setShowRppModal(false)}
+        />
       )}
     </div>
   );

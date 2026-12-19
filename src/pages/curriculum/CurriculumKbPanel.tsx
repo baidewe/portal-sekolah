@@ -41,6 +41,7 @@ interface SchoolCurriculumKB {
 }
 
 interface NationalCpEntry {
+  code?: string;
   subjectKey: string;
   subjectName: string;
   aliases: string[];
@@ -51,9 +52,25 @@ interface NationalCpEntry {
         elements: string[];
         coreScope: string[];
         cpSummary: string;
+        elementDetails?: { element: string; text: string }[];
       }
     >
   >;
+}
+
+const PHASE_LABELS: Record<CurriculumPhase, string> = {
+  A: 'Fase A (Kls 1–2)',
+  B: 'Fase B (Kls 3–4)',
+  C: 'Fase C (Kls 5–6)',
+  D: 'Fase D (Kls 7–9)',
+  E: 'Fase E (Kls 10)',
+  F: 'Fase F (Kls 11–12)',
+};
+
+function getAllowedPhasesForLevel(level: SchoolLevel): CurriculumPhase[] {
+  if (level === 'SD' || level === 'MI') return ['A', 'B', 'C'];
+  if (level === 'SMP' || level === 'MTs') return ['D'];
+  return ['E', 'F'];
 }
 
 interface CurriculumKbPanelProps {
@@ -132,6 +149,23 @@ export default function CurriculumKbPanel({ knownSubjects = [], isReadOnly = fal
     fetchKb();
   }, [tenantId]);
 
+  const loadCatalogForLevel = async (level: SchoolLevel) => {
+    try {
+      const qs = new URLSearchParams();
+      if (tenantId) qs.set('tenantId', tenantId);
+      qs.set('schoolLevel', level);
+      const res = await fetch(`/api/curriculum-kb?${qs.toString()}`, { credentials: 'include' });
+      const json = await res.json();
+      if (res.ok && json.success && Array.isArray(json.nationalCatalog)) {
+        setNationalCatalog(json.nationalCatalog);
+      }
+    } catch {
+      // keep existing catalog
+    }
+  };
+
+  const allowedPhases = useMemo(() => getAllowedPhasesForLevel(kb.schoolLevel), [kb.schoolLevel]);
+
   const subjectSuggestions = useMemo(() => {
     const set = new Set<string>([
       ...knownSubjects,
@@ -141,14 +175,26 @@ export default function CurriculumKbPanel({ knownSubjects = [], isReadOnly = fal
   }, [knownSubjects, nationalCatalog]);
 
   const filteredCatalog = useMemo(() => {
+    const allowedSet = new Set<CurriculumPhase>(allowedPhases);
     const q = searchCp.trim().toLowerCase();
-    if (!q) return nationalCatalog;
-    return nationalCatalog.filter(
-      (item) =>
-        item.subjectName.toLowerCase().includes(q) ||
-        item.aliases.some((a) => a.toLowerCase().includes(q))
-    );
-  }, [nationalCatalog, searchCp]);
+    return nationalCatalog
+      .map((item) => {
+        const scopedPhases: NationalCpEntry['phases'] = {};
+        for (const ph of Object.keys(item.phases) as CurriculumPhase[]) {
+          if (allowedSet.has(ph) && item.phases[ph]) {
+            scopedPhases[ph] = item.phases[ph];
+          }
+        }
+        return { ...item, phases: scopedPhases };
+      })
+      .filter((item) => Object.keys(item.phases).length > 0)
+      .filter(
+        (item) =>
+          !q ||
+          item.subjectName.toLowerCase().includes(q) ||
+          item.aliases.some((a) => a.toLowerCase().includes(q))
+      );
+  }, [nationalCatalog, searchCp, allowedPhases]);
 
   const handleAddOverride = () => {
     const subj = newSubject.trim();
@@ -302,7 +348,13 @@ export default function CurriculumKbPanel({ knownSubjects = [], isReadOnly = fal
             <select
               value={kb.schoolLevel}
               disabled={isReadOnly}
-              onChange={(e) => setKb({ ...kb, schoolLevel: e.target.value as SchoolLevel })}
+              onChange={(e) => {
+                const nextLevel = e.target.value as SchoolLevel;
+                setKb({ ...kb, schoolLevel: nextLevel });
+                const nextPhases = getAllowedPhasesForLevel(nextLevel);
+                if (newPhase && !nextPhases.includes(newPhase)) setNewPhase('');
+                void loadCatalogForLevel(nextLevel);
+              }}
               className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white focus:border-indigo-500 outline-none"
             >
               <option value="SD">SD (Fase A–C)</option>
@@ -413,13 +465,12 @@ export default function CurriculumKbPanel({ knownSubjects = [], isReadOnly = fal
                   onChange={(e) => setNewPhase(e.target.value as CurriculumPhase | '')}
                   className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white outline-none focus:border-emerald-500"
                 >
-                  <option value="">Semua Fase</option>
-                  <option value="A">Fase A (Kls 1–2)</option>
-                  <option value="B">Fase B (Kls 3–4)</option>
-                  <option value="C">Fase C (Kls 5–6)</option>
-                  <option value="D">Fase D (Kls 7–9)</option>
-                  <option value="E">Fase E (Kls 10)</option>
-                  <option value="F">Fase F (Kls 11–12)</option>
+                  <option value="">Semua Fase {kb.schoolLevel}</option>
+                  {allowedPhases.map((ph) => (
+                    <option key={ph} value={ph}>
+                      {PHASE_LABELS[ph]}
+                    </option>
+                  ))}
                 </select>
               </div>
               <div>
@@ -531,7 +582,7 @@ export default function CurriculumKbPanel({ knownSubjects = [], isReadOnly = fal
                 3. Referensi CP Nasional Bawaan — BSKAP 046/H/KR/2025 &amp; Permendikdasmen 13/2025 (Tier-1, Read-Only)
               </h3>
               <p className="text-xs text-gray-500">
-                Tersedia {nationalCatalog.length} rumpun mata pelajaran resmi yang otomatis disuntikkan ke AI sesuai Fase kelas guru.
+                Menampilkan {filteredCatalog.length} mata pelajaran resmi jenjang <strong>{kb.schoolLevel}</strong> ({allowedPhases.map((p) => `Fase ${p}`).join(' & ')}) verbatim dari KepKa BSKAP 046/H/KR/2025.
               </p>
             </div>
           </div>
@@ -583,17 +634,26 @@ export default function CurriculumKbPanel({ knownSubjects = [], isReadOnly = fal
                       const spec = entry.phases[ph];
                       if (!spec) return null;
                       return (
-                        <div key={ph} className="bg-slate-50 rounded-lg p-3 space-y-1.5 border border-slate-200/70">
-                          <div className="font-bold text-indigo-800">Fase {ph}</div>
-                          <div>
-                            <span className="font-semibold text-gray-700">Elemen: </span>
-                            <span className="text-gray-600">{spec.elements.join(', ')}</span>
-                          </div>
-                          <div>
-                            <span className="font-semibold text-gray-700">Ruang Lingkup: </span>
-                            <span className="text-gray-600">{spec.coreScope.join(' • ')}</span>
-                          </div>
-                          <p className="text-gray-600 leading-relaxed">{spec.cpSummary}</p>
+                        <div key={ph} className="bg-slate-50 rounded-lg p-3 space-y-2 border border-slate-200/70">
+                          <div className="font-bold text-indigo-800">{PHASE_LABELS[ph]}</div>
+                          {Array.isArray(spec.elementDetails) && spec.elementDetails.length > 0 ? (
+                            <div className="space-y-1.5">
+                              {spec.elementDetails.map((el, eIdx) => (
+                                <div key={eIdx} className="bg-white rounded-md p-2 border border-slate-200/70">
+                                  <div className="font-semibold text-slate-800">{el.element}</div>
+                                  <p className="text-slate-600 leading-relaxed mt-0.5">{el.text}</p>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <>
+                              <div>
+                                <span className="font-semibold text-gray-700">Elemen: </span>
+                                <span className="text-gray-600">{spec.elements.join(', ')}</span>
+                              </div>
+                              <p className="text-gray-600 leading-relaxed">{spec.cpSummary}</p>
+                            </>
+                          )}
                         </div>
                       );
                     })}
