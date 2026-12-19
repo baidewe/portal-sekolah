@@ -3,6 +3,7 @@ import { Volume2, ExternalLink, Sparkles, RotateCcw, Image as ImageIcon, Film } 
 import { InteractiveObject } from './types';
 import { getSimulationFactory, SimulationInstance } from './simulations';
 import { resolveSimulationEmbedUrl, resolveVideoEmbed } from './embedUtils';
+import { ScienceFormulaBlock, ScienceRichText } from '../shared/ScienceRichText';
 
 interface ObjectRendererProps {
   obj: InteractiveObject;
@@ -125,7 +126,38 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
           fontSize: `${obj.data?.fontSize || 13}px`,
         }}
       >
-        <p className="whitespace-pre-wrap font-medium">{obj.data?.text || 'Teks catatan...'}</p>
+        <ScienceRichText text={obj.data?.text || 'Teks catatan...'} className="font-medium" />
+      </div>
+    );
+  }
+
+  if (obj.type === 'formula') {
+    const theme = obj.data?.formulaTheme || 'academic';
+    const themeClasses: Record<string, string> = {
+      academic: 'bg-white/95 border border-indigo-200 text-slate-900 shadow-xs',
+      amber: 'bg-amber-50/95 border border-amber-300 text-amber-950 shadow-xs',
+      transparent: 'bg-transparent border border-transparent text-slate-900',
+      dark: 'bg-slate-900 border border-slate-700 text-white shadow-sm',
+    };
+    const captionClass =
+      theme === 'dark' ? 'text-slate-300' : theme === 'amber' ? 'text-amber-800' : 'text-slate-500';
+
+    return (
+      <div
+        className={`w-full h-full rounded-xl px-3 py-2 flex flex-col items-center justify-center overflow-auto ${
+          themeClasses[theme] || themeClasses.academic
+        }`}
+      >
+        <ScienceFormulaBlock
+          latex={obj.data?.latex || ''}
+          displayMode
+          fontSize={Number(obj.data?.fontSize || 17)}
+        />
+        {obj.data?.caption && (
+          <p className={`mt-1 text-[11px] font-medium text-center leading-tight ${captionClass}`}>
+            {obj.data.caption}
+          </p>
+        )}
       </div>
     );
   }

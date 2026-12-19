@@ -15,6 +15,7 @@ import {
 import { BookDetail, BookPageData } from './types';
 import { loadPdfDocument } from './pdfEngine';
 import { BookPageSurface } from './BookPageSurface';
+import { ScienceRichText } from '../shared/ScienceRichText';
 
 interface FlipbookReaderModalProps {
   bookId: string;
@@ -343,8 +344,8 @@ export const FlipbookReaderModal: React.FC<FlipbookReaderModalProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-5 text-sm text-slate-700 whitespace-pre-wrap leading-relaxed max-h-[60vh] overflow-y-auto">
-              {popup.content}
+            <div className="p-5 text-sm text-slate-700 leading-relaxed max-h-[60vh] overflow-y-auto">
+              <ScienceRichText text={popup.content} />
             </div>
             <div className="px-5 py-3 bg-slate-50 border-t border-slate-100 flex justify-end">
               <button

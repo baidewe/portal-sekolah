@@ -153,21 +153,31 @@ export class ParentStudentRelationRepositoryImpl implements IParentStudentRelati
 
   async findRelationsByParentId(parentId: string): Promise<ParentStudentRelation[]> {
     if (virtualDatabase.isActive()) {
-      const items = await virtualDatabase.getDocs(this.collectionName, item => item.parentId === parentId);
+      const items = await virtualDatabase.getDocs(
+        this.collectionName,
+        (item) => item.parentId === parentId && item.status !== 'REVOKED'
+      );
       return items.map(d => ({ ...d, id: d.id } as ParentStudentRelation));
     }
     const q = query(collection(db, this.collectionName), where('parentId', '==', parentId));
     const snap = await getDocs(q);
-    return snap.docs.map(d => ({ ...d.data(), id: d.id } as ParentStudentRelation));
+    return snap.docs
+      .map(d => ({ ...d.data(), id: d.id } as any))
+      .filter((r) => r.status !== 'REVOKED') as ParentStudentRelation[];
   }
 
   async findRelationsByStudentId(studentId: string): Promise<ParentStudentRelation[]> {
     if (virtualDatabase.isActive()) {
-      const items = await virtualDatabase.getDocs(this.collectionName, item => item.studentId === studentId);
+      const items = await virtualDatabase.getDocs(
+        this.collectionName,
+        (item) => item.studentId === studentId && item.status !== 'REVOKED'
+      );
       return items.map(d => ({ ...d, id: d.id } as ParentStudentRelation));
     }
     const q = query(collection(db, this.collectionName), where('studentId', '==', studentId));
     const snap = await getDocs(q);
-    return snap.docs.map(d => ({ ...d.data(), id: d.id } as ParentStudentRelation));
+    return snap.docs
+      .map(d => ({ ...d.data(), id: d.id } as any))
+      .filter((r) => r.status !== 'REVOKED') as ParentStudentRelation[];
   }
 }

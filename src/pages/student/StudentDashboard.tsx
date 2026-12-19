@@ -1,13 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTenant } from '../../foundation/tenant/TenantContext';
-import { Award, TrendingUp, Calendar, BookOpen, User, QrCode, CreditCard, PlusCircle, CheckCircle2, Clock, XCircle, Trash2, Upload, Lock } from 'lucide-react';
+import { Award, TrendingUp, Calendar, BookOpen, User, QrCode, CreditCard, PlusCircle, CheckCircle2, Clock, XCircle, Trash2, Upload, Lock, RefreshCw, Copy, Check, Unlink } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { doc, getDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { getAcademicCalendar } from '../../domains/academic/services';
 import { 
-  getConnectedParents, getOrGenerateParentLinkCode, getStudentPayments, getStudentBillingEvents, createStudentPayment, deleteStudentPayment,
+  generateParentLinkCodeApi, getStudentParentConnectionsApi, revokeParentConnectionApi, ConnectedParentConnection,
+  getStudentPayments, getStudentBillingEvents, createStudentPayment, deleteStudentPayment,
   updateStudentProfile, getStudentClasses, getStudentSchedulesByClass, getGlobalSettings
 } from "../../domains/student/services";
 import SchoolNotReadyBanner from '../../components/onboarding/SchoolNotReadyBanner';
@@ -634,7 +635,13 @@ function PaymentTab({ profile }: { profile: any }) {
 function ProfileTab({ profile, refreshProfile }: { profile: any; refreshProfile: () => Promise<void> }) {
   const { activeTenant } = useTenant();
   const [parentCode, setParentCode] = useState('');
-  const [parents, setParents] = useState<any[]>([]);
+  const [codeExpiresAt, setCodeExpiresAt] = useState<number>(0);
+  const [remainingSeconds, setRemainingSeconds] = useState<number>(0);
+  const [regeneratingCode, setRegeneratingCode] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [linkError, setLinkError] = useState<string | null>(null);
+  const [parents, setParents] = useState<ConnectedParentConnection[]>([]);
   const [loading, setLoading] = useState(true);
   const [isEditing, setIsEditing] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
@@ -678,19 +685,45 @@ function ProfileTab({ profile, refreshProfile }: { profile: any; refreshProfile:
 
   useEffect(() => {
     fetchData();
-  }, [profile?.uid]);
+  }, [profile?.uid, activeTenant?.id]);
+
+  useEffect(() => {
+    if (!codeExpiresAt) {
+      setRemainingSeconds(0);
+      return;
+    }
+    const tick = () => {
+      const rem = Math.max(0, Math.floor((codeExpiresAt - Date.now()) / 1000));
+      setRemainingSeconds(rem);
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [codeExpiresAt]);
 
   const fetchData = async () => {
     if (!profile?.uid) return;
     setLoading(true);
+    setLinkError(null);
     try {
-      const [parentRes, codeRes, settingsRes] = await Promise.all([
-        getConnectedParents(profile?.parentWaNumber || profile?.phone || profile?.uid),
-        getOrGenerateParentLinkCode(profile.uid),
+      const tenantId = activeTenant?.id || '';
+      const [connRes, codeRes, settingsRes] = await Promise.all([
+        getStudentParentConnectionsApi(tenantId),
+        generateParentLinkCodeApi(tenantId, false),
         getGlobalSettings().catch(() => null),
       ]);
-      setParents(parentRes || []);
-      setParentCode(codeRes || '');
+      if (connRes.isSuccess) {
+        setParents(connRes.getValue());
+      } else {
+        setParents([]);
+      }
+      if (codeRes.isSuccess) {
+        const info = codeRes.getValue();
+        setParentCode(info.code);
+        setCodeExpiresAt(info.expiresAt);
+      } else if (codeRes.isFailure) {
+        setLinkError(String(codeRes.getError()));
+      }
       const gSettings = settingsRes?.isSuccess ? settingsRes.getValue() : null;
       setPhotoLockedBySchool(Boolean(gSettings?.lockStudentProfilePhoto));
       setEditData({
@@ -705,6 +738,61 @@ function ProfileTab({ profile, refreshProfile }: { profile: any; refreshProfile:
        setLoading(false);
     }
   };
+
+  const handleRegenerateCode = async () => {
+    setRegeneratingCode(true);
+    setLinkError(null);
+    try {
+      const res = await generateParentLinkCodeApi(activeTenant?.id || '', true);
+      if (res.isSuccess) {
+        const info = res.getValue();
+        setParentCode(info.code);
+        setCodeExpiresAt(info.expiresAt);
+      } else if (res.isFailure) {
+        setLinkError(String(res.getError()));
+      }
+    } finally {
+      setRegeneratingCode(false);
+    }
+  };
+
+  const handleCopyCode = async () => {
+    if (!parentCode) return;
+    try {
+      await navigator.clipboard.writeText(parentCode);
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 1800);
+    } catch {
+      // ignore clipboard restrictions
+    }
+  };
+
+  const handleRevokeParent = async (conn: ConnectedParentConnection) => {
+    if (!window.confirm(`Putuskan akses pemantauan untuk "${conn.name}"?`)) return;
+    setRevokingId(conn.id);
+    setLinkError(null);
+    try {
+      const res = await revokeParentConnectionApi(conn.id, activeTenant?.id || '');
+      if (res.isSuccess) {
+        setParents((prev) => prev.filter((p) => p.id !== conn.id));
+      } else if (res.isFailure) {
+        setLinkError(String(res.getError()));
+      }
+    } finally {
+      setRevokingId(null);
+    }
+  };
+
+  const formatCountdown = (secs: number) => {
+    const m = Math.floor(secs / 60);
+    const s = secs % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  };
+
+  const qrDeepLink =
+    parentCode && remainingSeconds > 0 && typeof window !== 'undefined'
+      ? `${window.location.origin}/app?linkParent=${encodeURIComponent(parentCode)}`
+      : '';
 
   const handleSave = async () => {
     if (!profile?.uid) return;
@@ -895,42 +983,105 @@ function ProfileTab({ profile, refreshProfile }: { profile: any; refreshProfile:
       />
 
       <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
-        <h3 className="text-lg font-bold text-gray-900 mb-4 flex items-center">
-          <QrCode className="w-5 h-5 text-gray-600 mr-2" />
-          Koneksi Orang Tua
-        </h3>
-        {loading ? <div className="text-center py-4">Memuat...</div> : (
-          <div className="space-y-6">
-            <div className="flex flex-col md:flex-row gap-6 items-start">
-              <div className="bg-gray-50 p-4 rounded-xl border border-gray-200 flex flex-col items-center justify-center shrink-0">
-                <div className="bg-white p-2 rounded-lg shadow-sm mb-3">
-                  <QRCodeSVG value={parentCode || 'kode-koneksi-orang-tua'} size={120} />
-                </div>
-                <div className="text-xs text-gray-500 mb-1 uppercase font-bold tracking-wider">Kode Akses</div>
-                <div className="font-mono text-xl font-bold text-blue-700 tracking-widest">{parentCode || '------'}</div>
-              </div>
-              <div className="flex-1">
-                <h4 className="font-bold text-gray-900 mb-2">Orang Tua Terhubung</h4>
-                {parents.length === 0 ? (
-                  <p className="text-gray-500 text-sm bg-blue-50 border border-blue-100 rounded-lg p-4">
-                    Belum ada orang tua yang terhubung. Berikan kode QR atau kode akses di samping kepada orang tua/wali Anda untuk memantau perkembangan akademik Anda.
-                  </p>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <h3 className="text-lg font-bold text-gray-900 flex items-center">
+            <QrCode className="w-5 h-5 text-blue-600 mr-2" />
+            Koneksi Orang Tua
+          </h3>
+          <button
+            type="button"
+            onClick={handleRegenerateCode}
+            disabled={regeneratingCode || loading}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${regeneratingCode ? 'animate-spin' : ''}`} />
+            Buat Kode Baru
+          </button>
+        </div>
+
+        {linkError && (
+          <div className="mb-4 rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700">
+            {linkError}
+          </div>
+        )}
+
+        {loading ? <div className="text-center py-4 text-sm text-gray-500">Memuat...</div> : (
+          <div className="flex flex-col md:flex-row gap-6 items-start">
+            <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 flex flex-col items-center justify-center shrink-0 w-full md:w-56">
+              <div className={`bg-white p-2.5 rounded-lg shadow-xs mb-3 border border-slate-100 ${remainingSeconds === 0 ? 'opacity-40' : ''}`}>
+                {qrDeepLink ? (
+                  <QRCodeSVG value={qrDeepLink} size={132} level="M" />
                 ) : (
-                  <div className="space-y-3">
-                    {parents.map(p => (
-                      <div key={p.id} className="flex items-center p-3 border border-gray-100 rounded-lg bg-gray-50">
-                        <div className="w-10 h-10 bg-blue-100 rounded-full flex items-center justify-center mr-3 shrink-0">
-                          <User className="w-5 h-5 text-blue-600" />
-                        </div>
-                        <div>
-                          <div className="font-bold text-gray-900">{p.name || 'Orang Tua / Wali'}</div>
-                          <div className="text-xs text-gray-500">{p.email || p.phone || 'Email tidak tersedia'}</div>
-                        </div>
-                      </div>
-                    ))}
+                  <div className="w-[132px] h-[132px] flex items-center justify-center text-xs text-slate-400 text-center px-2">
+                    Kode kedaluwarsa
                   </div>
                 )}
               </div>
+              <div className="text-[11px] text-slate-500 mb-1 uppercase font-bold tracking-wider">Kode Sekali Pakai</div>
+              <div className="flex items-center gap-1.5">
+                <span className="font-mono text-lg font-bold text-blue-700 tracking-widest">
+                  {parentCode || '--------'}
+                </span>
+                {parentCode && remainingSeconds > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleCopyCode}
+                    title="Salin kode"
+                    className="p-1 rounded hover:bg-slate-200 text-slate-600"
+                  >
+                    {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  </button>
+                )}
+              </div>
+              <div className={`mt-2 inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full ${
+                remainingSeconds > 0
+                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                  : 'bg-amber-50 text-amber-700 border border-amber-200'
+              }`}>
+                <Clock className="w-3 h-3" />
+                {remainingSeconds > 0 ? `Berlaku ${formatCountdown(remainingSeconds)}` : 'Kedaluwarsa'}
+              </div>
+            </div>
+
+            <div className="flex-1 w-full">
+              <h4 className="font-bold text-gray-900 mb-2">Orang Tua Terhubung ({parents.length})</h4>
+              {parents.length === 0 ? (
+                <p className="text-slate-600 text-sm bg-slate-50 border border-slate-200 rounded-xl p-4">
+                  Belum ada orang tua terhubung. Pindai QR atau masukkan kode di Portal Orang Tua dalam 15 menit.
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  {parents.map((p) => (
+                    <div key={p.id} className="flex items-center justify-between gap-3 p-3 border border-slate-200 rounded-xl bg-slate-50/70">
+                      <div className="flex items-center min-w-0">
+                        <div className="w-10 h-10 bg-blue-100 rounded-full flex items-center justify-center mr-3 shrink-0">
+                          <User className="w-5 h-5 text-blue-600" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="font-bold text-gray-900 truncate">{p.name || 'Orang Tua / Wali'}</div>
+                          <div className="text-xs text-gray-500 truncate">
+                            {[p.email, p.phone].filter(Boolean).join(' • ') || p.relationRole}
+                          </div>
+                          {p.linkedAt && (
+                            <div className="text-[11px] text-slate-400">
+                              Terhubung {new Date(p.linkedAt).toLocaleDateString('id-ID')}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRevokeParent(p)}
+                        disabled={revokingId === p.id}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-red-600 bg-white border border-red-200 hover:bg-red-50 disabled:opacity-50 shrink-0"
+                      >
+                        <Unlink className="w-3.5 h-3.5" />
+                        {revokingId === p.id ? 'Memutus...' : 'Putuskan'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}

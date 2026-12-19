@@ -4,7 +4,7 @@ import { ParentService } from '../../domains/parent/services/ParentService';
 import { ParentDashboardDTO, StudentSummaryDTO, AttendanceSummaryDTO, AcademicSummaryDTO, FinanceSummaryDTO } from '../../domains/parent/dtos/ParentFacadeDTO';
 
 // Existing Domain Imports
-import { getAcademicProfile, getStudentPayments, getEnrollments, getStudentFallbackName, getStudentIdByLinkCode } from '../../domains/student/services';
+import { getAcademicProfile, getStudentPayments, getEnrollments, getStudentFallbackName, redeemParentLinkCodeApi } from '../../domains/student/services';
 import { getReportCards, getAttendancesByClass, getClass } from '../../domains/academic/services';
 
 export class ParentDashboardWorkflow {
@@ -143,23 +143,11 @@ export class ParentDashboardWorkflow {
     }
   }
 
-  static async linkParentByCode(parentId: string, code: string): Promise<Result<boolean>> {
-    // Find student with this code
-    const studentIdRes = await getStudentIdByLinkCode(code);
-    
-    if (studentIdRes.isFailure) {
-      return fail(studentIdRes.getError());
-    }
-    
-    const studentId = studentIdRes.getValue();
-    
-    // Link using ParentService directly
-    return ParentService.linkStudent({
-        parentId,
-        studentId,
-        relationRole: 'Family',
-        isPrimary: false,
-        accessPermissions: ['view_only', 'attendance_read', 'grade_read']
-    } as any).then(res => res.isSuccess ? ok(true) : fail((res as any).getError()));
+  static async linkParentByCode(
+    _parentId: string,
+    code: string,
+    tenantId?: string
+  ): Promise<Result<{ studentId: string; studentName: string; relationId: string }>> {
+    return redeemParentLinkCodeApi(code, tenantId);
   }
 }

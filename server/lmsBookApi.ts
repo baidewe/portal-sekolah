@@ -1258,8 +1258,9 @@ ${excerpt || '(Analisis berdasarkan judul buku dan mapel)'}
 
 Rekomendasikan 3 sampai 4 objek interaktif yang sangat membantu siswa memahami halaman ini.
 Tipe objek yang didukung engine kami:
-- "text": kotak catatan penting / rumus / rangkuman singkat (data: { text, bgColor, textColor })
-- "button": tombol interaktif yang membuka popup penjelasan konsep atau mini-kuis (data: { label, actionType: "popup", popupTitle, popupContent, color })
+- "text": kotak catatan penting / rangkuman singkat (mendukung rumus inline $...$ dan kimia \\ce{...}; data: { text, bgColor, textColor })
+- "formula": kartu persamaan Matematika/Fisika/Kimia khusus KaTeX + mhchem (data: { latex, caption, formulaTheme: "academic" | "amber" | "transparent" | "dark", fontSize: 17 })
+- "button": tombol interaktif yang membuka popup penjelasan konsep atau mini-kuis (mendukung $...$ & \\ce{...}; data: { label, actionType: "popup", popupTitle, popupContent, color })
 - "canvas": simulasi fisika bawaan jika relevan, component: "physics.newton" (gravitasi & tumbukan) atau "physics.wave" (gelombang sinus)
 - "simulation_iframe": lab virtual interaktif jika relevan, pilih salah satu src resmi:
   * "/simulations/precision-measurement.html" (Jangka Sorong & Mikrometer)
@@ -1267,6 +1268,11 @@ Tipe objek yang didukung engine kami:
   * "https://phet.colorado.edu/sims/html/projectile-motion/latest/projectile-motion_all.html?locale=in" (Gerak Parabola)
   * "https://phet.colorado.edu/sims/html/ph-scale/latest/ph-scale_all.html?locale=in" (Skala pH Kimia)
   * "https://phet.colorado.edu/sims/html/build-an-atom/latest/build-an-atom_all.html?locale=in" (Struktur Atom Kimia)
+  * "https://phet.colorado.edu/sims/html/balancing-chemical-equations/latest/balancing-chemical-equations_all.html?locale=in" (Penyetaraan Reaksi Kimia)
+  * "https://phet.colorado.edu/sims/html/molecule-shapes/latest/molecule-shapes_all.html?locale=in" (Bentuk Molekul 3D VSEPR Kimia)
+  * "https://phet.colorado.edu/sims/html/molarity/latest/molarity_all.html?locale=in" (Molaritas Larutan Kimia)
+  * "https://phet.colorado.edu/sims/html/acid-base-solutions/latest/acid-base-solutions_all.html?locale=in" (Larutan Asam-Basa Kimia)
+  * "https://embed.molview.org/v1/?mode=balls&smiles=O" (MolView 3D Molekul Kimia — bisa ganti parameter smiles)
   * "https://www.desmos.com/calculator?embed" (Grafik Fungsi Matematika)
   * "https://www.geogebra.org/graphing?embed" (Geometri & Grafik Matematika)
 
@@ -1277,7 +1283,7 @@ Kembalikan JSON MURNI (tanpa markdown) dengan struktur:
       "title": "Judul singkat rekomendasi",
       "reason": "Kenapa cocok untuk halaman ini",
       "objectTemplate": {
-        "type": "text" | "button" | "canvas" | "simulation_iframe",
+        "type": "text" | "formula" | "button" | "canvas" | "simulation_iframe",
         "x": 10,
         "y": 15,
         "width": 35,
@@ -1306,14 +1312,17 @@ Hasilkan 1 objek interaktif siap pasang dalam JSON MURNI (tanpa markdown) dengan
 {
   "explanation": "Penjelasan singkat apa yang dibuat",
   "object": {
-    "type": "text" | "button" | "canvas" | "simulation_iframe",
+    "type": "text" | "formula" | "button" | "canvas" | "simulation_iframe",
     "x": 12,
     "y": 18,
     "width": 38,
     "height": 20,
     "component": "(isi hanya jika type=canvas: physics.newton atau physics.wave)",
     "data": {
-      "text": "(jika type=text)",
+      "text": "(jika type=text, boleh pakai $...$ atau \\ce{...})",
+      "latex": "(jika type=formula, tulis ekspresi LaTeX/mhchem tanpa tanda $ pembungkus)",
+      "caption": "(keterangan singkat jika type=formula)",
+      "formulaTheme": "academic",
       "bgColor": "#eef2ff",
       "textColor": "#1e1b4b",
       "label": "(jika type=button)",

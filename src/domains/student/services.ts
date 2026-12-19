@@ -172,59 +172,127 @@ export const getStudentsByClassIdResult = async (classId: string) => {
   }
 };
 
-export async function getConnectedParents(waParentNumber: string): Promise<any[]> {
-  if (!waParentNumber) return [];
-  if (virtualDatabase.isActive()) {
-    return await virtualDatabase.getDocs('users', item => item.role === 'parent' && item.waNumber === waParentNumber);
-  }
-  const q = query(collection(db, 'users'), where('role', '==', 'parent'), where('waNumber', '==', waParentNumber));
-  const snap = await getDocs(q);
-  return snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+export interface ParentLinkCodeInfo {
+  code: string;
+  expiresAt: number;
+  ttlMs: number;
+  tenantId: string;
 }
 
-export async function getOrGenerateParentLinkCode(studentId: string): Promise<string | null> {
-  if (virtualDatabase.isActive()) {
-    const data = await virtualDatabase.getDoc('users', studentId);
-    if (!data) return null;
-    if (data.parentLinkCode) return data.parentLinkCode;
-    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    let code = '';
-    for (let i = 0; i < 6; i++) {
-      code += chars.charAt(Math.floor(Math.random() * chars.length));
-    }
-    await virtualDatabase.updateDoc('users', studentId, { parentLinkCode: code });
-    return code;
-  }
+export interface ConnectedParentConnection {
+  id: string;
+  parentId: string;
+  name: string;
+  email: string;
+  phone: string;
+  relationRole: string;
+  linkedAt: number | null;
+}
 
-  const userRef = doc(db, 'users', studentId);
-  const snap = await getDoc(userRef);
-  if (!snap.exists()) return null;
-  const data = snap.data();
-  if (data.parentLinkCode) return data.parentLinkCode;
-  
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let code = '';
-  for (let i = 0; i < 6; i++) {
-    code += chars.charAt(Math.floor(Math.random() * chars.length));
+export async function generateParentLinkCodeApi(
+  tenantId?: string,
+  force = false
+): Promise<Result<ParentLinkCodeInfo>> {
+  try {
+    const res = await fetch('/api/parent-link/student/generate', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tenantId: tenantId || '', force }),
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.success || !json?.code) {
+      return fail(json?.error || 'Gagal membuat kode koneksi orang tua.');
+    }
+    return ok({
+      code: String(json.code),
+      expiresAt: Number(json.expiresAt || 0),
+      ttlMs: Number(json.ttlMs || 0),
+      tenantId: String(json.tenantId || tenantId || ''),
+    });
+  } catch (e: any) {
+    return fail(e?.message || 'Gagal menghubungi server.');
   }
-  await updateDoc(userRef, { parentLinkCode: code });
-  return code;
+}
+
+export async function getStudentParentConnectionsApi(
+  tenantId?: string
+): Promise<Result<ConnectedParentConnection[]>> {
+  try {
+    const qs = tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : '';
+    const res = await fetch(`/api/parent-link/student/connections${qs}`, {
+      method: 'GET',
+      credentials: 'include',
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.success) {
+      return fail(json?.error || 'Gagal memuat daftar orang tua terhubung.');
+    }
+    return ok(Array.isArray(json.connections) ? json.connections : []);
+  } catch (e: any) {
+    return fail(e?.message || 'Gagal menghubungi server.');
+  }
+}
+
+export async function revokeParentConnectionApi(
+  relationId: string,
+  tenantId?: string
+): Promise<Result<void>> {
+  try {
+    const qs = tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : '';
+    const res = await fetch(`/api/parent-link/student/connections/${encodeURIComponent(relationId)}${qs}`, {
+      method: 'DELETE',
+      credentials: 'include',
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.success) {
+      return fail(json?.error || 'Gagal memutus koneksi orang tua.');
+    }
+    return ok(undefined);
+  } catch (e: any) {
+    return fail(e?.message || 'Gagal menghubungi server.');
+  }
+}
+
+export async function redeemParentLinkCodeApi(
+  code: string,
+  tenantId?: string
+): Promise<Result<{ studentId: string; studentName: string; relationId: string }>> {
+  try {
+    const res = await fetch('/api/parent-link/redeem', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code, tenantId: tenantId || '' }),
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.success) {
+      return fail(json?.error || 'Gagal menautkan akun siswa.');
+    }
+    return ok({
+      studentId: String(json.studentId || ''),
+      studentName: String(json.studentName || 'Siswa'),
+      relationId: String(json.relationId || ''),
+    });
+  } catch (e: any) {
+    return fail(e?.message || 'Gagal menghubungi server.');
+  }
+}
+
+export async function getConnectedParents(_waParentNumber: string): Promise<any[]> {
+  const res = await getStudentParentConnectionsApi();
+  return res.isSuccess ? res.getValue() : [];
+}
+
+export async function getOrGenerateParentLinkCode(_studentId: string): Promise<string | null> {
+  const res = await generateParentLinkCodeApi(undefined, false);
+  return res.isSuccess ? res.getValue().code : null;
 }
 
 export async function getStudentIdByLinkCode(code: string): Promise<Result<string>> {
-  if (virtualDatabase.isActive()) {
-    const items = await virtualDatabase.getDocs('users', item => item.parentLinkCode === code && item.role === 'student');
-    if (items.length === 0) {
-      return fail('Kode tidak valid atau tidak ditemukan.');
-    }
-    return ok(items[0].id);
-  }
-  const q = query(collection(db, 'users'), where('parentLinkCode', '==', code), where('role', '==', 'student'));
-  const snap = await getDocs(q);
-  if (snap.empty) {
-    return fail('Kode tidak valid atau tidak ditemukan.');
-  }
-  return ok(snap.docs[0].id);
+  const res = await redeemParentLinkCodeApi(code);
+  if (res.isFailure) return fail(res.getError());
+  return ok(res.getValue().studentId);
 }
 
 export async function getStudentFallbackName(studentId: string): Promise<string> {

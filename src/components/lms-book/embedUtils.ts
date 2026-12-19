@@ -15,7 +15,7 @@ export interface ResolvedVideoEmbed {
 }
 
 export interface ResolvedSimulationEmbed {
-  provider: 'eduos' | 'phet' | 'geogebra' | 'desmos';
+  provider: 'eduos' | 'phet' | 'geogebra' | 'desmos' | 'molview';
   providerLabel: string;
   embedUrl: string;
 }
@@ -200,6 +200,35 @@ export function resolveSimulationEmbedUrl(rawUrl?: string | null): ResolvedSimul
       };
     }
     return null;
+  }
+
+  // 5. MolView 3D Chemistry Molecular Viewer (Free & Open Educational Chemistry)
+  if (host === 'embed.molview.org' || host === 'molview.org' || host === 'www.molview.org') {
+    if (host === 'embed.molview.org') {
+      return {
+        provider: 'molview',
+        providerLabel: 'MolView 3D Kimia',
+        embedUrl: parsed.toString(),
+      };
+    }
+    const q = parsed.searchParams.get('q') || parsed.searchParams.get('smiles') || parsed.searchParams.get('cid');
+    if (q) {
+      const paramKey = parsed.searchParams.get('cid')
+        ? 'cid'
+        : parsed.searchParams.get('smiles')
+          ? 'smiles'
+          : 'q';
+      return {
+        provider: 'molview',
+        providerLabel: 'MolView 3D Kimia',
+        embedUrl: `https://embed.molview.org/v1/?mode=balls&${paramKey}=${encodeURIComponent(q)}`,
+      };
+    }
+    return {
+      provider: 'molview',
+      providerLabel: 'MolView 3D Kimia',
+      embedUrl: 'https://embed.molview.org/v1/?mode=balls&smiles=O',
+    };
   }
 
   return null;

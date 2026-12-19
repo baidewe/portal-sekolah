@@ -1,11 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTenant } from '../../foundation/tenant/TenantContext';
 import { 
   Users, BookOpen, GraduationCap, FileText, 
   CreditCard, Calendar, Activity, AlertCircle, 
   CheckCircle, ChevronDown, Bell, Clock, ArrowRight,
-  ClipboardList, Award
+  ClipboardList, Award, Camera, QrCode, X
 } from 'lucide-react';
 import { ParentDashboardWorkflow } from '../../workflows/parent/ParentDashboardWorkflow';
 import { ParentDashboardDTO } from '../../domains/parent/dtos/ParentFacadeDTO';
@@ -33,20 +33,171 @@ export default function ParentDashboard() {
   const [lmsSummary, setLmsSummary] = useState<ChildLmsSummary | null>(null);
   const [loadingLms, setLoadingLms] = useState(false);
   const [showAddStudent, setShowAddStudent] = useState(false);
+  const [linkCodeInput, setLinkCodeInput] = useState('');
+  const [submittingLink, setSubmittingLink] = useState(false);
+  const [linkSuccessMsg, setLinkSuccessMsg] = useState<string | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [scannerError, setScannerError] = useState<string | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const scanTimerRef = useRef<number | null>(null);
+
+  const extractCodeFromPayload = (raw: string) => {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) return '';
+    try {
+      if (/^https?:\/\//i.test(trimmed) || trimmed.includes('linkParent=')) {
+        const parsed = new URL(trimmed, window.location.origin);
+        const param = parsed.searchParams.get('linkParent');
+        if (param) return param.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+      }
+    } catch {
+      // ignore
+    }
+    return trimmed.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  };
+
+  const stopCameraScanner = () => {
+    if (scanTimerRef.current !== null) {
+      window.clearInterval(scanTimerRef.current);
+      scanTimerRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setScannerOpen(false);
+  };
+
+  const reloadLinkedStudents = async (preferredStudentId?: string) => {
+    if (!profile?.uid) return;
+    const studentsRes = await ParentDashboardWorkflow.getLinkedStudents(profile.uid);
+    if (studentsRes.isSuccess) {
+      const students = studentsRes.getValue();
+      setLinkedStudents(students);
+      if (preferredStudentId) {
+        setSelectedStudentId(preferredStudentId);
+      } else if (students.length > 0 && !selectedStudentId) {
+        setSelectedStudentId(students[0].studentProfile?.userId || students[0].relation.studentId);
+      }
+    }
+  };
+
+  const handleRedeemCode = async (rawValue: string) => {
+    const cleaned = extractCodeFromPayload(rawValue);
+    if (!cleaned || !profile?.uid) return;
+    setSubmittingLink(true);
+    setError(null);
+    setLinkSuccessMsg(null);
+    try {
+      const res = await ParentDashboardWorkflow.linkParentByCode(profile.uid, cleaned, activeTenant?.id || '');
+      if (res.isSuccess) {
+        const linked = res.getValue();
+        stopCameraScanner();
+        setLinkCodeInput('');
+        setShowAddStudent(false);
+        setLinkSuccessMsg(`Berhasil menautkan akun siswa ${linked.studentName}.`);
+        await reloadLinkedStudents(linked.studentId);
+      } else if (res.isFailure) {
+        setError(String(res.getError() || 'Gagal menautkan akun siswa.'));
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Gagal menghubungkan akun siswa.');
+    } finally {
+      setSubmittingLink(false);
+    }
+  };
+
+  const startCameraScanner = async () => {
+    setScannerError(null);
+    setError(null);
+    const DetectorCtor = (window as any).BarcodeDetector;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setScannerError('Kamera tidak tersedia di perangkat/browser ini. Gunakan kamera HP bawaan untuk memindai QR atau ketik kode 8 karakter.');
+      return;
+    }
+    if (!DetectorCtor) {
+      setScannerError('Browser ini belum mendukung pemindai QR langsung. Pindai QR siswa dengan kamera HP bawaan (akan membuka EduOS otomatis) atau ketik kode 8 karakter.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      setScannerOpen(true);
+      const detector = new DetectorCtor({ formats: ['qr_code'] });
+
+      window.setTimeout(() => {
+        if (videoRef.current && streamRef.current) {
+          videoRef.current.srcObject = streamRef.current;
+          videoRef.current.play().catch(() => {});
+        }
+      }, 60);
+
+      scanTimerRef.current = window.setInterval(async () => {
+        const videoEl = videoRef.current;
+        if (!videoEl || videoEl.readyState < 2) return;
+        try {
+          const results = await detector.detect(videoEl);
+          if (results && results.length > 0 && results[0]?.rawValue) {
+            const extracted = extractCodeFromPayload(results[0].rawValue);
+            if (extracted.length >= 6) {
+              stopCameraScanner();
+              setLinkCodeInput(extracted);
+              void handleRedeemCode(extracted);
+            }
+          }
+        } catch {
+          // ignore transient frame read errors
+        }
+      }, 280);
+    } catch {
+      stopCameraScanner();
+      setScannerError('Izin kamera ditolak atau kamera sedang digunakan aplikasi lain. Anda tetap dapat memasukkan kode 8 karakter secara manual.');
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      stopCameraScanner();
+    };
+  }, []);
+
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const fromUrl = params.get('linkParent');
+      const fromStorage = sessionStorage.getItem('pendingParentLinkCode');
+      const raw = fromUrl || fromStorage || '';
+      const cleaned = extractCodeFromPayload(raw);
+      if (cleaned.length >= 6) {
+        setLinkCodeInput(cleaned);
+        setShowAddStudent(true);
+        sessionStorage.removeItem('pendingParentLinkCode');
+        if (fromUrl) {
+          params.delete('linkParent');
+          const nextQs = params.toString();
+          const nextUrl = `${window.location.pathname}${nextQs ? `?${nextQs}` : ''}${window.location.hash}`;
+          window.history.replaceState({}, '', nextUrl);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
     const init = async () => {
       if (!profile?.uid) return;
       setLoading(true);
       
       try {
-        const studentsRes = await ParentDashboardWorkflow.getLinkedStudents(profile.uid);
-        if (studentsRes.isSuccess) {
-          const students = studentsRes.getValue();
-          setLinkedStudents(students);
-          if (students.length > 0 && !selectedStudentId) {
-            setSelectedStudentId(students[0].studentProfile?.userId || students[0].relation.studentId);
-          }
-        }
+        await reloadLinkedStudents();
       } catch (err: any) {
         console.error("Failed to initialize parent dashboard", err);
         setError("Gagal memuat profil parent: " + (err.message || String(err)));
@@ -149,9 +300,21 @@ export default function ParentDashboard() {
         </div>
       </div>
 
+      {linkSuccessMsg && (
+        <div className="bg-emerald-50 text-emerald-700 p-4 rounded-xl border border-emerald-200 flex items-center justify-between gap-3">
+           <div className="flex items-center gap-2.5 text-sm font-medium">
+             <CheckCircle className="h-5 w-5 shrink-0" />
+             <p>{linkSuccessMsg}</p>
+           </div>
+           <button type="button" onClick={() => setLinkSuccessMsg(null)} className="text-emerald-600 hover:text-emerald-800">
+             <X className="h-4 w-4" />
+           </button>
+        </div>
+      )}
+
       {error && (
         <div className="bg-red-50 text-red-600 p-4 rounded-xl border border-red-100 flex items-center gap-3">
-           <AlertCircle className="h-5 w-5" />
+           <AlertCircle className="h-5 w-5 shrink-0" />
            <p>{error}</p>
         </div>
       )}
@@ -207,61 +370,83 @@ export default function ParentDashboard() {
         </div>
       )}
 
-      {!linkedStudents.length && (
-         <div className="bg-yellow-50 text-yellow-800 p-6 rounded-xl border border-yellow-200 flex flex-col items-center justify-center text-center">
-            <Users className="h-12 w-12 text-yellow-400 mb-4" />
-            <h3 className="font-semibold text-lg">Belum Ada Anak Terhubung</h3>
-            <p className="text-yellow-700 mt-2 max-w-md">Silakan hubungi administrator sekolah untuk menghubungkan akun Anda dengan profil anak Anda.</p>
-         </div>
-      )}
       {(!linkedStudents.length || showAddStudent) && !loading && (
-         <div className="bg-white p-8 rounded-2xl border border-gray-100 shadow-sm flex flex-col items-center justify-center text-center max-w-xl mx-auto mt-10 relative">
+         <div className="bg-white p-6 sm:p-8 rounded-2xl border border-gray-100 shadow-sm flex flex-col items-center justify-center text-center max-w-xl mx-auto mt-6 relative">
             {linkedStudents.length > 0 && (
                <button 
-                 onClick={() => setShowAddStudent(false)}
+                 type="button"
+                 onClick={() => {
+                   stopCameraScanner();
+                   setShowAddStudent(false);
+                 }}
                  className="absolute top-4 right-4 text-gray-400 hover:text-gray-600 font-medium text-sm p-2 bg-gray-100 rounded-lg"
                >
                  Tutup
                </button>
             )}
-            <Users className="h-12 w-12 text-indigo-400 mb-4" />
-            <h3 className="font-bold text-xl text-gray-900 mb-2">Hubungkan Profil Siswa</h3>
-            <p className="text-gray-500 mb-6">
-              Masukkan <strong>Kode Sambungan</strong> yang bisa didapatkan dari aplikasi/dashboard anak Anda untuk mulai memantau perkembangan akademis dan keuangan.
+            <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mb-3">
+              <QrCode className="h-6 w-6" />
+            </div>
+            <h3 className="font-bold text-xl text-gray-900 mb-1.5">Hubungkan Profil Siswa</h3>
+            <p className="text-sm text-gray-500 mb-5 max-w-md">
+              Pindai QR atau masukkan kode sekali pakai 8 karakter dari tab <strong>Profil</strong> akun siswa (berlaku 15 menit).
             </p>
+
+            {scannerOpen && (
+              <div className="w-full max-w-sm mb-4 rounded-xl overflow-hidden border border-indigo-200 bg-slate-950 relative">
+                <video ref={videoRef} playsInline muted autoPlay className="w-full aspect-square object-cover" />
+                <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
+                  <div className="w-48 h-48 border-2 border-indigo-400/90 rounded-2xl shadow-[0_0_0_9999px_rgba(15,23,42,0.45)]" />
+                </div>
+                <button
+                  type="button"
+                  onClick={stopCameraScanner}
+                  className="absolute top-2.5 right-2.5 bg-slate-900/80 hover:bg-slate-900 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1"
+                >
+                  <X className="w-3.5 h-3.5" /> Tutup Kamera
+                </button>
+              </div>
+            )}
+
+            {scannerError && (
+              <div className="w-full max-w-sm mb-4 rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-xs text-amber-800 text-left">
+                {scannerError}
+              </div>
+            )}
             
-            <form onSubmit={async (e) => {
-              e.preventDefault();
-              const code = (e.target as any).linkCode.value;
-              if (!code) return;
-              setLoading(true);
-              try {
-                const { ParentDashboardWorkflow } = await import('../../workflows/parent/ParentDashboardWorkflow');
-                const res = await ParentDashboardWorkflow.linkParentByCode(profile!.uid, code.toUpperCase());
-                if (res.isSuccess) {
-                  window.location.reload();
-                } else {
-                  setError((res as any).getError());
-                }
-              } catch (err: any) {
-                setError(err.message || 'Gagal menghubungkan');
-              } finally {
-                setLoading(false);
-              }
-            }} className="w-full max-w-sm flex gap-2">
-              <input 
-                name="linkCode"
-                type="text" 
-                placeholder="Contoh: A1B2C3" 
-                className="flex-1 px-4 py-3 rounded-xl border border-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono text-center uppercase tracking-widest"
-                required
-              />
-              <button 
-                type="submit"
-                disabled={loading}
-                className="bg-indigo-600 hover:bg-indigo-700 text-white px-6 py-3 rounded-xl font-medium transition-colors whitespace-nowrap"
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleRedeemCode(linkCodeInput);
+              }}
+              className="w-full max-w-sm space-y-2.5"
+            >
+              <div className="flex gap-2">
+                <input 
+                  name="linkCode"
+                  type="text"
+                  value={linkCodeInput}
+                  onChange={(e) => setLinkCodeInput(e.target.value.toUpperCase())}
+                  placeholder="Contoh: 7K4M9P2X"
+                  className="flex-1 px-4 py-3 rounded-xl border border-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono text-center uppercase tracking-widest"
+                  required
+                />
+                <button 
+                  type="submit"
+                  disabled={submittingLink || !linkCodeInput.trim()}
+                  className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white px-5 py-3 rounded-xl font-medium transition-colors whitespace-nowrap"
+                >
+                  {submittingLink ? 'Menautkan...' : 'Sambungkan'}
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={scannerOpen ? stopCameraScanner : startCameraScanner}
+                disabled={submittingLink}
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-700 text-sm font-semibold transition-colors"
               >
-                Sambungkan
+                <Camera className="w-4 h-4" />
+                {scannerOpen ? 'Hentikan Pemindai Kamera' : 'Scan QR Kamera'}
               </button>
             </form>
          </div>

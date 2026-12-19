@@ -854,6 +854,267 @@ class VirtualDatabaseEngine {
         );
         if (lmsRes) return lmsRes;
       }
+
+      // 3d. Virtualize /api/parent-link/* against Sandbox users & parent_student_relations
+      if (pathname.startsWith('/api/parent-link/')) {
+        let parsedBody: any = {};
+        try {
+          if (typeof init?.body === 'string') parsedBody = JSON.parse(init.body);
+        } catch {
+          // ignore
+        }
+        const jsonResp = (data: any, status = 200) =>
+          new Response(JSON.stringify({ ...data, virtualMode: true }), {
+            status,
+            headers: { 'Content-Type': 'application/json' },
+          });
+
+        const actor = self.getEffectiveActor();
+        if (!actor?.uid) {
+          return jsonResp({ success: false, error: 'Autentikasi diperlukan (Mode Virtual).' }, 401);
+        }
+        const usersTable = self.tables['users'] || {};
+        let actorDocId = actor.uid;
+        let actorDoc: any = usersTable[actor.uid] || null;
+        if (!actorDoc) {
+          for (const [docId, u] of Object.entries(usersTable)) {
+            if (u && (u.uid === actor.uid || u.id === actor.uid)) {
+              actorDocId = docId;
+              actorDoc = u;
+              break;
+            }
+          }
+        }
+        const roles = new Set<string>(
+          [actor.role, ...(Array.isArray(actor.additionalRoles) ? actor.additionalRoles : [])]
+            .filter(Boolean)
+            .map(String)
+        );
+        const tenantId = String(
+          parsedBody?.tenantId ||
+            searchParams.get('tenantId') ||
+            actorDoc?.tenantId ||
+            self.snapshotMeta?.tenantId ||
+            'default'
+        ).trim();
+        const TTL_MS = 15 * 60 * 1000;
+        const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+        const genCode = () => {
+          const buf = new Uint8Array(8);
+          crypto.getRandomValues(buf);
+          let out = '';
+          for (let i = 0; i < buf.length; i++) out += ALPHABET[buf[i] % ALPHABET.length];
+          return out;
+        };
+        const extractCode = (raw: string) => {
+          const trimmed = String(raw || '').trim();
+          if (!trimmed) return '';
+          try {
+            if (/^https?:\/\//i.test(trimmed) || trimmed.includes('linkParent=')) {
+              const u = new URL(trimmed, 'https://eduos.local');
+              const p = u.searchParams.get('linkParent');
+              if (p) return p.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+            }
+          } catch {
+            // fallback
+          }
+          return trimmed.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+        };
+
+        if (method === 'POST' && pathname === '/api/parent-link/student/generate') {
+          const isAllowed =
+            roles.has('student') || roles.has('super_admin') || roles.has('admin') || roles.has('tu');
+          if (!isAllowed) {
+            return jsonResp({ success: false, error: 'Akses ditolak (RBAC): Khusus akun Siswa.' }, 403);
+          }
+          const now = Date.now();
+          const force = Boolean(parsedBody?.force);
+          const existingCode = String(actorDoc?.parentLinkCode || '').trim();
+          const existingExp = Number(actorDoc?.parentLinkCodeExpiresAt || 0);
+          if (!force && existingCode && existingExp > now) {
+            return jsonResp({
+              success: true,
+              code: existingCode,
+              expiresAt: existingExp,
+              ttlMs: existingExp - now,
+              tenantId,
+            });
+          }
+          const newCode = genCode();
+          const expiresAt = now + TTL_MS;
+          await self.setDoc(
+            'users',
+            actorDocId,
+            {
+              ...(actorDoc || { uid: actor.uid, name: actor.name, role: actor.role || 'student' }),
+              parentLinkCode: newCode,
+              parentLinkCodeIssuedAt: now,
+              parentLinkCodeExpiresAt: expiresAt,
+              parentLinkCodeTenantId: tenantId,
+              updatedAt: now,
+            },
+            { merge: true }
+          );
+          return jsonResp({ success: true, code: newCode, expiresAt, ttlMs: TTL_MS, tenantId });
+        }
+
+        if (method === 'GET' && pathname === '/api/parent-link/student/connections') {
+          const relTable = self.tables['parent_student_relations'] || {};
+          const studentIds = new Set([actor.uid, actorDocId]);
+          const connections: any[] = [];
+          for (const [docId, rel] of Object.entries(relTable)) {
+            if (!rel || rel.status === 'REVOKED') continue;
+            const relStuId = String(rel.studentId || rel.studentUid || '');
+            if (!studentIds.has(relStuId)) continue;
+            const relTenant = String(rel.tenantId || '').trim();
+            if (tenantId && tenantId !== 'default' && relTenant && relTenant !== 'default' && relTenant !== tenantId) {
+              continue;
+            }
+            const parentId = String(rel.parentId || rel.parentUid || '');
+            const pUser =
+              usersTable[parentId] ||
+              Object.values(usersTable).find((u: any) => u && (u.uid === parentId || u.id === parentId));
+            connections.push({
+              id: docId,
+              parentId,
+              name: rel.parentName || pUser?.name || pUser?.displayName || 'Orang Tua / Wali',
+              email: rel.parentEmail || pUser?.email || '',
+              phone: rel.parentPhone || pUser?.waNumber || pUser?.phone || '',
+              relationRole: rel.relationRole || 'Orang Tua / Wali',
+              linkedAt: Number(rel.linkedAt || rel.createdAt || 0) || null,
+            });
+          }
+          connections.sort((a, b) => Number(b.linkedAt || 0) - Number(a.linkedAt || 0));
+          return jsonResp({ success: true, connections });
+        }
+
+        if (method === 'DELETE' && pathname.startsWith('/api/parent-link/student/connections/')) {
+          const relationId = decodeURIComponent(pathname.slice('/api/parent-link/student/connections/'.length)).trim();
+          const relTable = self.tables['parent_student_relations'] || {};
+          const rel = relTable[relationId];
+          if (!rel) {
+            return jsonResp({ success: false, error: 'Koneksi tidak ditemukan.' }, 404);
+          }
+          const relStuId = String(rel.studentId || '');
+          const isOwner = relStuId === actor.uid || relStuId === actorDocId;
+          const isAdmin = roles.has('super_admin') || roles.has('admin') || roles.has('tu');
+          if (!isOwner && !isAdmin) {
+            return jsonResp({ success: false, error: 'Akses ditolak (RBAC).' }, 403);
+          }
+          const now = Date.now();
+          await self.setDoc(
+            'parent_student_relations',
+            relationId,
+            { ...rel, status: 'REVOKED', revokedAt: now, revokedBy: actor.uid, updatedAt: now },
+            { merge: true }
+          );
+          return jsonResp({ success: true });
+        }
+
+        if (method === 'POST' && pathname === '/api/parent-link/redeem') {
+          if (!roles.has('parent') && !roles.has('super_admin')) {
+            return jsonResp(
+              { success: false, error: 'Akses ditolak (RBAC): Hanya akun Orang Tua yang dapat menautkan profil siswa.' },
+              403
+            );
+          }
+          const cleanCode = extractCode(String(parsedBody?.code || ''));
+          if (!cleanCode || cleanCode.length < 6) {
+            return jsonResp({ success: false, error: 'Format kode sambungan tidak valid.' }, 400);
+          }
+          let matchedDocId = '';
+          let matchedStudent: any = null;
+          for (const [docId, u] of Object.entries(usersTable)) {
+            if (!u || u.role !== 'student') continue;
+            const stored = String(u.parentLinkCode || '').trim().toUpperCase();
+            if (!stored || stored !== cleanCode) continue;
+            const stuTenant = String(u.parentLinkCodeTenantId || u.tenantId || '').trim();
+            const tenantMatches =
+              !tenantId || tenantId === 'default' || !stuTenant || stuTenant === 'default' || stuTenant === tenantId;
+            if (!tenantMatches) continue;
+            matchedDocId = docId;
+            matchedStudent = u;
+            break;
+          }
+          if (!matchedStudent) {
+            return jsonResp(
+              {
+                success: false,
+                error: 'Kode tidak valid, sudah digunakan, atau bukan milik siswa di sekolah Anda.',
+              },
+              404
+            );
+          }
+          const now = Date.now();
+          const exp = Number(matchedStudent.parentLinkCodeExpiresAt || 0);
+          if (!exp || now > exp) {
+            return jsonResp(
+              {
+                success: false,
+                error: 'Kode sambungan sudah kedaluwarsa (berlaku 15 menit). Minta siswa menekan tombol Buat Kode Baru.',
+              },
+              410
+            );
+          }
+          const studentId = String(matchedStudent.uid || matchedDocId);
+          const studentName = String(matchedStudent.name || matchedStudent.displayName || 'Siswa');
+          // Single-use invalidation
+          await self.setDoc(
+            'users',
+            matchedDocId,
+            {
+              ...matchedStudent,
+              parentLinkCode: null,
+              parentLinkCodeExpiresAt: null,
+              parentLinkCodeUsedAt: now,
+              updatedAt: now,
+            },
+            { merge: true }
+          );
+          const parentDoc = (self.tables['parents'] || {})[actor.uid] || {};
+          await self.setDoc(
+            'parents',
+            actor.uid,
+            {
+              ...parentDoc,
+              id: actor.uid,
+              userId: actor.uid,
+              tenantId,
+              name: actor.name || parentDoc.name || 'Orang Tua / Wali',
+              email: actor.email || parentDoc.email || '',
+              updatedAt: now,
+            },
+            { merge: true }
+          );
+          const relationId = `rel_${actor.uid}_${studentId}`;
+          await self.setDoc(
+            'parent_student_relations',
+            relationId,
+            {
+              id: relationId,
+              tenantId,
+              parentId: actor.uid,
+              studentId,
+              studentName,
+              parentName: actor.name || 'Orang Tua / Wali',
+              parentEmail: actor.email || '',
+              parentPhone: actorDoc?.waNumber || actorDoc?.phone || '',
+              relationRole: 'Orang Tua / Wali',
+              status: 'ACTIVE',
+              linkedAt: now,
+              updatedAt: now,
+            },
+            { merge: true }
+          );
+          return jsonResp({
+            success: true,
+            studentId,
+            studentName,
+            relationId,
+            tenantId,
+          });
+        }
+      }
       // 4. Allow read-only GET requests & explicitly whitelisted read-only POST paths
       if (method === 'GET' || method === 'HEAD') {
         return self.rawFetch(input, init);

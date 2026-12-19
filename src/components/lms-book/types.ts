@@ -1,5 +1,6 @@
 export type InteractiveObjectType =
   | 'text'
+  | 'formula'
   | 'image'
   | 'video'
   | 'audio'
@@ -24,6 +25,9 @@ export interface InteractiveObject {
   config?: Record<string, any>;
   data?: {
     text?: string;
+    latex?: string;
+    caption?: string;
+    formulaTheme?: 'academic' | 'amber' | 'transparent' | 'dark';
     bgColor?: string;
     textColor?: string;
     fontSize?: number;
@@ -126,10 +130,19 @@ export function createDefaultObject(
     base.width = 40;
     base.height = 16;
     base.data = {
-      text: 'Catatan Penting: Tulis rangkuman atau rumus utama di sini.',
+      text: 'Catatan Penting: Tulis rangkuman atau rumus inline seperti $E = mc^2$ di sini.',
       bgColor: '#eef2ff',
       textColor: '#1e1b4b',
       fontSize: 13,
+    };
+  } else if (type === 'formula') {
+    base.width = 48;
+    base.height = 16;
+    base.data = {
+      latex: '\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}',
+      caption: 'Rumus Persamaan Kuadrat',
+      formulaTheme: 'academic',
+      fontSize: 17,
     };
   } else if (type === 'button') {
     base.width = 28;

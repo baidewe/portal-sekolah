@@ -25,6 +25,7 @@ import {
   Unlock,
   AlertCircle,
   FlaskConical,
+  Sigma,
 } from 'lucide-react';
 import {
   BookAsset,
@@ -40,6 +41,8 @@ import { AVAILABLE_SIMULATIONS } from './simulations';
 import { resolveSimulationEmbedUrl, resolveVideoEmbed } from './embedUtils';
 import { BookPageSurface } from './BookPageSurface';
 import { FlipbookReaderModal } from './FlipbookReaderModal';
+import { ScienceFormulaBuilderModal } from './ScienceFormulaBuilderModal';
+import { ScienceRichText } from '../shared/ScienceRichText';
 
 interface BookEditorStudioModalProps {
   bookId: string;
@@ -79,6 +82,13 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
   const [rightTab, setRightTab] = useState<'props' | 'ai'>('props');
   const [showPreview, setShowPreview] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const [formulaModal, setFormulaModal] = useState<{
+    open: boolean;
+    mode: 'formula' | 'insert_inline';
+    targetField?: 'text' | 'popupContent';
+    initialLatex?: string;
+    initialCaption?: string;
+  }>({ open: false, mode: 'formula' });
 
   // Undo / Redo snapshots for pages
   const [history, setHistory] = useState<BookPageData[][]>([]);
@@ -389,7 +399,7 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
         setAiRecommendations(Array.isArray(json.result?.recommendations) ? json.result.recommendations : []);
       } else if (action === 'generate_object' && json.result?.object) {
         const t = json.result.object;
-        const allowed: InteractiveObjectType[] = ['text', 'button', 'canvas', 'simulation_iframe'];
+        const allowed: InteractiveObjectType[] = ['text', 'formula', 'button', 'canvas', 'simulation_iframe'];
         const objType: InteractiveObjectType = allowed.includes(t.type) ? t.type : 'text';
         handleAddObject(objType, {
           id: generateObjectId(),
@@ -448,7 +458,7 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
   const applyAiRecommendation = (rec: any) => {
     const tpl = rec?.objectTemplate;
     if (!tpl) return;
-    const allowed: InteractiveObjectType[] = ['text', 'button', 'canvas', 'simulation_iframe'];
+    const allowed: InteractiveObjectType[] = ['text', 'formula', 'button', 'canvas', 'simulation_iframe'];
     const objType: InteractiveObjectType = allowed.includes(tpl.type) ? tpl.type : 'text';
     handleAddObject(objType, {
       id: generateObjectId(),
@@ -623,6 +633,21 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
                 </button>
                 <button
                   type="button"
+                  onClick={() => {
+                    handleAddObject('formula');
+                    setFormulaModal({
+                      open: true,
+                      mode: 'formula',
+                      initialLatex: '\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}',
+                      initialCaption: 'Rumus Persamaan Kuadrat',
+                    });
+                  }}
+                  className="p-2 rounded-lg border border-indigo-200 bg-indigo-50/60 hover:bg-indigo-100 text-xs font-semibold text-indigo-900 flex flex-col items-center gap-1"
+                >
+                  <Sigma className="w-4 h-4 text-indigo-600" /> Rumus Sains
+                </button>
+                <button
+                  type="button"
                   onClick={() => handleAddObject('button')}
                   className="p-2 rounded-lg border border-slate-200 hover:border-indigo-400 hover:bg-indigo-50 text-xs font-medium text-slate-700 flex flex-col items-center gap-1"
                 >
@@ -689,6 +714,20 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
                   className="w-full px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50/50 hover:bg-emerald-100 text-[11px] font-semibold text-emerald-800 flex items-center gap-1.5"
                 >
                   <FlaskConical className="w-3.5 h-3.5 text-emerald-600" /> + Lab Jangka Sorong
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleAddObject('simulation_iframe', {
+                      data: {
+                        title: 'MolView 3D: Molekul Air (H2O) & Ikatan Kovalen',
+                        src: 'https://embed.molview.org/v1/?mode=balls&smiles=O',
+                      },
+                    })
+                  }
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100 text-[11px] font-semibold text-emerald-900 flex items-center gap-1.5"
+                >
+                  <FlaskConical className="w-3.5 h-3.5 text-emerald-600" /> + Lab Kimia 3D / PhET
                 </button>
                 <button
                   type="button"
@@ -913,10 +952,111 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
                     </div>
 
                     {/* Type-specific properties */}
+                    {selectedObj.type === 'formula' && (
+                      <div className="space-y-3">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFormulaModal({
+                              open: true,
+                              mode: 'formula',
+                              initialLatex: selectedObj.data?.latex || '',
+                              initialCaption: selectedObj.data?.caption || '',
+                            })
+                          }
+                          className="w-full py-2 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-xs"
+                        >
+                          <Sigma className="w-3.5 h-3.5" />
+                          Buka Keypad Visual Sains
+                        </button>
+                        <div>
+                          <label className="text-[11px] font-semibold text-slate-700">
+                            Persamaan (LaTeX / <code>\ce{'{...}'}</code>)
+                          </label>
+                          <textarea
+                            rows={3}
+                            value={selectedObj.data?.latex || ''}
+                            onChange={(e) => handleUpdateObject(selectedObj.id, { data: { latex: e.target.value } })}
+                            className="w-full mt-1 px-2.5 py-2 text-xs font-mono border border-slate-300 rounded-lg"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[11px] font-semibold text-slate-700">Keterangan (Opsional)</label>
+                          <input
+                            type="text"
+                            value={selectedObj.data?.caption || ''}
+                            onChange={(e) => handleUpdateObject(selectedObj.id, { data: { caption: e.target.value } })}
+                            placeholder="Contoh: Hukum II Newton"
+                            className="w-full mt-1 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                          />
+                        </div>
+                        <div>
+                          <div className="flex items-center justify-between text-[11px] text-slate-600 mb-1">
+                            <span className="font-semibold">Ukuran Rumus</span>
+                            <span className="font-mono">{selectedObj.data?.fontSize || 17}px</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={12}
+                            max={32}
+                            value={selectedObj.data?.fontSize || 17}
+                            onChange={(e) =>
+                              handleUpdateObject(selectedObj.id, { data: { fontSize: Number(e.target.value) } })
+                            }
+                            className="w-full accent-indigo-600"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[11px] font-semibold text-slate-700 block mb-1">Gaya Kartu</label>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {(
+                              [
+                                { id: 'academic', label: 'Kartu Resmi' },
+                                { id: 'amber', label: 'Sorotan' },
+                                { id: 'transparent', label: 'Transparan' },
+                                { id: 'dark', label: 'Papan Gelap' },
+                              ] as const
+                            ).map((t) => (
+                              <button
+                                key={t.id}
+                                type="button"
+                                onClick={() =>
+                                  handleUpdateObject(selectedObj.id, { data: { formulaTheme: t.id } })
+                                }
+                                className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold border transition ${
+                                  (selectedObj.data?.formulaTheme || 'academic') === t.id
+                                    ? 'border-indigo-600 bg-indigo-50 text-indigo-800'
+                                    : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                                }`}
+                              >
+                                {t.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
                     {selectedObj.type === 'text' && (
                       <>
                         <div>
-                          <label className="text-[11px] font-semibold text-slate-700">Isi Catatan</label>
+                          <div className="flex items-center justify-between">
+                            <label className="text-[11px] font-semibold text-slate-700">Isi Catatan</label>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setFormulaModal({
+                                  open: true,
+                                  mode: 'insert_inline',
+                                  targetField: 'text',
+                                  initialLatex: '',
+                                })
+                              }
+                              className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 inline-flex items-center gap-1"
+                            >
+                              <Sigma className="w-3 h-3" /> + Sisipkan Rumus
+                            </button>
+                          </div>
                           <textarea
                             rows={4}
                             value={selectedObj.data?.text || ''}
@@ -986,7 +1126,23 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
                               />
                             </div>
                             <div>
-                              <label className="text-[11px] font-semibold text-slate-700">Isi Penjelasan / Pembahasan</label>
+                              <div className="flex items-center justify-between">
+                                <label className="text-[11px] font-semibold text-slate-700">Isi Penjelasan / Pembahasan</label>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setFormulaModal({
+                                      open: true,
+                                      mode: 'insert_inline',
+                                      targetField: 'popupContent',
+                                      initialLatex: '',
+                                    })
+                                  }
+                                  className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 inline-flex items-center gap-1"
+                                >
+                                  <Sigma className="w-3 h-3" /> + Rumus
+                                </button>
+                              </div>
                               <textarea
                                 rows={4}
                                 value={selectedObj.data?.popupContent || ''}
@@ -1177,7 +1333,7 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
                                   (s) => s.kind === 'simulation_iframe' && s.src === selectedObj.data?.src
                                 ) && (
                                   <option value={selectedObj.data?.src || ''}>
-                                    URL Kustom (PhET / GeoGebra / Desmos)
+                                    URL Kustom (PhET / MolView / GeoGebra / Desmos)
                                   </option>
                                 )}
                               </select>
@@ -1190,7 +1346,7 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
                                 type="url"
                                 value={selectedObj.data?.src || ''}
                                 onChange={(e) => handleUpdateObject(selectedObj.id, { data: { src: e.target.value } })}
-                                placeholder="https://phet.colorado.edu/... / geogebra.org / desmos.com"
+                                placeholder="https://phet.colorado.edu/... / molview.org / geogebra.org / desmos.com"
                                 className="w-full mt-1 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
                               />
                               {selectedObj.data?.src ? (
@@ -1203,7 +1359,7 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
                                     </p>
                                   ) : (
                                     <p className="mt-1 text-[11px] font-medium text-red-600">
-                                      Domain tidak diizinkan demi keamanan. Gunakan PhET Colorado, GeoGebra, Desmos, atau Lab Lokal EduOS.
+                                      Domain tidak diizinkan demi keamanan. Gunakan PhET Colorado, MolView 3D, GeoGebra, Desmos, atau Lab Lokal EduOS.
                                     </p>
                                   );
                                 })()
@@ -1300,7 +1456,7 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
                           </span>
                         )}
                       </div>
-                      <p className="text-slate-600 leading-relaxed">{aiAnalysis.summary}</p>
+                      <ScienceRichText text={aiAnalysis.summary} className="text-slate-600 leading-relaxed" />
                       {Array.isArray(aiAnalysis.keyConcepts) && aiAnalysis.keyConcepts.length > 0 && (
                         <div className="flex flex-wrap gap-1">
                           {aiAnalysis.keyConcepts.map((c: string, idx: number) => (
@@ -1321,7 +1477,7 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
                       {aiRecommendations.map((rec, idx) => (
                         <div key={idx} className="p-3 rounded-xl bg-white border border-violet-200 shadow-2xs space-y-1.5">
                           <p className="text-xs font-bold text-slate-800">{rec.title}</p>
-                          <p className="text-[11px] text-slate-600">{rec.reason}</p>
+                          <ScienceRichText text={rec.reason} className="text-[11px] text-slate-600" />
                           <button
                             type="button"
                             onClick={() => applyAiRecommendation(rec)}
@@ -1442,6 +1598,34 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
           </div>
         </div>
       )}
+      <ScienceFormulaBuilderModal
+        isOpen={formulaModal.open}
+        mode={formulaModal.mode}
+        initialLatex={formulaModal.initialLatex}
+        initialCaption={formulaModal.initialCaption}
+        onClose={() => setFormulaModal((prev) => ({ ...prev, open: false }))}
+        onApply={({ latex, caption, displayMode }) => {
+          if (!selectedObj) return;
+          if (formulaModal.mode === 'formula') {
+            handleUpdateObject(selectedObj.id, {
+              data: { latex, caption: caption || '' },
+            });
+          } else {
+            const wrapped = displayMode ? `\n$$${latex}$$\n` : ` $${latex}$ `;
+            if (formulaModal.targetField === 'popupContent') {
+              const prevText = selectedObj.data?.popupContent || '';
+              handleUpdateObject(selectedObj.id, {
+                data: { popupContent: prevText + wrapped },
+              });
+            } else {
+              const prevText = selectedObj.data?.text || '';
+              handleUpdateObject(selectedObj.id, {
+                data: { text: prevText + wrapped },
+              });
+            }
+          }
+        }}
+      />
     </div>
   );
 };

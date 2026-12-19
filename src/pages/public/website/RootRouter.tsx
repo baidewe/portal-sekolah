@@ -59,6 +59,21 @@ export default function RootRouter() {
   const [customDomainProfile, setCustomDomainProfile] = useState<TenantPublicProfile | null>(null);
 
   useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const linkCode = params.get('linkParent');
+      if (linkCode) {
+        const cleaned = linkCode.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+        if (cleaned.length >= 6) {
+          sessionStorage.setItem('pendingParentLinkCode', cleaned);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  useEffect(() => {
     const resolveDomain = async () => {
       const hostname = window.location.hostname.toLowerCase();
       const bareHostname = hostname.startsWith('www.') ? hostname.slice(4) : hostname;
