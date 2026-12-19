@@ -5,6 +5,7 @@ import { getDbPool } from './db';
 import { getSessionUser } from './auth';
 import {
   SUPPORTED_GEMINI_MODELS,
+  listAvailableGeminiModelsForKey,
   encryptSecret,
   decryptSecret,
   maskSecret,
@@ -207,7 +208,7 @@ export function createTenantIntegrationsRouter(): Router {
 
       const pool = getDbPool();
       const [rows] = await pool.query<RowDataPacket[]>(
-        `SELECT ai_provider, ai_model, gemini_key_mask, gemini_key_updated_at, gemini_key_updated_by,
+        `SELECT ai_provider, ai_model, gemini_api_key_enc, gemini_key_mask, gemini_key_updated_at, gemini_key_updated_by,
                 fonnte_token_mask, fonnte_group_id, fonnte_updated_at, fonnte_updated_by,
                 monthly_parent_wa_enabled, monthly_parent_wa_last_month, monthly_parent_wa_last_count, portal_base_url
          FROM tenant_integrations WHERE tenant_id = ? LIMIT 1`,
@@ -216,6 +217,33 @@ export function createTenantIntegrationsRouter(): Router {
 
       const row = rows[0] || null;
       const monthKey = new Date().toISOString().slice(0, 7);
+
+      // Dynamically enrich model dropdown with live active models from this school's Gemini API Key
+      let dynamicModels = [...SUPPORTED_GEMINI_MODELS];
+      const existingApiKey = row?.gemini_api_key_enc ? decryptSecret(row.gemini_api_key_enc) : null;
+      if (existingApiKey) {
+        try {
+          const liveIds = await listAvailableGeminiModelsForKey(existingApiKey);
+          if (liveIds.length > 0) {
+            const seen = new Set<string>(['auto']);
+            const liveEntries: Array<{ id: string; label: string }> = [SUPPORTED_GEMINI_MODELS[0]];
+            for (const id of liveIds) {
+              if (seen.has(id)) continue;
+              seen.add(id);
+              liveEntries.push({ id, label: `${id} (Aktif di API Key)` });
+            }
+            for (const base of SUPPORTED_GEMINI_MODELS.slice(1)) {
+              if (!seen.has(base.id)) {
+                seen.add(base.id);
+                liveEntries.push(base);
+              }
+            }
+            dynamicModels = liveEntries;
+          }
+        } catch {
+          // fallback to SUPPORTED_GEMINI_MODELS
+        }
+      }
 
       const [usageRows] = await pool.query<RowDataPacket[]>(
         `SELECT feature, status, COUNT(*) as cnt
@@ -238,7 +266,7 @@ export function createTenantIntegrationsRouter(): Router {
 
       return res.json({
         success: true,
-        supportedModels: SUPPORTED_GEMINI_MODELS,
+        supportedModels: dynamicModels,
         integration: {
           tenantId,
           schoolName: auth.schoolName,
@@ -292,8 +320,9 @@ export function createTenantIntegrationsRouter(): Router {
           ? req.body.geminiApiKey.replace(/['"\s]/g, '').trim()
           : '';
       const rawModel = typeof req.body?.model === 'string' ? req.body.model.trim() : 'auto';
-      const validModels = new Set(SUPPORTED_GEMINI_MODELS.map((m) => m.id));
-      const model = validModels.has(rawModel) ? rawModel : 'auto';
+      const isSafeModelId =
+        rawModel === 'auto' || /^(?:gemini|gemma)-[a-z0-9._-]{2,80}$/i.test(rawModel);
+      const model = isSafeModelId ? rawModel : 'auto';
 
       const pool = getDbPool();
       const [existingRows] = await pool.query<RowDataPacket[]>(

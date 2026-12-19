@@ -17,17 +17,99 @@ import { getSessionUser, SessionUser } from './auth';
  */
 
 export const SUPPORTED_GEMINI_MODELS = [
-  { id: 'auto', label: 'Otomatis (Disarankan — Fallback Pintar)' },
-  { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite (Paling Hemat & Cepat)' },
-  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Seimbang & Akurat)' },
-  { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash (Stabil & Kompatibel Luas)' },
+  { id: 'auto', label: 'Otomatis (Disarankan — Pilih Model Terbaru & Tercepat)' },
+  { id: 'gemini-flash-lite-latest', label: 'Gemini Flash-Lite Terbaru (Alias Resmi Google)' },
+  { id: 'gemini-flash-latest', label: 'Gemini Flash Terbaru (Alias Resmi Google)' },
+  { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite' },
+  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
 ];
 
 const DEFAULT_FALLBACK_MODELS = [
+  'gemini-flash-lite-latest',
+  'gemini-flash-latest',
   'gemini-2.5-flash-lite',
   'gemini-2.5-flash',
-  'gemini-2.0-flash',
 ];
+
+// Cache live-discovered generateContent models per API key hash (30 min TTL, never stores plaintext key)
+const discoveredModelsCache = new Map<string, { models: string[]; expiresAt: number }>();
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function scoreDiscoveredModel(modelId: string): number {
+  const id = modelId.toLowerCase();
+  if (id === 'gemini-flash-lite-latest') return 980;
+  if (id === 'gemini-flash-latest') return 970;
+
+  // Parse generation version (e.g. gemini-3.5-flash-lite -> 3.5, gemini-2.5-flash -> 2.5)
+  const verMatch = id.match(/gemini-(\d+(?:\.\d+)?)/);
+  const ver = verMatch ? parseFloat(verMatch[1]) : 0;
+
+  // Heavily prioritize newer Gemini generations (3.x / 4.x > 2.5 > 2.0) and fast Flash/Flash-Lite tiers
+  let score = Math.round(ver * 200);
+  if (id.includes('flash-lite')) score += 120;
+  else if (id.includes('flash')) score += 100;
+  else if (id.includes('pro')) score += 50;
+  else if (id.startsWith('gemma-3-27b') || id.startsWith('gemma-3-12b')) score = 320;
+
+  // Slightly prefer stable GA over dated/preview snapshots within the exact same generation
+  if (!id.includes('preview') && !id.includes('exp')) score += 15;
+  // Deprioritize legacy 2.0/1.5 tiers so newer models are always tried first
+  if (ver > 0 && ver < 2.5) score -= 250;
+  return score;
+}
+
+export async function listAvailableGeminiModelsForKey(apiKey: string): Promise<string[]> {
+  const ai = new GoogleGenAI({ apiKey });
+  return discoverLiveGeminiModels(ai, apiKey);
+}
+
+async function discoverLiveGeminiModels(ai: GoogleGenAI, apiKey: string): Promise<string[]> {
+  const keyHash = crypto.createHash('sha256').update(apiKey).digest('hex').slice(0, 16);
+  const cached = discoveredModelsCache.get(keyHash);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.models;
+  }
+
+  try {
+    const pager: any = await withTimeout(ai.models.list(), 8000);
+    const found: string[] = [];
+    const excludedRe =
+      /embedding|imagen|veo|tts|audio|live|robotics|computer-use|deep-research|aqa|image|banana|bisheng|vision-only|thinking-exp-01-21|gemini-1\./i;
+
+    for await (const m of pager) {
+      const rawName = String(m?.name || '').replace(/^models\//, '').trim();
+      if (!rawName || excludedRe.test(rawName)) continue;
+      const actions: string[] = Array.isArray(m?.supportedActions)
+        ? m.supportedActions
+        : Array.isArray(m?.supportedGenerationMethods)
+          ? m.supportedGenerationMethods
+          : [];
+      if (actions.length > 0 && !actions.some((a) => String(a).toLowerCase().includes('generatecontent'))) {
+        continue;
+      }
+      if (/^(gemini-|gemma-3-)/i.test(rawName)) {
+        found.push(rawName);
+      }
+      if (found.length >= 60) break;
+    }
+
+    const ranked = Array.from(new Set(found))
+      .sort((a, b) => scoreDiscoveredModel(b) - scoreDiscoveredModel(a) || b.localeCompare(a))
+      .slice(0, 10);
+
+    discoveredModelsCache.set(keyHash, {
+      models: ranked,
+      expiresAt: Date.now() + 30 * 60 * 1000,
+    });
+    return ranked;
+  } catch (err: any) {
+    console.warn('[aiGateway] Live model discovery skipped:', err?.message || err);
+    return [];
+  }
+}
 
 // Simple in-memory per-user rate limiter (protects each school's own BYOK quota)
 const userRateBuckets = new Map<string, { count: number; resetAt: number }>();
@@ -99,7 +181,18 @@ export function getErrorStatus(error: any): number | undefined {
 
 function isRetryableGeminiModelError(error: any): boolean {
   const status = getErrorStatus(error);
-  return status === 404 || status === 429 || status === 500 || status === 503 || status === 504;
+  if (status === 404 || status === 429 || status === 500 || status === 503 || status === 504) {
+    return true;
+  }
+  const lower = String(error?.message || '').toLowerCase();
+  return (
+    lower.includes('unavailable') ||
+    lower.includes('overloaded') ||
+    lower.includes('high demand') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('timeout') ||
+    lower.includes('timed out')
+  );
 }
 
 export function formatGeminiError(error: any, fallbackMessage: string): string {
@@ -154,40 +247,74 @@ export async function generateWithGeminiKey(
   apiKey: string,
   preferredModel: string,
   params: Omit<Parameters<GoogleGenAI['models']['generateContent']>[0], 'model'>,
-  timeoutMs = 25000
+  timeoutMs = 40000
 ) {
   const ai = new GoogleGenAI({ apiKey });
+
+  // Discover live active newest models FIRST (cached 30 min) so newest generations (3.x+) are prioritized automatically
+  const discovered = await discoverLiveGeminiModels(ai, apiKey);
   const candidates =
     preferredModel && preferredModel !== 'auto'
-      ? Array.from(new Set([preferredModel, ...DEFAULT_FALLBACK_MODELS]))
-      : [...DEFAULT_FALLBACK_MODELS];
+      ? Array.from(new Set([preferredModel, ...discovered, ...DEFAULT_FALLBACK_MODELS])).slice(0, 8)
+      : Array.from(new Set([...discovered, ...DEFAULT_FALLBACK_MODELS])).slice(0, 8);
 
   let lastError: any;
   let primaryNon404Error: any = null;
+  const busyModels: string[] = [];
+
+  const attemptModel = async (model: string) => {
+    return await withTimeout(
+      ai.models.generateContent({
+        ...params,
+        model,
+      }),
+      timeoutMs
+    );
+  };
+
+  // Pass 1: Try newest live-discovered + preferred models in priority order
   for (let i = 0; i < candidates.length; i++) {
     const model = candidates[i];
     try {
-      const response = await withTimeout(
-        ai.models.generateContent({
-          ...params,
-          model,
-        }),
-        timeoutMs
-      );
+      const response = await attemptModel(model);
       return { response, model };
     } catch (error: any) {
       lastError = error;
       const st = getErrorStatus(error);
+      console.warn(`[aiGateway] model=${model} failed (status=${st ?? 'unknown'}): ${String(error?.message || '').slice(0, 120)}`);
       if (!primaryNon404Error && st !== 404) {
         primaryNon404Error = error;
       }
-      const hasNext = i < candidates.length - 1;
-      if (hasNext && isRetryableGeminiModelError(error)) {
-        continue;
+      if (st === 503 || st === 504) {
+        busyModels.push(model);
       }
-      throw primaryNon404Error || error;
+      if (!isRetryableGeminiModelError(error)) {
+        throw error;
+      }
+      if (st === 503 || st === 504 || st === 429) {
+        await sleep(700);
+      }
     }
   }
+
+  // Pass 2: Final short-backoff retry on top 2 models that only hit transient 503/504
+  if (busyModels.length > 0) {
+    await sleep(1800);
+    for (const model of busyModels.slice(0, 2)) {
+      try {
+        const response = await attemptModel(model);
+        return { response, model };
+      } catch (error: any) {
+        lastError = error;
+        const st = getErrorStatus(error);
+        console.warn(`[aiGateway] Recovery retry model=${model} failed (status=${st ?? 'unknown'})`);
+        if (!isRetryableGeminiModelError(error)) {
+          throw error;
+        }
+      }
+    }
+  }
+
   throw primaryNon404Error || lastError;
 }
 

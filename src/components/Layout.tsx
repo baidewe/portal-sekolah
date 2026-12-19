@@ -8,7 +8,7 @@ import { auth } from "../lib/firebase";
 import GlobalPeriodContextBar from './GlobalPeriodContextBar';
 import VirtualModeBanner from './VirtualModeBanner';
 import PublicDemoBar from './PublicDemoBar';
-import { DEMO_SCHOOL_LOGO_SVG } from '../foundation/sandbox/demoSchoolSeed';
+import { DEMO_SCHOOL_LOGO_SVG, DEMO_SCHOOL_NAME } from '../foundation/sandbox/demoSchoolSeed';
 
 import UpdatePrompt from './UpdatePrompt';
 import SponsoredAdSlot from './ads/SponsoredAdSlot';
@@ -21,10 +21,11 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const [isRoleDropdownOpen, setIsRoleDropdownOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
-  const displaySchoolName =
-    readiness?.existingData?.schoolName ||
-    activeTenant?.name ||
-    'SMAS ISLAM DIPONEGORO WAGIR';
+  const displaySchoolName = isPublicDemo
+    ? DEMO_SCHOOL_NAME
+    : readiness?.existingData?.schoolName ||
+      activeTenant?.name ||
+      'SMAS ISLAM DIPONEGORO WAGIR';
   const displaySchoolLogo = isPublicDemo
     ? DEMO_SCHOOL_LOGO_SVG
     : readiness?.existingData?.logoUrl || '/logo.png';

@@ -14,6 +14,7 @@ import SchoolNotReadyBanner from '../../components/onboarding/SchoolNotReadyBann
 import StudentCardPreview from '../../components/student/StudentCardPreview';
 import StudentLmsPanel from './StudentLmsPanel';
 import AlumniBookShelfView from './AlumniBookShelfView';
+import PublishedRaportViewerCard from '../../components/academic/PublishedRaportViewerCard';
 import AccountSecurityCard from '../../components/auth/AccountSecurityCard';
 import PassportPhotoCropperModal from '../../components/shared/PassportPhotoCropperModal';
 import { StudentCardTemplateConfig, createDefaultStudentCardConfig } from '../../lib/studentCardRenderer';
@@ -107,7 +108,16 @@ export default function StudentDashboard() {
         </div>
       </div>
 
-      {activeTab === 'dashboard' && <DashboardTab />}
+      {activeTab === 'dashboard' && (
+        <div className="space-y-6">
+          <PublishedRaportViewerCard
+            studentId={profile?.uid}
+            tenantId={activeTenant?.id}
+            schoolName={activeTenant?.name}
+          />
+          <DashboardTab />
+        </div>
+      )}
       {activeTab === 'schedule' && <ScheduleTab profile={profile} />}
       {activeTab === 'lms' && <StudentLmsPanel profile={profile} />}
       {activeTab === 'payment' && <PaymentTab profile={profile} />}

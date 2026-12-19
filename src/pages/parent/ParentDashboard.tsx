@@ -10,6 +10,7 @@ import {
 import { ParentDashboardWorkflow } from '../../workflows/parent/ParentDashboardWorkflow';
 import { ParentDashboardDTO } from '../../domains/parent/dtos/ParentFacadeDTO';
 import SchoolNotReadyBanner from '../../components/onboarding/SchoolNotReadyBanner';
+import PublishedRaportViewerCard from '../../components/academic/PublishedRaportViewerCard';
 
 interface ChildLmsSummary {
   totalAssignments: number;
@@ -465,7 +466,12 @@ export default function ParentDashboard() {
 
           {/* RIGHT COLUMN: Finance, Docs, Quick Actions */}
           <div className="space-y-6">
-             
+             <PublishedRaportViewerCard
+               studentId={selectedStudentId}
+               tenantId={activeTenant?.id}
+               schoolName={activeTenant?.name}
+             />
+
              {/* FINANCE */}
              <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
                 <h3 className="font-semibold text-gray-800 mb-4 flex items-center gap-2">

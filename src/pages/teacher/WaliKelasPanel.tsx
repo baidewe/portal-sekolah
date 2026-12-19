@@ -1,10 +1,11 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { FileText, AlertTriangle, Printer, FileDown, Trash2, X, Sparkles, ShieldCheck } from 'lucide-react';
-import { collection, query, where, getDocs, addDoc, deleteDoc, doc } from 'firebase/firestore';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { FileText, AlertTriangle, Printer, FileDown, Trash2, X, Sparkles, ShieldCheck, Plus, CheckCircle2, Send, Edit3, Eye } from 'lucide-react';
+import { collection, query, where, getDocs, addDoc, deleteDoc, doc, setDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { useTenant } from '../../foundation/tenant/TenantContext';
+import { usePeriod } from '../../contexts/PeriodContext';
 import { exportToCSV } from '../../lib/exportUtils';
-import OfficialSchoolLetterhead from '../../components/common/OfficialSchoolLetterhead';
+import OfficialRaportDocument from '../../components/academic/OfficialRaportDocument';
 import { loadSchoolLetterhead } from '../../domains/legal/legalDocumentService';
 import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
 import {
@@ -13,6 +14,16 @@ import {
   aggregateStudentMonthlyAttendance,
   extractLogDateIso,
 } from '../../domains/academic/dailyAttendanceUtils';
+import {
+  computeSemesterAbsenceSummary,
+  computeStudentSubjectRaport,
+  formatIndonesianDateLong,
+  inferPhaseFromClassName,
+  type RaportExtracurricularItem,
+  type StudentRaportRecord,
+  type StudentSubjectRaportRow,
+} from '../../domains/academic/raportUtils';
+import { printIsolatedRaportElement } from '../../domains/academic/raportPrintUtils';
 
 export default function WaliKelasPanel({ profile, className, frozen }: { profile: any; className: string; frozen: boolean }) {
   const [activeSubTab, setActiveSubTab] = useState('jurnal');
@@ -67,7 +78,7 @@ export default function WaliKelasPanel({ profile, className, frozen }: { profile
             onClearPreselect={() => setPreselectedStudentId('')}
           />
         )}
-        {activeSubTab === 'raport' && <ERaportTab className={className} />}
+        {activeSubTab === 'raport' && <ERaportTab className={className} profile={profile} frozen={frozen} />}
       </div>
     </div>
   );
@@ -736,14 +747,36 @@ function CatatanKasusTab({
   );
 }
 
-function ERaportTab({ className }: { className: string }) {
+function ERaportTab({ className, profile, frozen }: { className: string; profile?: any; frozen?: boolean }) {
   const { activeTenant } = useTenant();
+  const { activeAcademicYear, activeSemester } = usePeriod();
   const [students, setStudents] = useState<any[]>([]);
   const [assessments, setAssessments] = useState<any[]>([]);
   const [grades, setGrades] = useState<any[]>([]);
+  const [protaDocs, setProtaDocs] = useState<any[]>([]);
+  const [subjectOverrides, setSubjectOverrides] = useState<any[]>([]);
+  const [classAttendances, setClassAttendances] = useState<any[]>([]);
+  const [savedRecords, setSavedRecords] = useState<Record<string, StudentRaportRecord>>({});
   const [loading, setLoading] = useState(true);
+
   const [previewStudent, setPreviewStudent] = useState<any | null>(null);
+  const [modalView, setModalView] = useState<'preview' | 'edit'>('preview');
+  const raportPrintRef = useRef<HTMLDivElement | null>(null);
   const [homeroomNote, setHomeroomNote] = useState('');
+  const [extracurriculars, setExtracurriculars] = useState<RaportExtracurricularItem[]>([]);
+  const [newEkskulName, setNewEkskulName] = useState('');
+  const [newEkskulPredicate, setNewEkskulPredicate] = useState<'Sangat Baik' | 'Baik' | 'Cukup'>('Baik');
+  const [newEkskulDesc, setNewEkskulDesc] = useState('');
+  const [promotionStatus, setPromotionStatus] = useState('');
+  const [absenceOverride, setAbsenceOverride] = useState<{ sakit: string; izin: string; alpa: string }>({
+    sakit: '',
+    izin: '',
+    alpa: '',
+  });
+  const [cityDateLabel, setCityDateLabel] = useState(() => formatIndonesianDateLong(new Date()));
+  const [savingRecord, setSavingRecord] = useState(false);
+  const [saveFeedback, setSaveFeedback] = useState('');
+
   const [generatingNote, setGeneratingNote] = useState(false);
   const [aiNoteError, setAiNoteError] = useState('');
   const [aiEvidenceSummary, setAiEvidenceSummary] = useState<{
@@ -753,6 +786,176 @@ function ERaportTab({ className }: { className: string }) {
     overallAvg?: number | null;
     notesCount?: number;
   } | null>(null);
+
+  const academicYearLabel =
+    activeAcademicYear?.name ||
+    (() => {
+      const now = new Date();
+      const y = now.getFullYear();
+      return now.getMonth() >= 6 ? `${y}/${y + 1}` : `${y - 1}/${y}`;
+    })();
+  const semesterLabel =
+    activeSemester?.name ||
+    (new Date().getMonth() >= 6 ? '1 (Ganjil)' : '2 (Genap)');
+  const periodSlug = `${academicYearLabel}_${semesterLabel}`.replace(/[^a-zA-Z0-9]+/g, '_');
+  const phase = inferPhaseFromClassName(className);
+
+  const [letterhead, setLetterhead] = useState<SchoolLetterheadInfo>({
+    schoolName: activeTenant?.name || 'SEKOLAH',
+    logoUrl: '/logo.png',
+  });
+
+  useEffect(() => {
+    loadSchoolLetterhead(activeTenant?.id || 'default', activeTenant?.name).then((lh) => {
+      setLetterhead(lh);
+      const cityGuess = lh.address ? lh.address.split(',').slice(-1)[0]?.trim() : '';
+      if (cityGuess && cityGuess.length <= 28) {
+        setCityDateLabel(`${cityGuess}, ${formatIndonesianDateLong(new Date())}`);
+      }
+    });
+  }, [activeTenant?.id, activeTenant?.name]);
+
+  useEffect(() => {
+    const fetchRaportData = async () => {
+      setLoading(true);
+      try {
+        const { getStudentsByClassResult } = await import('../../domains/teacher/services');
+        const [stRes, assSnap, gradesSnap, protaSnap, overrideSnap, attSnap, recSnap] = await Promise.all([
+          getStudentsByClassResult(className),
+          getDocs(query(collection(db, 'academic_assessments'), where('className', '==', className))),
+          getDocs(collection(db, 'academic_grades')),
+          getDocs(query(collection(db, 'prota_promes'), where('className', '==', className))).catch(() => null),
+          getDocs(query(collection(db, 'raport_subject_overrides'), where('className', '==', className))).catch(() => null),
+          getDocs(query(collection(db, 'attendance_logs'), where('className', '==', className))).catch(() => null),
+          getDocs(query(collection(db, 'student_raport_records'), where('className', '==', className))).catch(() => null),
+        ]);
+
+        const tenantId = activeTenant?.id;
+        const matchTenant = (x: any) => !tenantId || !x?.tenantId || x.tenantId === tenantId;
+
+        const assList = assSnap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) }))
+          .filter(matchTenant);
+        const assIds = new Set(assList.map((a) => a.id));
+
+        const grList = gradesSnap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) }))
+          .filter((g) => (assIds.has(g.assessmentId) || g.className === className) && matchTenant(g));
+
+        setAssessments(assList);
+        setGrades(grList);
+        setProtaDocs(
+          protaSnap ? protaSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })).filter(matchTenant) : []
+        );
+        setSubjectOverrides(
+          overrideSnap ? overrideSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })).filter(matchTenant) : []
+        );
+        setClassAttendances(
+          attSnap ? attSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })).filter(matchTenant) : []
+        );
+
+        const recMap: Record<string, StudentRaportRecord> = {};
+        if (recSnap) {
+          recSnap.docs.forEach((d) => {
+            const data = { id: d.id, ...(d.data() as any) } as StudentRaportRecord;
+            if (matchTenant(data) && data.studentId) {
+              // Prefer record matching current periodSlug if multiple exist
+              if (!recMap[data.studentId] || String(d.id).includes(periodSlug)) {
+                recMap[data.studentId] = data;
+              }
+            }
+          });
+        }
+        setSavedRecords(recMap);
+        if (stRes.isSuccess) setStudents(stRes.getValue() || []);
+      } catch (err) {
+        console.error('Error fetching e-raport data:', err);
+      } finally {
+        setLoading(false);
+      }
+    };
+    fetchRaportData();
+  }, [className, activeTenant?.id, periodSlug]);
+
+  const allSubjects = useMemo(
+    () => Array.from(new Set(assessments.map((a) => a.subject).filter(Boolean))).sort(),
+    [assessments]
+  );
+
+  const getStudentCompiledRaport = (studentId: string) => {
+    const subjectsSet = new Set<string>(allSubjects);
+    grades
+      .filter((g) => g.studentId === studentId && g.subject)
+      .forEach((g) => subjectsSet.add(g.subject));
+
+    const rows: StudentSubjectRaportRow[] = [];
+    for (const subj of Array.from(subjectsSet).sort((a, b) => a.localeCompare(b))) {
+      const matchedProta = protaDocs.find(
+        (p) => String(p.subject || '').trim().toLowerCase() === subj.trim().toLowerCase()
+      );
+      const matchedOverride = subjectOverrides.find(
+        (o) =>
+          o.studentId === studentId &&
+          String(o.subject || '').trim().toLowerCase() === subj.trim().toLowerCase()
+      );
+      const row = computeStudentSubjectRaport({
+        studentId,
+        subject: subj,
+        assessments,
+        grades,
+        protaDoc: matchedProta,
+        semesterName: semesterLabel,
+        teacherDescriptionOverride: matchedOverride?.description,
+      });
+      if (row) rows.push(row);
+    }
+
+    const overallAvg =
+      rows.length > 0 ? Math.round(rows.reduce((s, r) => s + r.finalScore, 0) / rows.length) : null;
+
+    const autoAbsences = computeSemesterAbsenceSummary({
+      studentUid: studentId,
+      attendanceLogs: classAttendances,
+      tenantId: activeTenant?.id,
+    });
+
+    return { rows, overallAvg, autoAbsences };
+  };
+
+  const openStudentRaportModal = (student: any) => {
+    const uid = student.uid || student.id;
+    const compiled = getStudentCompiledRaport(uid);
+    const existing = savedRecords[uid];
+
+    setHomeroomNote(existing?.homeroomNote || '');
+    setExtracurriculars(Array.isArray(existing?.extracurriculars) ? existing.extracurriculars : []);
+    setPromotionStatus(existing?.promotionStatus || '');
+    setAbsenceOverride({
+      sakit: existing?.absenceOverride?.sakit != null ? String(existing.absenceOverride.sakit) : '',
+      izin: existing?.absenceOverride?.izin != null ? String(existing.absenceOverride.izin) : '',
+      alpa: existing?.absenceOverride?.alpa != null ? String(existing.absenceOverride.alpa) : '',
+    });
+    setAiNoteError('');
+    setAiEvidenceSummary(null);
+    setSaveFeedback('');
+    setModalView('preview');
+    setPreviewStudent({
+      ...student,
+      uid,
+      subjects: compiled.rows,
+      overallAvg: compiled.overallAvg,
+      autoAbsences: compiled.autoAbsences,
+    });
+  };
+
+  const effectiveAbsences = useMemo(() => {
+    const auto = previewStudent?.autoAbsences || { sakit: 0, izin: 0, alpa: 0 };
+    return {
+      sakit: absenceOverride.sakit !== '' ? Math.max(0, Number(absenceOverride.sakit) || 0) : auto.sakit,
+      izin: absenceOverride.izin !== '' ? Math.max(0, Number(absenceOverride.izin) || 0) : auto.izin,
+      alpa: absenceOverride.alpa !== '' ? Math.max(0, Number(absenceOverride.alpa) || 0) : auto.alpa,
+    };
+  }, [previewStudent, absenceOverride]);
 
   const handleGenerateHomeroomNote = async () => {
     if (!previewStudent) return;
@@ -771,7 +974,11 @@ function ERaportTab({ className }: { className: string }) {
           studentName: previewStudent.name,
           className,
           overallAvg: previewStudent.overallAvg,
-          subjectBreakdown: previewStudent.breakdown,
+          subjectBreakdown: (previewStudent.subjects || []).map((r: StudentSubjectRaportRow) => ({
+            subject: r.subject,
+            avg: r.finalScore,
+            count: r.assessmentCount,
+          })),
         }),
       });
       const json = await res.json().catch(() => null);
@@ -788,75 +995,79 @@ function ERaportTab({ className }: { className: string }) {
     }
   };
 
-  const [letterhead, setLetterhead] = useState<SchoolLetterheadInfo>({
-    schoolName: activeTenant?.name || 'SEKOLAH',
-    logoUrl: '/logo.png',
-  });
+  const handleAddEkskul = () => {
+    const name = newEkskulName.trim();
+    if (!name) return;
+    setExtracurriculars((prev) => [
+      ...prev,
+      {
+        id: `ek_${Date.now()}`,
+        name,
+        predicate: newEkskulPredicate,
+        description: newEkskulDesc.trim(),
+      },
+    ]);
+    setNewEkskulName('');
+    setNewEkskulDesc('');
+  };
 
-  useEffect(() => {
-    loadSchoolLetterhead(activeTenant?.id || 'default', activeTenant?.name).then(setLetterhead);
-  }, [activeTenant?.id, activeTenant?.name]);
+  const handleSaveStudentRaport = async (targetStatus: 'DRAFT' | 'PUBLISHED') => {
+    if (!previewStudent || frozen) return;
+    setSavingRecord(true);
+    setSaveFeedback('');
+    try {
+      const tenantKey = activeTenant?.id || 'default';
+      const docId = `${tenantKey}_${periodSlug}_${previewStudent.uid}`;
+      const record: StudentRaportRecord = {
+        id: docId,
+        tenantId: activeTenant?.id || 'default',
+        studentId: previewStudent.uid,
+        studentName: previewStudent.name,
+        nisn: previewStudent.nisn || previewStudent.nis || '',
+        className,
+        academicYear: academicYearLabel,
+        semester: semesterLabel,
+        phase,
+        status: targetStatus,
+        extracurriculars,
+        homeroomNote: homeroomNote.trim(),
+        promotionStatus: promotionStatus.trim() || undefined,
+        absenceOverride:
+          absenceOverride.sakit !== '' || absenceOverride.izin !== '' || absenceOverride.alpa !== ''
+            ? {
+                ...(absenceOverride.sakit !== '' ? { sakit: Number(absenceOverride.sakit) || 0 } : {}),
+                ...(absenceOverride.izin !== '' ? { izin: Number(absenceOverride.izin) || 0 } : {}),
+                ...(absenceOverride.alpa !== '' ? { alpa: Number(absenceOverride.alpa) || 0 } : {}),
+              }
+            : null,
+        publishedSnapshot: {
+          subjects: previewStudent.subjects || [],
+          overallAvg: previewStudent.overallAvg ?? null,
+          absences: effectiveAbsences,
+          principalName: letterhead.principalName || 'Kepala Sekolah',
+          principalNip: letterhead.principalNip || '',
+          homeroomTeacherName: profile?.name || 'Wali Kelas',
+          homeroomTeacherNip: profile?.nip || '',
+          cityDateLabel,
+        },
+        publishedAt: targetStatus === 'PUBLISHED' ? Date.now() : savedRecords[previewStudent.uid]?.publishedAt || null,
+        updatedAt: Date.now(),
+        updatedBy: profile?.name || profile?.email || 'Wali Kelas',
+      };
 
-  useEffect(() => {
-    const fetchRaportData = async () => {
-      setLoading(true);
-      try {
-        const { getStudentsByClassResult } = await import('../../domains/teacher/services');
-        const [stRes, assSnap, gradesSnap] = await Promise.all([
-          getStudentsByClassResult(className),
-          getDocs(query(collection(db, 'academic_assessments'), where('className', '==', className))),
-          getDocs(collection(db, 'academic_grades')),
-        ]);
-
-        const tenantId = activeTenant?.id;
-        const assList = assSnap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as any) }))
-          .filter((a) => !tenantId || !a.tenantId || a.tenantId === tenantId);
-        const assIds = new Set(assList.map((a) => a.id));
-
-        const grList = gradesSnap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as any) }))
-          .filter((g) => assIds.has(g.assessmentId) || (g.className === className && (!tenantId || !g.tenantId || g.tenantId === tenantId)));
-
-        setAssessments(assList);
-        setGrades(grList);
-        if (stRes.isSuccess) setStudents(stRes.getValue() || []);
-      } catch (err) {
-        console.error('Error fetching e-raport data:', err);
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchRaportData();
-  }, [className, activeTenant?.id]);
-
-  const allSubjects = Array.from(new Set(assessments.map((a) => a.subject).filter(Boolean))).sort();
-
-  const getStudentSubjectBreakdown = (studentId: string) => {
-    const bySubject = new Map<string, number[]>();
-    const assMap = new Map<string, any>(assessments.map((a: any) => [a.id, a]));
-
-    grades
-      .filter((g) => g.studentId === studentId && typeof g.score === 'number')
-      .forEach((g) => {
-        const subj = g.subject || assMap.get(g.assessmentId)?.subject || 'Mata Pelajaran';
-        const list = bySubject.get(subj) || [];
-        list.push(Number(g.score));
-        bySubject.set(subj, list);
-      });
-
-    const rows = Array.from(bySubject.entries())
-      .map(([subject, scores]) => ({
-        subject,
-        count: scores.length,
-        avg: Math.round(scores.reduce((s, v) => s + v, 0) / scores.length),
-      }))
-      .sort((a, b) => a.subject.localeCompare(b.subject));
-
-    const overallAvg =
-      rows.length > 0 ? Math.round(rows.reduce((s, r) => s + r.avg, 0) / rows.length) : null;
-
-    return { rows, overallAvg };
+      await setDoc(doc(db, 'student_raport_records', docId), record, { merge: true });
+      setSavedRecords((prev) => ({ ...prev, [previewStudent.uid]: record }));
+      setSaveFeedback(
+        targetStatus === 'PUBLISHED'
+          ? 'E-Raport berhasil diterbitkan — kini dapat dilihat oleh Siswa & Orang Tua.'
+          : 'Draft E-Raport (Ekskul, Catatan & Absensi) berhasil disimpan.'
+      );
+    } catch (err) {
+      console.error('Error saving student raport:', err);
+      alert('Gagal menyimpan E-Raport siswa.');
+    } finally {
+      setSavingRecord(false);
+    }
   };
 
   const handleExportClassCsv = () => {
@@ -864,17 +1075,23 @@ function ERaportTab({ className }: { className: string }) {
     exportToCSV(
       students.map((s, idx) => {
         const uid = s.uid || s.id;
-        const { rows, overallAvg } = getStudentSubjectBreakdown(uid);
+        const { rows, overallAvg, autoAbsences } = getStudentCompiledRaport(uid);
+        const rec = savedRecords[uid];
         return {
           No: idx + 1,
           NISN: s.nisn || '-',
           'Nama Siswa': s.name,
           Kelas: className,
+          Fase: phase,
           'Mapel Terisi': `${rows.length}/${allSubjects.length}`,
           'Rata-Rata Nilai': overallAvg ?? 'Belum Ada Nilai',
+          Sakit: rec?.absenceOverride?.sakit ?? autoAbsences.sakit,
+          Izin: rec?.absenceOverride?.izin ?? autoAbsences.izin,
+          Alpa: rec?.absenceOverride?.alpa ?? autoAbsences.alpa,
+          'Status Rapor': rec?.status === 'PUBLISHED' ? 'Terbit' : rec?.status === 'DRAFT' ? 'Draft' : 'Belum Disimpan',
         };
       }),
-      `Rekap_ERaport_Kelas_${className}.csv`
+      `Rekap_ERaport_Kelas_${className}_${periodSlug}.csv`
     );
   };
 
@@ -888,19 +1105,21 @@ function ERaportTab({ className }: { className: string }) {
 
   return (
     <div className="space-y-6">
-      <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+      <div className="bg-white p-5 rounded-xl shadow-sm border border-gray-200 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
         <div>
-          <h4 className="font-semibold text-gray-800">Rekap &amp; Cetak E-Raport Kelas {className}</h4>
-          <p className="text-sm text-gray-500">
-            Data nilai dikompilasi langsung dari input nilai guru mata pelajaran ({allSubjects.length} mata pelajaran tercatat).
+          <h4 className="font-bold text-gray-900">
+            E-Raport Kurikulum Merdeka — Kelas {className} (Fase {phase})
+          </h4>
+          <p className="text-xs text-gray-500 mt-0.5">
+            {academicYearLabel} • Semester {semesterLabel} • {allSubjects.length} mapel tercatat • Capaian kompetensi disusun otomatis dari TP Tertinggi &amp; Terendah.
           </p>
         </div>
         <button
           onClick={handleExportClassCsv}
           disabled={students.length === 0}
-          className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white px-5 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap flex items-center"
+          className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white px-4 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap flex items-center"
         >
-          <FileDown className="w-4 h-4 mr-2" /> Ekspor Rekap Kelas (CSV)
+          <FileDown className="w-4 h-4 mr-1.5" /> Ekspor Rekap Kelas (CSV)
         </button>
       </div>
 
@@ -911,19 +1130,21 @@ function ERaportTab({ className }: { className: string }) {
               <th className="py-3 px-4 font-semibold">Nama Siswa</th>
               <th className="py-3 px-4 font-semibold text-center">Kelengkapan Mapel</th>
               <th className="py-3 px-4 font-semibold text-center">Rata-Rata</th>
+              <th className="py-3 px-4 font-semibold text-center">Status Rapor</th>
               <th className="py-3 px-4 font-semibold text-right">Aksi</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
             {students.length === 0 ? (
               <tr>
-                <td colSpan={4} className="py-8 text-center text-gray-500">Belum ada data siswa.</td>
+                <td colSpan={5} className="py-8 text-center text-gray-500">Belum ada data siswa.</td>
               </tr>
             ) : (
               students.map((s, i) => {
                 const uid = s.uid || s.id;
-                const { rows, overallAvg } = getStudentSubjectBreakdown(uid);
+                const { rows, overallAvg } = getStudentCompiledRaport(uid);
                 const isComplete = allSubjects.length > 0 && rows.length >= allSubjects.length;
+                const rec = savedRecords[uid];
                 return (
                   <tr key={uid || i} className="hover:bg-gray-50">
                     <td className="py-3 px-4">
@@ -933,7 +1154,7 @@ function ERaportTab({ className }: { className: string }) {
                     <td className="py-3 px-4 text-center">
                       {allSubjects.length === 0 ? (
                         <span className="bg-gray-100 text-gray-500 text-xs font-medium px-2.5 py-0.5 rounded-full">
-                          Belum ada nilai masuk
+                          Belum ada nilai
                         </span>
                       ) : (
                         <span
@@ -948,17 +1169,25 @@ function ERaportTab({ className }: { className: string }) {
                     <td className="py-3 px-4 text-center font-bold text-gray-800">
                       {overallAvg !== null ? overallAvg : '-'}
                     </td>
+                    <td className="py-3 px-4 text-center">
+                      {rec?.status === 'PUBLISHED' ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                          <CheckCircle2 className="w-3 h-3" /> Terbit
+                        </span>
+                      ) : rec?.status === 'DRAFT' ? (
+                        <span className="inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200">
+                          Draft
+                        </span>
+                      ) : (
+                        <span className="text-xs text-gray-400">Belum disimpan</span>
+                      )}
+                    </td>
                     <td className="py-3 px-4 text-right">
                       <button
-                        onClick={() => {
-                          setHomeroomNote('');
-                          setAiNoteError('');
-                          setAiEvidenceSummary(null);
-                          setPreviewStudent({ ...s, uid, breakdown: rows, overallAvg });
-                        }}
+                        onClick={() => openStudentRaportModal(s)}
                         className="text-indigo-600 hover:text-indigo-900 font-semibold inline-flex items-center gap-1"
                       >
-                        <FileText className="w-4 h-4" /> Lihat Raport
+                        <FileText className="w-4 h-4" /> Kelola &amp; Cetak
                       </button>
                     </td>
                   </tr>
@@ -969,117 +1198,291 @@ function ERaportTab({ className }: { className: string }) {
         </table>
       </div>
 
-      {/* REAL PRINTABLE E-RAPORT PREVIEW MODAL */}
+      {/* FULL OFFICIAL KURIKULUM MERDEKA E-RAPORT MODAL */}
       {previewStudent && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-white rounded-2xl w-full max-w-2xl overflow-hidden shadow-2xl max-h-[90vh] flex flex-col">
-            <div className="bg-indigo-50 px-6 py-4 border-b border-indigo-100 flex justify-between items-center print:hidden">
-              <div>
-                <h3 className="font-bold text-indigo-950">Pratinjau E-Raport Sementara</h3>
-                <p className="text-xs text-indigo-700">{activeTenant?.name || 'Sekolah'} • Kelas {className}</p>
-              </div>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-4 print:static print:bg-white print:p-0">
+          <div className="bg-white rounded-2xl w-full max-w-4xl overflow-hidden shadow-2xl max-h-[92vh] flex flex-col print:max-w-none print:max-h-none print:shadow-none print:rounded-none">
+            {/* Modal Toolbar (Hidden on print) */}
+            <div className="bg-slate-900 text-white px-5 py-3.5 flex flex-wrap justify-between items-center gap-3 print:hidden">
               <div className="flex items-center gap-2">
+                <div className="inline-flex rounded-lg bg-slate-800 p-0.5 text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setModalView('preview')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md transition-colors ${
+                      modalView === 'preview' ? 'bg-blue-600 text-white' : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <Eye className="w-3.5 h-3.5" /> Pratinjau Resmi
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setModalView('edit')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md transition-colors ${
+                      modalView === 'edit' ? 'bg-blue-600 text-white' : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <Edit3 className="w-3.5 h-3.5" /> Edit Ekskul &amp; Catatan
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {!frozen && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={savingRecord}
+                      onClick={() => handleSaveStudentRaport('DRAFT')}
+                      className="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 disabled:opacity-50 text-white text-xs font-semibold"
+                    >
+                      Simpan Draft
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingRecord}
+                      onClick={() => handleSaveStudentRaport('PUBLISHED')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-slate-950 text-xs font-bold"
+                    >
+                      <Send className="w-3.5 h-3.5" /> Terbitkan ke Siswa/Ortu
+                    </button>
+                  </>
+                )}
                 <button
-                  onClick={() => window.print()}
-                  className="inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-3.5 py-2 rounded-lg"
+                  type="button"
+                  onClick={() => {
+                    const doPrint = () =>
+                      printIsolatedRaportElement(
+                        raportPrintRef.current,
+                        `Rapor_${previewStudent.name}_${className}_${academicYearLabel}`
+                      );
+                    if (modalView !== 'preview') {
+                      setModalView('preview');
+                      setTimeout(doPrint, 120);
+                    } else {
+                      doPrint();
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-3.5 py-1.5 rounded-lg"
                 >
                   <Printer className="w-4 h-4" /> Cetak / PDF
                 </button>
-                <button onClick={() => setPreviewStudent(null)} className="text-gray-500 hover:text-gray-800 p-1">
+                <button
+                  type="button"
+                  onClick={() => setPreviewStudent(null)}
+                  className="text-slate-400 hover:text-white p-1"
+                >
                   <X className="w-5 h-5" />
                 </button>
               </div>
             </div>
 
-            <div className="p-6 overflow-y-auto space-y-5">
-              <OfficialSchoolLetterhead letterhead={letterhead} compact />
-              <div className="border-b pb-4">
-                <h4 className="text-base font-extrabold text-center uppercase tracking-wide text-gray-900">
-                  Laporan Hasil Belajar Siswa (E-Raport Sementara)
-                </h4>
-                <div className="grid grid-cols-2 gap-2 mt-3 text-sm">
-                  <div><span className="text-gray-500">Nama Siswa:</span> <strong>{previewStudent.name}</strong></div>
-                  <div><span className="text-gray-500">Kelas:</span> <strong>{className}</strong></div>
-                  <div><span className="text-gray-500">NISN:</span> <strong className="font-mono">{previewStudent.nisn || '-'}</strong></div>
-                  <div><span className="text-gray-500">Rata-Rata Akhir:</span> <strong className="text-indigo-700">{previewStudent.overallAvg ?? '-'}</strong></div>
-                </div>
+            {saveFeedback && (
+              <div className="px-5 py-2 bg-emerald-50 border-b border-emerald-200 text-xs font-semibold text-emerald-800 print:hidden">
+                {saveFeedback}
               </div>
+            )}
 
-              {previewStudent.breakdown.length === 0 ? (
-                <div className="py-8 text-center text-sm text-gray-500 bg-gray-50 rounded-xl border border-gray-200">
-                  Belum ada nilai yang difinalisasi untuk siswa ini.
+            <div className="p-6 overflow-y-auto print:overflow-visible print:p-0">
+              {modalView === 'preview' ? (
+                <div ref={raportPrintRef}>
+                <OfficialRaportDocument
+                  letterhead={letterhead}
+                  studentName={previewStudent.name}
+                  nisn={previewStudent.nisn}
+                  nis={previewStudent.nis}
+                  className={className}
+                  phase={phase}
+                  semester={semesterLabel}
+                  academicYear={academicYearLabel}
+                  subjects={previewStudent.subjects || []}
+                  extracurriculars={extracurriculars}
+                  absences={effectiveAbsences}
+                  homeroomNote={homeroomNote}
+                  promotionStatus={promotionStatus}
+                  homeroomTeacherName={profile?.name || 'Wali Kelas'}
+                  homeroomTeacherNip={profile?.nip || ''}
+                  principalName={letterhead.principalName}
+                  principalNip={letterhead.principalNip}
+                  cityDateLabel={cityDateLabel}
+                  isDraft={savedRecords[previewStudent.uid]?.status !== 'PUBLISHED'}
+                />
                 </div>
               ) : (
-                <table className="w-full text-sm border border-gray-200 rounded-lg overflow-hidden">
-                  <thead className="bg-gray-50 border-b border-gray-200">
-                    <tr>
-                      <th className="px-4 py-2.5 text-left font-semibold text-gray-600">No</th>
-                      <th className="px-4 py-2.5 text-left font-semibold text-gray-600">Mata Pelajaran</th>
-                      <th className="px-4 py-2.5 text-center font-semibold text-gray-600">Jml Penilaian</th>
-                      <th className="px-4 py-2.5 text-center font-semibold text-gray-600">Nilai Akhir</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-100">
-                    {previewStudent.breakdown.map((row: any, idx: number) => (
-                      <tr key={row.subject}>
-                        <td className="px-4 py-2.5 text-gray-500">{idx + 1}</td>
-                        <td className="px-4 py-2.5 font-medium text-gray-900">{row.subject}</td>
-                        <td className="px-4 py-2.5 text-center text-gray-600">{row.count}</td>
-                        <td className="px-4 py-2.5 text-center font-bold text-gray-900">{row.avg}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
+                <div className="space-y-6">
+                  {/* Editor 1: Ekstrakurikuler */}
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+                    <h4 className="font-bold text-sm text-gray-900">Ekstrakurikuler Peserta Didik</h4>
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                      <input
+                        type="text"
+                        value={newEkskulName}
+                        onChange={(e) => setNewEkskulName(e.target.value)}
+                        placeholder="Nama kegiatan (mis: Pramuka, KIR, Basket)"
+                        className="sm:col-span-4 border border-gray-300 rounded-lg px-3 py-2 text-xs bg-white outline-none focus:border-indigo-500"
+                      />
+                      <select
+                        value={newEkskulPredicate}
+                        onChange={(e) => setNewEkskulPredicate(e.target.value as any)}
+                        className="sm:col-span-3 border border-gray-300 rounded-lg px-3 py-2 text-xs bg-white outline-none focus:border-indigo-500"
+                      >
+                        <option value="Sangat Baik">Sangat Baik</option>
+                        <option value="Baik">Baik</option>
+                        <option value="Cukup">Cukup</option>
+                      </select>
+                      <input
+                        type="text"
+                        value={newEkskulDesc}
+                        onChange={(e) => setNewEkskulDesc(e.target.value)}
+                        placeholder="Keterangan singkat capaian..."
+                        className="sm:col-span-4 border border-gray-300 rounded-lg px-3 py-2 text-xs bg-white outline-none focus:border-indigo-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleAddEkskul}
+                        disabled={!newEkskulName.trim()}
+                        className="sm:col-span-1 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white rounded-lg flex items-center justify-center py-2"
+                        title="Tambah Ekstrakurikuler"
+                      >
+                        <Plus className="w-4 h-4" />
+                      </button>
+                    </div>
+                    {extracurriculars.length > 0 && (
+                      <div className="divide-y divide-gray-200 bg-white rounded-lg border border-gray-200">
+                        {extracurriculars.map((ek) => (
+                          <div key={ek.id} className="p-2.5 flex items-center justify-between gap-3 text-xs">
+                            <div>
+                              <span className="font-bold text-gray-900">{ek.name}</span>{' '}
+                              <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-semibold">
+                                {ek.predicate}
+                              </span>
+                              {ek.description && <p className="text-gray-600 mt-0.5">{ek.description}</p>}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setExtracurriculars((prev) => prev.filter((x) => x.id !== ek.id))}
+                              className="text-gray-400 hover:text-rose-600 p-1"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
 
-              {/* CATATAN WALI KELAS + AI GENERATOR */}
-              <div className="pt-3 border-t border-gray-200 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="text-xs font-bold text-gray-700 uppercase tracking-wider">
-                    Catatan Wali Kelas untuk Orang Tua
-                  </label>
-                  <button
-                    type="button"
-                    onClick={handleGenerateHomeroomNote}
-                    disabled={generatingNote}
-                    className="print:hidden inline-flex items-center gap-1 text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-3 py-1 rounded-lg disabled:opacity-50"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    {generatingNote ? 'Merangkai...' : 'Susun Catatan dengan AI'}
-                  </button>
+                  {/* Editor 2: Ketidakhadiran (Otomatis dari Absensi Harian + Opsional Koreksi) */}
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="font-bold text-sm text-gray-900">Ketidakhadiran Semester</h4>
+                      <span className="text-xs text-emerald-700 font-medium">
+                        Otomatis dari absensi harian: Sakit {previewStudent.autoAbsences.sakit}, Izin {previewStudent.autoAbsences.izin}, Alpa {previewStudent.autoAbsences.alpa}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-gray-600 mb-1">Sakit (hari)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          value={absenceOverride.sakit}
+                          onChange={(e) => setAbsenceOverride((p) => ({ ...p, sakit: e.target.value }))}
+                          placeholder={String(previewStudent.autoAbsences.sakit)}
+                          className="w-full border border-gray-300 rounded-lg px-3 py-1.5 text-sm bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-gray-600 mb-1">Izin (hari)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          value={absenceOverride.izin}
+                          onChange={(e) => setAbsenceOverride((p) => ({ ...p, izin: e.target.value }))}
+                          placeholder={String(previewStudent.autoAbsences.izin)}
+                          className="w-full border border-gray-300 rounded-lg px-3 py-1.5 text-sm bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-gray-600 mb-1">Tanpa Keterangan (hari)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          value={absenceOverride.alpa}
+                          onChange={(e) => setAbsenceOverride((p) => ({ ...p, alpa: e.target.value }))}
+                          placeholder={String(previewStudent.autoAbsences.alpa)}
+                          className="w-full border border-gray-300 rounded-lg px-3 py-1.5 text-sm bg-white"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Editor 3: Catatan Wali Kelas + AI */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-bold text-gray-700 uppercase tracking-wider">
+                        Catatan Wali Kelas
+                      </label>
+                      <button
+                        type="button"
+                        onClick={handleGenerateHomeroomNote}
+                        disabled={generatingNote}
+                        className="inline-flex items-center gap-1 text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-3 py-1 rounded-lg disabled:opacity-50"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        {generatingNote ? 'Merangkai...' : 'Susun dengan AI'}
+                      </button>
+                    </div>
+                    {aiNoteError && (
+                      <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-2">
+                        {aiNoteError}
+                      </div>
+                    )}
+                    {aiEvidenceSummary && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5">
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span>
+                          Kehadiran {aiEvidenceSummary.attendancePercent ?? '-'}% • {aiEvidenceSummary.subjectCount || 0} mapel (rata-rata {aiEvidenceSummary.overallAvg ?? '-'})
+                        </span>
+                      </div>
+                    )}
+                    <textarea
+                      value={homeroomNote}
+                      onChange={(e) => setHomeroomNote(e.target.value)}
+                      rows={3}
+                      placeholder="Tulis catatan motivasi & perkembangan siswa..."
+                      className="w-full border border-gray-300 rounded-lg p-3 text-sm text-gray-800 outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+
+                  {/* Editor 4: Keterangan Kenaikan Kelas & Tanggal Tanda Tangan */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-bold text-gray-700 mb-1">
+                        Keterangan Kenaikan Kelas / Kelulusan (Khusus Genap)
+                      </label>
+                      <input
+                        type="text"
+                        value={promotionStatus}
+                        onChange={(e) => setPromotionStatus(e.target.value)}
+                        placeholder="Kosongkan untuk Ganjil; mis: NAIK KE KELAS XII (DUA BELAS)"
+                        className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-gray-700 mb-1">
+                        Kota &amp; Tanggal Rapor
+                      </label>
+                      <input
+                        type="text"
+                        value={cityDateLabel}
+                        onChange={(e) => setCityDateLabel(e.target.value)}
+                        placeholder="Contoh: Malang, 18 Desember 2026"
+                        className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white"
+                      />
+                    </div>
+                  </div>
                 </div>
-                {aiNoteError && (
-                  <div className="print:hidden text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-2">
-                    {aiNoteError}
-                  </div>
-                )}
-                {aiEvidenceSummary && (
-                  <div className="print:hidden flex flex-wrap items-center gap-1.5 text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5">
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                    <span className="font-semibold">Berbasis data nyata (BSKAP 2024):</span>
-                    <span>
-                      {aiEvidenceSummary.totalSessions
-                        ? `Kehadiran ${aiEvidenceSummary.attendancePercent}% (${aiEvidenceSummary.totalSessions} sesi)`
-                        : 'Belum ada log absensi'}
-                    </span>
-                    <span>•</span>
-                    <span>
-                      {aiEvidenceSummary.subjectCount
-                        ? `${aiEvidenceSummary.subjectCount} mapel (rata-rata ${aiEvidenceSummary.overallAvg ?? '-'})`
-                        : 'Belum ada nilai mapel'}
-                    </span>
-                    <span>•</span>
-                    <span>{aiEvidenceSummary.notesCount || 0} catatan guru</span>
-                  </div>
-                )}
-                <textarea
-                  value={homeroomNote}
-                  onChange={(e) => setHomeroomNote(e.target.value)}
-                  rows={3}
-                  placeholder="Tulis catatan motivasi wali kelas atau klik 'Susun Catatan dengan AI'..."
-                  className="w-full border border-gray-300 rounded-lg p-3 text-sm text-gray-800 outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-              </div>
+              )}
             </div>
           </div>
         </div>

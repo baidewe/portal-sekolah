@@ -5,7 +5,7 @@ import {
   submitStudentAttendanceResult, getTeacherDocumentsResult, saveTeacherDocumentResult,
   deleteTeacherDocumentResult, getCurriculumMasterResult
 } from '../../domains/teacher/services';
-import { collection, query, where, getDocs, addDoc, deleteDoc, doc } from 'firebase/firestore';
+import { collection, query, where, getDocs, addDoc, deleteDoc, doc, setDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import Papa from 'papaparse';
 import { Users, FileText, CheckSquare, Award, MessageSquare, AlertCircle, X, Edit2, Eye, Clock, FileDown, RefreshCw, Trash2, Key, Calendar, BookOpen, CheckCircle, Search, Upload, Link as LinkIcon, Sparkles, Copy, Printer, StickyNote, ShieldCheck, LayoutGrid, List } from 'lucide-react';
@@ -33,6 +33,7 @@ import {
 } from '../../lib/academicCalendarUtils';
 import { getAcademicCalendar, getExamSchedules, getAssessments, saveAssessment, saveGrade } from '../../domains/academic/services';
 import { isAcademicFrozen } from '../../domains/academic/freezeService';
+import { extractProtaTpOptions, computeStudentSubjectRaport } from '../../domains/academic/raportUtils';
 import { useVirtualMode } from '../../contexts/VirtualModeContext';
 import SchoolNotReadyBanner from '../../components/onboarding/SchoolNotReadyBanner';
 import { useTenant } from '../../foundation/tenant/TenantContext';
@@ -2482,6 +2483,19 @@ function NilaiPanel({ profile, frozen }: any) {
   const [importFeedback, setImportFeedback] = useState<string>('');
   const csvInputRef = useRef<HTMLInputElement>(null);
 
+  // Prota TP link & Subject Raport Competency Description preview/override
+  const [protaDoc, setProtaDoc] = useState<any | null>(null);
+  const [selectedTpId, setSelectedTpId] = useState<string>('');
+  const [customTpText, setCustomTpText] = useState<string>('');
+  const [showRaportDesc, setShowRaportDesc] = useState(false);
+  const [allClassSubjectAssessments, setAllClassSubjectAssessments] = useState<any[]>([]);
+  const [allClassSubjectGrades, setAllClassSubjectGrades] = useState<any[]>([]);
+  const [descOverrides, setDescOverrides] = useState<Record<string, string>>({});
+  const [savingDesc, setSavingDesc] = useState(false);
+  const [descSavedMsg, setDescSavedMsg] = useState('');
+
+  const protaTpOptions = useMemo(() => extractProtaTpOptions(protaDoc), [protaDoc]);
+
   useEffect(() => {
     if (!profile?.uid) {
       setLoadingAssignments(false);
@@ -2568,31 +2582,91 @@ function NilaiPanel({ profile, frozen }: any) {
 
         let savedScoreMap = new Map<string, number>();
         let matchedAssId: string | null = null;
+        let matchedAssObj: any = null;
 
         if (effectiveSubject) {
-          const assessmentsRes = await getAssessments();
-          const allAss = assessmentsRes.isSuccess ? assessmentsRes.getValue() : [];
-          const expectedTitle = `Nilai ${jenis} ${ke}`;
-          const matchedAss = allAss.find(
-            (a: any) =>
-              a.className === selectedClass &&
-              a.subject === effectiveSubject &&
-              a.title === expectedTitle &&
-              (!a.tenantId || !activeTenant?.id || a.tenantId === activeTenant.id)
-          );
+          const [assessmentsRes, protaSnap, overrideSnap] = await Promise.all([
+            getAssessments(),
+            getDocs(query(collection(db, 'prota_promes'), where('className', '==', selectedClass))).catch(() => null),
+            getDocs(query(collection(db, 'raport_subject_overrides'), where('className', '==', selectedClass))).catch(() => null),
+          ]);
 
-          if (matchedAss?.id) {
-            matchedAssId = matchedAss.id;
-            const gSnap = await getDocs(query(collection(db, 'academic_grades'), where('assessmentId', '==', matchedAss.id)));
-            gSnap.docs.forEach((d) => {
-              const g = d.data();
-              if (g.studentId && typeof g.score === 'number') {
-                savedScoreMap.set(g.studentId, g.score);
+          const matchedProta = protaSnap
+            ? protaSnap.docs
+                .map((d) => ({ id: d.id, ...(d.data() as any) }))
+                .find(
+                  (p) =>
+                    String(p.subject || '').trim().toLowerCase() === effectiveSubject.trim().toLowerCase() &&
+                    (!p.tenantId || !activeTenant?.id || p.tenantId === activeTenant.id)
+                ) || null
+            : null;
+          setProtaDoc(matchedProta);
+
+          const ovMap: Record<string, string> = {};
+          if (overrideSnap) {
+            overrideSnap.docs.forEach((d) => {
+              const ov = d.data() as any;
+              if (
+                String(ov.subject || '').trim().toLowerCase() === effectiveSubject.trim().toLowerCase() &&
+                (!ov.tenantId || !activeTenant?.id || ov.tenantId === activeTenant.id) &&
+                ov.studentId &&
+                typeof ov.description === 'string'
+              ) {
+                ovMap[ov.studentId] = ov.description;
               }
             });
           }
+          setDescOverrides(ovMap);
+
+          const allAss = assessmentsRes.isSuccess ? assessmentsRes.getValue() : [];
+          const subjAss = allAss.filter(
+            (a: any) =>
+              a.className === selectedClass &&
+              a.subject === effectiveSubject &&
+              (!a.tenantId || !activeTenant?.id || a.tenantId === activeTenant.id)
+          );
+          setAllClassSubjectAssessments(subjAss);
+
+          // Load all grades for this (className, subject) to power real-time TP Raport preview
+          const allGrSnap = await getDocs(
+            query(collection(db, 'academic_grades'), where('className', '==', selectedClass))
+          ).catch(() => null);
+          const subjAssIds = new Set(subjAss.map((a: any) => a.id));
+          const subjGrades = allGrSnap
+            ? allGrSnap.docs
+                .map((d) => ({ id: d.id, ...(d.data() as any) }))
+                .filter(
+                  (g) =>
+                    (subjAssIds.has(g.assessmentId) ||
+                      String(g.subject || '').trim().toLowerCase() === effectiveSubject.trim().toLowerCase()) &&
+                    (!g.tenantId || !activeTenant?.id || g.tenantId === activeTenant.id)
+                )
+            : [];
+          setAllClassSubjectGrades(subjGrades);
+
+          const expectedTitle = `Nilai ${jenis} ${ke}`;
+          const matchedAss = subjAss.find((a: any) => a.title === expectedTitle);
+
+          if (matchedAss?.id) {
+            matchedAssId = matchedAss.id;
+            matchedAssObj = matchedAss;
+            subjGrades
+              .filter((g) => g.assessmentId === matchedAss.id)
+              .forEach((g) => {
+                if (g.studentId && typeof g.score === 'number') {
+                  savedScoreMap.set(g.studentId, g.score);
+                }
+              });
+          }
+        } else {
+          setProtaDoc(null);
+          setAllClassSubjectAssessments([]);
+          setAllClassSubjectGrades([]);
+          setDescOverrides({});
         }
 
+        setSelectedTpId(matchedAssObj?.tpId || '');
+        setCustomTpText(matchedAssObj?.tpId ? '' : matchedAssObj?.tpText || '');
         setExistingAssessmentId(matchedAssId);
         setGrades(
           studentsList.map((u: any) => {
@@ -2669,6 +2743,8 @@ function NilaiPanel({ profile, frozen }: any) {
     setIsFinalizing(true);
     try {
       const todayIso = new Date().toISOString().split('T')[0];
+      const chosenTp = selectedTpId ? protaTpOptions.find((o) => o.id === selectedTpId) : null;
+      const effectiveTpText = chosenTp ? chosenTp.tp : customTpText.trim();
       const assessmentData: any = {
         ...(existingAssessmentId ? { id: existingAssessmentId } : {}),
         tenantId: activeTenant?.id,
@@ -2679,6 +2755,10 @@ function NilaiPanel({ profile, frozen }: any) {
         title: `Nilai ${jenis} ${ke}`,
         type: jenis.includes('Sumatif') ? 'Ujian' : 'Harian',
         date: todayIso,
+        tpId: chosenTp?.id || (effectiveTpText ? `custom_${jenis}_${ke}` : null),
+        tpBab: chosenTp?.bab || null,
+        tpText: effectiveTpText || null,
+        jpWeight: chosenTp?.jp || 1,
       };
 
       const savedAssRes = await saveAssessment(assessmentData);
@@ -2686,9 +2766,10 @@ function NilaiPanel({ profile, frozen }: any) {
 
       const savedAss = savedAssRes.getValue();
       const assId = savedAss.id || existingAssessmentId;
+      const savedGradeDocs: any[] = [];
       for (const g of grades) {
         if (g.score !== null) {
-          await saveGrade({
+          const gradePayload: any = {
             id: `${assId}_${g.uid}`,
             tenantId: activeTenant?.id,
             className: selectedClass,
@@ -2698,11 +2779,21 @@ function NilaiPanel({ profile, frozen }: any) {
             assessmentId: assId!,
             score: Number(g.score),
             date: todayIso,
-          } as any);
+          };
+          await saveGrade(gradePayload);
+          savedGradeDocs.push(gradePayload);
         }
       }
 
       setExistingAssessmentId(assId || null);
+      setAllClassSubjectAssessments((prev) => {
+        const next = prev.filter((a) => a.id !== assId);
+        return [...next, { ...assessmentData, id: assId }];
+      });
+      setAllClassSubjectGrades((prev) => {
+        const next = prev.filter((g) => g.assessmentId !== assId);
+        return [...next, ...savedGradeDocs];
+      });
       setExamAlerts((prev) => prev.filter((a) => !(a.subject === effectiveSubject && a.className === selectedClass)));
       alert(`Nilai ${effectiveSubject} Kelas ${selectedClass} berhasil disimpan & difinalisasi!`);
     } catch (e: any) {
@@ -2775,6 +2866,63 @@ function NilaiPanel({ profile, frozen }: any) {
     const remedial = values.length - passed;
     return { avg, max, min, passed, remedial, count: values.length };
   }, [grades, kkm]);
+
+  const raportDescRows = useMemo(() => {
+    if (!effectiveSubject) return [];
+    return grades.map((st) => {
+      const computed = computeStudentSubjectRaport({
+        studentId: st.uid,
+        subject: effectiveSubject,
+        assessments: allClassSubjectAssessments,
+        grades: allClassSubjectGrades,
+        protaDoc,
+        kktp: kkm,
+        teacherDescriptionOverride: descOverrides[st.uid],
+      });
+      return {
+        uid: st.uid,
+        name: st.name,
+        nisn: st.nisn,
+        computed,
+      };
+    });
+  }, [grades, effectiveSubject, allClassSubjectAssessments, allClassSubjectGrades, protaDoc, kkm, descOverrides]);
+
+  const handleSaveRaportDescriptions = async () => {
+    if (frozen || !selectedClass || !effectiveSubject) return;
+    setSavingDesc(true);
+    setDescSavedMsg('');
+    try {
+      const tenantKey = activeTenant?.id || 'default';
+      const safeSubj = effectiveSubject.replace(/[^a-zA-Z0-9]+/g, '_');
+      for (const row of raportDescRows) {
+        const text = (descOverrides[row.uid] ?? row.computed?.description ?? '').trim();
+        if (!text) continue;
+        const docId = `${tenantKey}_${selectedClass}_${safeSubj}_${row.uid}`;
+        await setDoc(
+          doc(db, 'raport_subject_overrides', docId),
+          {
+            id: docId,
+            tenantId: activeTenant?.id || null,
+            className: selectedClass,
+            subject: effectiveSubject,
+            studentId: row.uid,
+            studentName: row.name,
+            teacherId: profile.uid,
+            description: text,
+            updatedAt: Date.now(),
+          },
+          { merge: true }
+        );
+      }
+      setDescSavedMsg('Deskripsi capaian kompetensi berhasil disimpan ke E-Raport Wali Kelas.');
+    } catch (e) {
+      console.error('Error saving raport descriptions:', e);
+      alert('Gagal menyimpan deskripsi capaian kompetensi.');
+    } finally {
+      setSavingDesc(false);
+    }
+  };
 
   const handleDownloadTemplate = () => {
     if (grades.length === 0) return;
@@ -2908,6 +3056,55 @@ function NilaiPanel({ profile, frozen }: any) {
       </div>
 
       <div className="bg-white border border-gray-200 rounded-xl overflow-hidden shadow-sm">
+        {/* Tautan Tujuan Pembelajaran (TP) dari Prota/Promes untuk Deskripsi Rapor Otomatis */}
+        <div className="px-4 py-3 bg-indigo-50/50 border-b border-indigo-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex-1 flex flex-col sm:flex-row sm:items-center gap-2">
+            <label className="text-xs font-bold text-indigo-900 whitespace-nowrap">
+              Tautkan TP (Rapor):
+            </label>
+            {protaTpOptions.length > 0 ? (
+              <select
+                value={selectedTpId}
+                onChange={(e) => {
+                  setSelectedTpId(e.target.value);
+                  if (e.target.value) setCustomTpText('');
+                }}
+                disabled={frozen}
+                className="flex-1 border border-indigo-200 rounded-lg px-3 py-1.5 text-xs bg-white text-gray-800 outline-none focus:border-indigo-500"
+              >
+                <option value="">-- Pilih Tujuan Pembelajaran (TP) dari Prota/Promes --</option>
+                {protaTpOptions.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.semester ? `[${opt.semester}] ` : ''}
+                    {opt.label.length > 110 ? `${opt.label.slice(0, 110)}...` : opt.label}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                type="text"
+                value={customTpText}
+                onChange={(e) => setCustomTpText(e.target.value)}
+                disabled={frozen}
+                placeholder="Isi ringkasan TP penilaian ini (atau susun Prota/Promes agar TP muncul otomatis)..."
+                className="flex-1 border border-indigo-200 rounded-lg px-3 py-1.5 text-xs bg-white text-gray-800 outline-none focus:border-indigo-500"
+              />
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowRaportDesc((prev) => !prev)}
+            className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors whitespace-nowrap ${
+              showRaportDesc
+                ? 'bg-indigo-600 text-white border-indigo-600'
+                : 'bg-white text-indigo-700 border-indigo-200 hover:bg-indigo-50'
+            }`}
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>{showRaportDesc ? 'Tutup Deskripsi Rapor' : 'Deskripsi Rapor (TP Tertinggi/Terendah)'}</span>
+          </button>
+        </div>
+
         <div className="p-4 bg-gray-50 border-b border-gray-200 flex flex-wrap justify-between items-center gap-3">
           <h4 className="text-sm font-semibold text-gray-700 flex items-center">
             <Award className="w-4 h-4 mr-2 text-blue-600" />
@@ -3065,6 +3262,80 @@ function NilaiPanel({ profile, frozen }: any) {
           </button>
         </div>
       </div>
+
+      {/* Pratinjau & Editor Deskripsi Capaian Kompetensi Mapel (Otomatis dari TP Tertinggi & Terendah) */}
+      {showRaportDesc && (
+        <div className="bg-white border border-indigo-200 rounded-xl overflow-hidden shadow-sm">
+          <div className="p-4 bg-indigo-50 border-b border-indigo-100 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h4 className="text-sm font-bold text-indigo-950">
+                Capaian Kompetensi Rapor — {effectiveSubject} ({selectedClass})
+              </h4>
+              <p className="text-xs text-indigo-800/80">
+                Disusun otomatis dari TP dengan nilai tertinggi &amp; terendah ({allClassSubjectAssessments.length} penilaian tersimpan). Edit bila perlu lalu simpan.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleSaveRaportDescriptions}
+              disabled={savingDesc || frozen}
+              className="inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold px-4 py-2 rounded-lg"
+            >
+              <CheckSquare className="w-3.5 h-3.5" />
+              <span>{savingDesc ? 'Menyimpan...' : 'Simpan Deskripsi ke Rapor'}</span>
+            </button>
+          </div>
+          {descSavedMsg && (
+            <div className="px-4 py-2 bg-emerald-50 border-b border-emerald-200 text-xs font-semibold text-emerald-800">
+              {descSavedMsg}
+            </div>
+          )}
+          <div className="divide-y divide-gray-100">
+            {raportDescRows.map((row) => (
+              <div key={row.uid} className="p-4 grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
+                <div className="md:col-span-4 space-y-1">
+                  <div className="font-semibold text-sm text-gray-900">{row.name}</div>
+                  {row.computed ? (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 font-bold">
+                        Nilai Akhir: {row.computed.finalScore}
+                      </span>
+                      {row.computed.highestTp && (
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">
+                          Tertinggi: {row.computed.highestTp.avgScore}
+                        </span>
+                      )}
+                      {row.computed.lowestTp &&
+                        row.computed.lowestTp.tpId !== row.computed.highestTp?.tpId && (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-800">
+                            Terendah: {row.computed.lowestTp.avgScore}
+                          </span>
+                        )}
+                    </div>
+                  ) : (
+                    <span className="text-xs text-gray-400">Belum ada nilai tersimpan</span>
+                  )}
+                </div>
+                <div className="md:col-span-8">
+                  <textarea
+                    rows={2}
+                    disabled={frozen || !row.computed}
+                    value={descOverrides[row.uid] ?? row.computed?.description ?? ''}
+                    onChange={(e) =>
+                      setDescOverrides((prev) => ({
+                        ...prev,
+                        [row.uid]: e.target.value,
+                      }))
+                    }
+                    placeholder="Simpan minimal 1 penilaian untuk membentuk deskripsi capaian otomatis..."
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-xs text-gray-800 outline-none focus:border-indigo-500 disabled:bg-gray-50"
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
