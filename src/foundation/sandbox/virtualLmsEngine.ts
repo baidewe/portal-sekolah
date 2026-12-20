@@ -38,6 +38,11 @@ export interface VirtualLmsHost {
   }): void;
 }
 
+import {
+  normalizeAssignmentMetadata,
+  validateStudentSubmissionLinks,
+} from '../../domains/academic/lmsAssignmentUtils';
+
 const COL_ROOMS = '__virtual_lms_rooms';
 const COL_MATERIALS = '__virtual_lms_materials';
 const COL_ASSIGNMENTS = '__virtual_lms_assignments';
@@ -497,6 +502,7 @@ export async function handleVirtualLmsRequest(
             title: a.title,
             description: a.description || '',
             assignmentType: a.assignmentType,
+            metadata: a.metadata || {},
             dueDate: a.dueDate || null,
             maxScore: a.maxScore || 100,
             questionCount: Array.isArray(a.questions) ? a.questions.length : 0,
@@ -544,6 +550,7 @@ export async function handleVirtualLmsRequest(
           title: a.title,
           description: a.description || '',
           assignmentType: a.assignmentType,
+          metadata: a.metadata || {},
           dueDate: a.dueDate || null,
           maxScore: a.maxScore || 100,
           questionCount: Array.isArray(a.questions) ? a.questions.length : 0,
@@ -633,6 +640,17 @@ export async function handleVirtualLmsRequest(
       correctAnswer: String(q.correctAnswer || '').trim(),
       points: Number(q.points || 10),
     }));
+    const normalizedMeta = normalizeAssignmentMetadata(body?.metadata);
+    const rubricSum =
+      Array.isArray(normalizedMeta.rubricCriteria) && normalizedMeta.rubricCriteria.length > 0
+        ? normalizedMeta.rubricCriteria.reduce((acc, c) => acc + Math.max(1, Number(c.maxPoints || 0)), 0)
+        : 0;
+    const computedMax =
+      questions.length > 0
+        ? questions.reduce((acc: number, q: any) => acc + Math.max(1, Number(q.points || 10)), 0)
+        : rubricSum > 0
+          ? rubricSum
+          : Number(body?.maxScore || 100);
     const assDoc = {
       id,
       tenantId,
@@ -643,8 +661,9 @@ export async function handleVirtualLmsRequest(
       title: String(body?.title || 'Tugas').trim(),
       description: String(body?.description || '').trim(),
       assignmentType: body?.assignmentType || 'quiz',
+      metadata: normalizedMeta,
       dueDate: body?.dueDate || null,
-      maxScore: Number(body?.maxScore || 100),
+      maxScore: computedMax,
       questions,
       syncedAssessmentId: null,
       createdAt: Date.now(),
@@ -793,6 +812,7 @@ export async function handleVirtualLmsRequest(
           title: ass.title,
           description: ass.description,
           assignmentType: ass.assignmentType,
+          metadata: ass.metadata || {},
           dueDate: ass.dueDate,
           maxScore: Number(ass.maxScore || 100),
           syncedAssessmentId: ass.syncedAssessmentId || null,
@@ -811,6 +831,18 @@ export async function handleVirtualLmsRequest(
     if (!ass) return jsonResponse({ success: false, error: 'Tugas tidak ditemukan.' }, 404);
 
     const qs: any[] = Array.isArray(ass.questions) ? ass.questions : [];
+    const linkCheck = validateStudentSubmissionLinks({
+      assignmentType: String(ass.assignmentType || 'task'),
+      metadata: ass.metadata || {},
+      attachmentUrl: body?.attachmentUrl,
+      videoLinkUrl: body?.submissionMetadata?.videoLinkUrl,
+      textResponse: body?.textResponse,
+      hasQuestions: qs.length > 0,
+    });
+    if (!linkCheck.ok) {
+      return jsonResponse({ success: false, error: linkCheck.error }, 400);
+    }
+
     const rawAns: any[] = Array.isArray(body?.answers) ? body.answers : [];
     const ansByQ = new Map<string, string>();
     rawAns.forEach((a) => {
@@ -819,7 +851,7 @@ export async function handleVirtualLmsRequest(
 
     let earnedTotal = 0;
     let totalPoints = 0;
-    let hasEssay = ass.assignmentType === 'task';
+    let hasEssay = ass.assignmentType === 'task' || ass.assignmentType === 'project';
     const evaluatedAnswers = qs.map((q) => {
       const pts = Number(q.points || 10);
       totalPoints += pts;
@@ -851,6 +883,7 @@ export async function handleVirtualLmsRequest(
       studentName: actor.name,
       textResponse: String(body?.textResponse || ''),
       attachmentUrl: String(body?.attachmentUrl || ''),
+      metadata: body?.submissionMetadata && typeof body.submissionMetadata === 'object' ? body.submissionMetadata : {},
       autoScore,
       finalScore,
       maxScore,
@@ -889,6 +922,7 @@ export async function handleVirtualLmsRequest(
         title: ass.title,
         maxScore: ass.maxScore || 100,
         assignmentType: ass.assignmentType,
+        metadata: ass.metadata || {},
       },
       questions: (ass.questions || []).map((q: any) => ({
         id: q.id,
@@ -909,12 +943,17 @@ export async function handleVirtualLmsRequest(
     if (!sub) return jsonResponse({ success: false, error: 'Pengumpulan tidak ditemukan.' }, 404);
     const maxS = Number(sub.maxScore || 100);
     const parsedScore = Math.max(0, Math.min(maxS, Number(body?.finalScore || 0)));
+    const existingMeta = sub.metadata && typeof sub.metadata === 'object' ? { ...sub.metadata } : {};
+    if (body?.rubricScores && typeof body.rubricScores === 'object') {
+      existingMeta.rubricScores = body.rubricScores;
+    }
     await host.setDoc(
       COL_SUBMISSIONS,
       subId,
       {
         finalScore: parsedScore,
         teacherFeedback: body?.teacherFeedback ? String(body.teacherFeedback).trim() : '',
+        metadata: existingMeta,
         status: 'graded',
         gradedAt: Date.now(),
         gradedBy: actor.uid,
@@ -922,6 +961,61 @@ export async function handleVirtualLmsRequest(
       { merge: true }
     );
     return jsonResponse({ success: true, finalScore: parsedScore });
+  }
+
+  // 12B. POST /api/lms/submissions/:submissionId/promote-portfolio
+  const promoteMatch = pathname.match(/^\/api\/lms\/submissions\/([^/]+)\/promote-portfolio$/);
+  if (method === 'POST' && promoteMatch) {
+    const subId = decodeURIComponent(promoteMatch[1]);
+    const tables = host.getTables();
+    const sub = tables[COL_SUBMISSIONS]?.[subId];
+    if (!sub) return jsonResponse({ success: false, error: 'Pengumpulan tidak ditemukan.' }, 404);
+    const ass = tables[COL_ASSIGNMENTS]?.[sub.assignmentId];
+    const now = Date.now();
+    const existingProfile = tables['student_talent_profiles']?.[sub.studentId] || {};
+    const portfolios: any[] = Array.isArray(existingProfile.portfolios) ? existingProfile.portfolios : [];
+    const pfId = `pf_lms_${subId}`;
+    const newEntry = {
+      id: pfId,
+      title: `${ass?.title || 'Proyek LMS'} (${ass?.subject || ''})`,
+      category: ass?.assignmentType === 'project' ? 'Proyek PjBL' : 'Karya Tugas LMS',
+      level: 'Sekolah',
+      year: String(new Date().getFullYear()),
+      description:
+        sub.metadata?.reflectionNote ||
+        sub.teacherFeedback ||
+        `Karya unggulan (Nilai: ${sub.finalScore ?? '-'}/${sub.maxScore || 100}).`,
+      linkUrl: sub.attachmentUrl || sub.metadata?.videoLinkUrl || undefined,
+      verifiedStatus: 'verified',
+      verifiedBy: actor.name,
+      verifiedAt: now,
+    };
+    await host.setDoc(
+      'student_talent_profiles',
+      sub.studentId,
+      {
+        id: sub.studentId,
+        tenantId,
+        studentId: sub.studentId,
+        studentName: sub.studentName || existingProfile.studentName || 'Siswa',
+        className: ass?.className || existingProfile.className || '',
+        interestClusters: Array.isArray(existingProfile.interestClusters) ? existingProfile.interestClusters : [],
+        strengthsNote: existingProfile.strengthsNote || '',
+        preferredElectives: Array.isArray(existingProfile.preferredElectives) ? existingProfile.preferredElectives : [],
+        careerGoal: existingProfile.careerGoal || 'Masih Eksplorasi Minat',
+        careerDetail: existingProfile.careerDetail || '',
+        portfolios: [newEntry, ...portfolios.filter((p) => p?.id !== pfId)],
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+    await host.setDoc(
+      COL_SUBMISSIONS,
+      subId,
+      { metadata: { ...(sub.metadata || {}), promotedToPortfolio: true } },
+      { merge: true }
+    );
+    return jsonResponse({ success: true, portfolioId: pfId, message: 'Mode Virtual: Karya berhasil ditambahkan ke Portofolio Terverifikasi siswa!' });
   }
 
   // 13. POST /api/lms/assignments/:assignmentId/sync-grades -> writes to virtual `academic_assessments` & `academic_grades`!
@@ -943,17 +1037,22 @@ export async function handleVirtualLmsRequest(
     const assessmentId = ass.syncedAssessmentId || `lms_ass_${assId}`;
     const maxS = Math.max(1, Number(ass.maxScore || 100));
 
+    const assMeta = ass.metadata || {};
     await host.setDoc('academic_assessments', assessmentId, {
       id: assessmentId,
       tenantId,
       teacherId: ass.teacherId,
       className: ass.className,
       subject: ass.subject,
-      type: 'Formatif',
+      type: ass.assignmentType === 'project' ? 'Proyek (PjBL)' : 'Formatif',
       title: `[LMS] ${ass.title}`,
       date: todayStr,
       source: 'lms',
       lmsAssignmentId: assId,
+      ...(assMeta.tpId ? { tpId: assMeta.tpId } : {}),
+      ...(assMeta.tpText ? { tpText: assMeta.tpText } : {}),
+      ...(assMeta.tpBab ? { tpBab: assMeta.tpBab } : {}),
+      ...(assMeta.jpWeight ? { jpWeight: assMeta.jpWeight } : {}),
       createdAt: now,
       updatedAt: now,
     });

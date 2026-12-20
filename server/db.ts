@@ -254,6 +254,22 @@ export async function initDatabase(): Promise<void> {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
+  // Safe idempotent additive columns for rich LMS tasks (LKS/Screenshot, PjBL Rubric, TP link, Drive submission metadata)
+  try {
+    await db.query(`ALTER TABLE lms_assignments ADD COLUMN metadata_json LONGTEXT NULL`);
+  } catch (err: any) {
+    if (err?.code !== 'ER_DUP_FIELDNAME') {
+      console.warn('[db] lms_assignments metadata_json check:', err?.message || err);
+    }
+  }
+  try {
+    await db.query(`ALTER TABLE lms_submissions ADD COLUMN metadata_json LONGTEXT NULL`);
+  } catch (err: any) {
+    if (err?.code !== 'ER_DUP_FIELDNAME') {
+      console.warn('[db] lms_submissions metadata_json check:', err?.message || err);
+    }
+  }
+
   // Phase 2 Interactive Book Engine Tables (Additive, Multi-Tenant Isolated)
   await db.query(`
     CREATE TABLE IF NOT EXISTS lms_books (

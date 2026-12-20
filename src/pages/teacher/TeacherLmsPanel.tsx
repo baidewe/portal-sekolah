@@ -23,6 +23,19 @@ import {
 import { useTenant } from '../../foundation/tenant/TenantContext';
 import { getTeacherDocumentsResult } from '../../domains/teacher/services';
 import type { BookSummary } from '../../components/lms-book/types';
+import { collection, getDocs, query, where } from 'firebase/firestore';
+import { db } from '../../lib/firebase';
+import { extractProtaTpOptions } from '../../domains/academic/raportUtils';
+import {
+  DEFAULT_PROJECT_RUBRIC,
+  computeRubricTotal,
+  isGoogleDriveUrl,
+  type LmsAssignmentMetadata,
+  type LmsAssignmentType,
+  type LmsRubricCriterion,
+  type LmsSubmissionMode,
+  type LmsWorkMode,
+} from '../../domains/academic/lmsAssignmentUtils';
 
 const BookEditorStudioModal = React.lazy(
   () => import('../../components/lms-book/BookEditorStudioModal')
@@ -105,10 +118,21 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
   const [assForm, setAssForm] = useState({
     title: '',
     description: '',
-    assignmentType: 'quiz' as 'task' | 'quiz' | 'mixed',
+    assignmentType: 'quiz' as LmsAssignmentType,
     dueDate: '',
     maxScore: 100,
+    submissionMode: 'drive_link' as LmsSubmissionMode,
+    workMode: 'individual' as LmsWorkMode,
+    lksReference: '',
+    promptAttachmentUrl: '',
+    promptAttachmentType: 'drive' as 'drive' | 'image' | 'link',
+    selectedTpId: '',
   });
+  const [rubricCriteria, setRubricCriteria] = useState<LmsRubricCriterion[]>(DEFAULT_PROJECT_RUBRIC);
+  const [roomTpOptions, setRoomTpOptions] = useState<
+    Array<{ id: string; bab: string; tp: string; jp: number; label: string }>
+  >([]);
+  const [uploadingPromptImg, setUploadingPromptImg] = useState(false);
   const [questions, setQuestions] = useState<QuestionDraft[]>([]);
   const [savingAss, setSavingAss] = useState(false);
 
@@ -116,8 +140,11 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
   const [gradingAssId, setGradingAssId] = useState<string | null>(null);
   const [gradingData, setGradingData] = useState<any>(null);
   const [loadingSubs, setLoadingSubs] = useState(false);
-  const [gradeInputs, setGradeInputs] = useState<Record<string, { score: string; feedback: string }>>({});
+  const [gradeInputs, setGradeInputs] = useState<
+    Record<string, { score: string; feedback: string; rubricScores?: Record<string, number> }>
+  >({});
   const [savingGradeId, setSavingGradeId] = useState<string | null>(null);
+  const [promotingSubId, setPromotingSubId] = useState<string | null>(null);
   const [syncingAssId, setSyncingAssId] = useState<string | null>(null);
 
   const loadRooms = async () => {
@@ -395,20 +422,168 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
     ]);
   };
 
+  // Load Prota/Promes TP options when opening the Create Assignment modal for the active room
+  useEffect(() => {
+    if (!showAssignmentModal || !roomDetail?.room) return;
+    let active = true;
+    const loadTps = async () => {
+      try {
+        const cls = String(roomDetail.room.className || '').trim();
+        const subj = String(roomDetail.room.subject || '').trim().toLowerCase();
+        const snap = await getDocs(
+          query(collection(db, 'prota_promes'), where('className', '==', cls))
+        ).catch(() => null);
+        if (!active || !snap) return;
+        const matchedDoc = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) }))
+          .find(
+            (p) =>
+              (!tenantId || !p.tenantId || p.tenantId === tenantId) &&
+              String(p.subject || '').trim().toLowerCase() === subj
+          );
+        const opts = matchedDoc ? extractProtaTpOptions(matchedDoc) : [];
+        setRoomTpOptions(opts);
+      } catch {
+        if (active) setRoomTpOptions([]);
+      }
+    };
+    loadTps();
+    return () => {
+      active = false;
+    };
+  }, [showAssignmentModal, roomDetail?.room?.className, roomDetail?.room?.subject, tenantId]);
+
+  // Client-side image compression (< 150 KB JPEG) for teacher prompt screenshot/LKS photo
+  const compressAndUploadPromptImage = async (file: File) => {
+    if (!file || !file.type.startsWith('image/')) {
+      alert('Pilih file gambar (PNG/JPG/WebP) untuk lampiran foto soal.');
+      return;
+    }
+    setUploadingPromptImg(true);
+    try {
+      const dataUrl: string = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Gagal membaca file gambar.'));
+        reader.readAsDataURL(file);
+      });
+      const blob: Blob = await new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => {
+          const maxDim = 1280;
+          let w = img.width;
+          let h = img.height;
+          if (w > maxDim || h > maxDim) {
+            if (w >= h) {
+              h = Math.round((h * maxDim) / w);
+              w = maxDim;
+            } else {
+              w = Math.round((w * maxDim) / h);
+              h = maxDim;
+            }
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          ctx?.drawImage(img, 0, 0, w, h);
+          canvas.toBlob(
+            (b) => (b ? resolve(b) : reject(new Error('Gagal kompresi gambar.'))),
+            'image/jpeg',
+            0.78
+          );
+        };
+        img.onerror = () => reject(new Error('Gambar tidak valid.'));
+        img.src = dataUrl;
+      });
+      const formData = new FormData();
+      formData.append('file', blob, `soal_${Date.now()}.jpg`);
+      formData.append('path', `lms-prompts/${tenantId || 'default'}/${profile?.uid || 'teacher'}/${Date.now()}.jpg`);
+      const res = await fetch('/api/storage/upload', {
+        method: 'POST',
+        credentials: 'include',
+        body: formData,
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success || !json?.url) {
+        throw new Error(json?.error || 'Gagal mengunggah foto soal.');
+      }
+      setAssForm((p) => ({
+        ...p,
+        promptAttachmentUrl: json.url,
+        promptAttachmentType: 'image',
+      }));
+    } catch (err: any) {
+      alert(err?.message || 'Gagal mengunggah gambar soal.');
+    } finally {
+      setUploadingPromptImg(false);
+    }
+  };
+
+  const handlePromptPaste = (e: React.ClipboardEvent) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].type.startsWith('image/')) {
+        const file = items[i].getAsFile();
+        if (file) {
+          e.preventDefault();
+          void compressAndUploadPromptImage(file);
+        }
+        break;
+      }
+    }
+  };
+
   const handleSaveAssignment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeRoomId || !assForm.title.trim()) return;
     setSavingAss(true);
     try {
+      const chosenTp = roomTpOptions.find((t) => t.id === assForm.selectedTpId);
+      const metadata: LmsAssignmentMetadata = {
+        ...(assForm.assignmentType === 'task' || assForm.assignmentType === 'project'
+          ? {
+              submissionMode: assForm.submissionMode,
+              workMode: assForm.assignmentType === 'project' ? assForm.workMode : 'individual',
+            }
+          : {}),
+        ...(assForm.lksReference.trim() ? { lksReference: assForm.lksReference.trim() } : {}),
+        ...(assForm.promptAttachmentUrl.trim()
+          ? {
+              promptAttachmentUrl: assForm.promptAttachmentUrl.trim(),
+              promptAttachmentType: isGoogleDriveUrl(assForm.promptAttachmentUrl)
+                ? 'drive'
+                : assForm.promptAttachmentType,
+            }
+          : {}),
+        ...(assForm.assignmentType === 'project' && rubricCriteria.length > 0
+          ? { rubricCriteria }
+          : {}),
+        ...(chosenTp
+          ? {
+              tpId: chosenTp.id,
+              tpText: chosenTp.tp,
+              tpBab: chosenTp.bab,
+              jpWeight: chosenTp.jp,
+            }
+          : {}),
+      };
+
+      const isQuestionBased = assForm.assignmentType === 'quiz' || assForm.assignmentType === 'mixed';
       const res = await fetch(`/api/lms/rooms/${encodeURIComponent(activeRoomId)}/assignments`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({
           tenantId,
-          ...assForm,
+          title: assForm.title,
+          description: assForm.description,
+          assignmentType: assForm.assignmentType,
+          maxScore: assForm.maxScore,
           dueDate: assForm.dueDate ? new Date(`${assForm.dueDate}T23:59:00`).getTime() : null,
-          questions: assForm.assignmentType === 'task' ? [] : questions,
+          questions: isQuestionBased ? questions : [],
+          metadata,
         }),
       });
       const json = await res.json().catch(() => null);
@@ -417,7 +592,20 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
         return;
       }
       setShowAssignmentModal(false);
-      setAssForm({ title: '', description: '', assignmentType: 'quiz', dueDate: '', maxScore: 100 });
+      setAssForm({
+        title: '',
+        description: '',
+        assignmentType: 'quiz',
+        dueDate: '',
+        maxScore: 100,
+        submissionMode: 'drive_link',
+        workMode: 'individual',
+        lksReference: '',
+        promptAttachmentUrl: '',
+        promptAttachmentType: 'drive',
+        selectedTpId: '',
+      });
+      setRubricCriteria(DEFAULT_PROJECT_RUBRIC);
       setQuestions([]);
       await loadRoomDetail(activeRoomId);
       loadRooms();
@@ -453,11 +641,15 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
       const json = await res.json().catch(() => null);
       if (res.ok && json?.success) {
         setGradingData(json);
-        const initInputs: Record<string, { score: string; feedback: string }> = {};
+        const initInputs: Record<
+          string,
+          { score: string; feedback: string; rubricScores?: Record<string, number> }
+        > = {};
         (json.submissions || []).forEach((s: any) => {
           initInputs[s.id] = {
             score: s.finalScore != null ? String(s.finalScore) : String(s.autoScore || 0),
             feedback: s.teacherFeedback || '',
+            rubricScores: s.metadata?.rubricScores || {},
           };
         });
         setGradeInputs(initInputs);
@@ -483,6 +675,7 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
           tenantId,
           finalScore: Number(inp.score),
           teacherFeedback: inp.feedback,
+          rubricScores: inp.rubricScores,
         }),
       });
       const json = await res.json().catch(() => null);
@@ -495,6 +688,31 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
       loadRooms();
     } finally {
       setSavingGradeId(null);
+    }
+  };
+
+  const handlePromoteToPortfolio = async (subId: string) => {
+    if (frozen || promotingSubId) return;
+    setPromotingSubId(subId);
+    try {
+      const res = await fetch(
+        `/api/lms/submissions/${encodeURIComponent(subId)}/promote-portfolio`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ tenantId }),
+        }
+      );
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        alert(json?.error || 'Gagal menambahkan ke portofolio siswa.');
+        return;
+      }
+      alert(json.message || 'Karya berhasil masuk ke Portofolio Terverifikasi siswa!');
+      if (gradingAssId) await openGradingModal(gradingAssId);
+    } finally {
+      setPromotingSubId(null);
     }
   };
 
@@ -1472,7 +1690,7 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <form onSubmit={handleSaveAssignment} className="p-5 overflow-y-auto space-y-4">
+            <form onSubmit={handleSaveAssignment} onPaste={handlePromptPaste} className="p-5 overflow-y-auto space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-gray-700 mb-1">Judul Tugas / Kuis *</label>
@@ -1481,7 +1699,13 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
                     required
                     value={assForm.title}
                     onChange={(e) => setAssForm((p) => ({ ...p, title: e.target.value }))}
-                    placeholder="Contoh: Kuis Formatif Bab 2"
+                    placeholder={
+                      assForm.assignmentType === 'project'
+                        ? 'Contoh: Proyek Roket Air / Jembatan Archimedes'
+                        : assForm.assignmentType === 'task'
+                          ? 'Contoh: Latihan LKS Bab 2 Hal. 24'
+                          : 'Contoh: Kuis Formatif Bab 2'
+                    }
                     className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
                   />
                 </div>
@@ -1489,12 +1713,21 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
                   <label className="block text-xs font-semibold text-gray-700 mb-1">Tipe</label>
                   <select
                     value={assForm.assignmentType}
-                    onChange={(e) => setAssForm((p) => ({ ...p, assignmentType: e.target.value as any }))}
+                    onChange={(e) => {
+                      const nextType = e.target.value as LmsAssignmentType;
+                      setAssForm((p) => ({
+                        ...p,
+                        assignmentType: nextType,
+                        submissionMode:
+                          nextType === 'project' ? 'drive_link' : p.submissionMode,
+                      }));
+                    }}
                     className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white"
                   >
                     <option value="quiz">Kuis Soal (Auto-Nilai PG)</option>
-                    <option value="task">Tugas Pengumpulan (Teks / Link / File)</option>
                     <option value="mixed">Campuran (PG + Esai)</option>
+                    <option value="task">Tugas Cepat / LKS / Foto Soal</option>
+                    <option value="project">Tugas Proyek / Praktik (PjBL)</option>
                   </select>
                 </div>
                 <div>
@@ -1506,17 +1739,86 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
                     className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
                   />
                 </div>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">
+                    Tautkan ke TP (Prota/Promes — untuk E-Raport)
+                  </label>
+                  <select
+                    value={assForm.selectedTpId}
+                    onChange={(e) => setAssForm((p) => ({ ...p, selectedTpId: e.target.value }))}
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-xs bg-white"
+                  >
+                    <option value="">-- Opsional (Tanpa Tautan TP) --</option>
+                    {roomTpOptions.map((tp) => (
+                      <option key={tp.id} value={tp.id}>
+                        {tp.label.slice(0, 95)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
                 {assForm.assignmentType === 'task' && (
-                  <div>
-                    <label className="block text-xs font-semibold text-gray-700 mb-1">Skor Maksimal</label>
-                    <input
-                      type="number"
-                      min={1}
-                      value={assForm.maxScore}
-                      onChange={(e) => setAssForm((p) => ({ ...p, maxScore: Number(e.target.value) || 100 }))}
-                      className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
-                    />
-                  </div>
+                  <>
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 mb-1">
+                        Referensi LKS / Buku (Opsional)
+                      </label>
+                      <input
+                        type="text"
+                        value={assForm.lksReference}
+                        onChange={(e) => setAssForm((p) => ({ ...p, lksReference: e.target.value }))}
+                        placeholder="Mis: LKS Fisika Hal. 24 No. 1–5"
+                        className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 mb-1">
+                        Cara Pengumpulan Siswa
+                      </label>
+                      <select
+                        value={assForm.submissionMode}
+                        onChange={(e) =>
+                          setAssForm((p) => ({ ...p, submissionMode: e.target.value as LmsSubmissionMode }))
+                        }
+                        className="w-full border border-gray-300 rounded-lg px-3 py-2 text-xs bg-white"
+                      >
+                        <option value="drive_link">Wajib Link Google Drive (Foto/PDF)</option>
+                        <option value="text_or_drive">Teks Singkat atau Link Google Drive</option>
+                        <option value="offline_class">Kumpulkan Fisik di Kelas (Tanpa Upload)</option>
+                      </select>
+                    </div>
+                  </>
+                )}
+                {assForm.assignmentType === 'project' && (
+                  <>
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 mb-1">Mode Kerja Proyek</label>
+                      <select
+                        value={assForm.workMode}
+                        onChange={(e) =>
+                          setAssForm((p) => ({ ...p, workMode: e.target.value as LmsWorkMode }))
+                        }
+                        className="w-full border border-gray-300 rounded-lg px-3 py-2 text-xs bg-white"
+                      >
+                        <option value="group">Berkelompok (Siswa tulis nama anggota)</option>
+                        <option value="individual">Individu</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 mb-1">
+                        Bukti Pengumpulan Proyek
+                      </label>
+                      <select
+                        value={assForm.submissionMode}
+                        onChange={(e) =>
+                          setAssForm((p) => ({ ...p, submissionMode: e.target.value as LmsSubmissionMode }))
+                        }
+                        className="w-full border border-gray-300 rounded-lg px-3 py-2 text-xs bg-white"
+                      >
+                        <option value="drive_link">Wajib Link Google Drive (Foto/Video Uji Coba)</option>
+                        <option value="offline_class">Demonstrasi Langsung di Kelas (Tanpa Upload)</option>
+                      </select>
+                    </div>
+                  </>
                 )}
               </div>
 
@@ -1526,12 +1828,132 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
                   rows={2}
                   value={assForm.description}
                   onChange={(e) => setAssForm((p) => ({ ...p, description: e.target.value }))}
-                  placeholder="Tuliskan instruksi pengerjaan bagi siswa..."
+                  placeholder={
+                    assForm.assignmentType === 'project'
+                      ? 'Jelaskan alat/bahan, target uji coba (mis: jarak luncur roket air / beban jembatan), dan hal yang difoto/divideokan...'
+                      : 'Tuliskan instruksi pengerjaan bagi siswa...'
+                  }
                   className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm resize-none"
                 />
               </div>
 
-              {assForm.assignmentType !== 'task' && (
+              {/* Prompt attachment (Google Drive link OR Ctrl+V Screenshot / Image Upload) */}
+              {(assForm.assignmentType === 'task' || assForm.assignmentType === 'project') && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-700">
+                      Lampiran Soal / Panduan (Opsional — Tempel Ctrl+V Screenshot atau Link Drive)
+                    </span>
+                    <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-[11px] font-bold text-slate-700 cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      {uploadingPromptImg ? 'Mengompres...' : 'Unggah Foto Soal'}
+                      <input
+                        type="file"
+                        accept="image/*"
+                        disabled={uploadingPromptImg}
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) void compressAndUploadPromptImage(f);
+                        }}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                  <input
+                    type="text"
+                    value={assForm.promptAttachmentUrl}
+                    onChange={(e) =>
+                      setAssForm((p) => ({
+                        ...p,
+                        promptAttachmentUrl: e.target.value,
+                        promptAttachmentType: isGoogleDriveUrl(e.target.value) ? 'drive' : 'link',
+                      }))
+                    }
+                    placeholder="Tempel link Google Drive PDF/Foto soal, atau tekan Ctrl+V screenshot di modal ini..."
+                    className="w-full border border-gray-300 rounded-lg px-3 py-1.5 text-xs bg-white"
+                  />
+                  {assForm.promptAttachmentUrl && assForm.promptAttachmentType === 'image' && (
+                    <div className="relative inline-block">
+                      <img
+                        src={assForm.promptAttachmentUrl}
+                        alt="Pratinjau foto soal"
+                        className="max-h-36 rounded-lg border border-slate-200"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setAssForm((p) => ({ ...p, promptAttachmentUrl: '' }))}
+                        className="absolute -top-2 -right-2 bg-rose-600 text-white rounded-full p-0.5"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Project Rubric Builder */}
+              {assForm.assignmentType === 'project' && (
+                <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-indigo-900">
+                      Rubrik Penilaian Proyek (Total: {rubricCriteria.reduce((s, c) => s + Number(c.maxPoints || 0), 0)} poin)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRubricCriteria((prev) => [
+                          ...prev,
+                          { id: `crit_${Date.now()}`, label: 'Kriteria Tambahan', maxPoints: 10 },
+                        ])
+                      }
+                      className="text-[11px] font-bold text-indigo-700 hover:underline"
+                    >
+                      + Tambah Kriteria
+                    </button>
+                  </div>
+                  <div className="space-y-2">
+                    {rubricCriteria.map((c, idx) => (
+                      <div key={c.id} className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={c.label}
+                          onChange={(e) =>
+                            setRubricCriteria((prev) =>
+                              prev.map((x, i) => (i === idx ? { ...x, label: e.target.value } : x))
+                            )
+                          }
+                          className="flex-1 border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs bg-white"
+                        />
+                        <input
+                          type="number"
+                          min={1}
+                          max={100}
+                          value={c.maxPoints}
+                          onChange={(e) =>
+                            setRubricCriteria((prev) =>
+                              prev.map((x, i) =>
+                                i === idx ? { ...x, maxPoints: Math.max(1, Number(e.target.value) || 1) } : x
+                              )
+                            )
+                          }
+                          className="w-20 border border-gray-300 rounded-lg px-2 py-1.5 text-xs bg-white text-center font-bold"
+                        />
+                        {rubricCriteria.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => setRubricCriteria((prev) => prev.filter((_, i) => i !== idx))}
+                            className="text-gray-400 hover:text-rose-600 p-1"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {(assForm.assignmentType === 'quiz' || assForm.assignmentType === 'mixed') && (
                 <div className="space-y-3 pt-2 border-t border-gray-100">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-bold uppercase text-gray-700">Daftar Soal ({questions.length})</span>
@@ -1701,21 +2123,89 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
                         </span>
                       </div>
 
+                      {sub.metadata?.groupMembers && (
+                        <p className="text-xs text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-lg px-3 py-1.5">
+                          <strong>Anggota Kelompok:</strong> {sub.metadata.groupMembers}
+                        </p>
+                      )}
                       {sub.textResponse && (
                         <div className="bg-white border border-gray-200 rounded-lg p-3 text-xs text-gray-800 whitespace-pre-wrap">
                           {sub.textResponse}
                         </div>
                       )}
-                      {sub.attachmentUrl && (
-                        <a
-                          href={sub.attachmentUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 underline"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" /> Lihat Lampiran Jawaban
-                        </a>
+                      {sub.metadata?.reflectionNote && (
+                        <div className="bg-amber-50/70 border border-amber-200 rounded-lg p-3 text-xs text-amber-950 whitespace-pre-wrap">
+                          <strong className="block mb-0.5 text-amber-800">Refleksi Proyek Siswa:</strong>
+                          {sub.metadata.reflectionNote}
+                        </div>
                       )}
+                      <div className="flex flex-wrap items-center gap-3">
+                        {sub.attachmentUrl && (
+                          <a
+                            href={sub.attachmentUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 border border-blue-200 text-xs font-bold text-blue-700 hover:bg-blue-100"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" /> Buka Link Google Drive Karya
+                          </a>
+                        )}
+                        {sub.metadata?.videoLinkUrl && (
+                          <a
+                            href={sub.metadata.videoLinkUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-50 border border-violet-200 text-xs font-bold text-violet-700 hover:bg-violet-100"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" /> Tonton Video Uji Coba
+                          </a>
+                        )}
+                      </div>
+
+                      {/* Rubric Grading Helper (for PjBL projects with rubricCriteria) */}
+                      {Array.isArray(gradingData?.assignment?.metadata?.rubricCriteria) &&
+                        gradingData.assignment.metadata.rubricCriteria.length > 0 && (
+                          <div className="rounded-lg bg-white border border-indigo-200 p-3 space-y-2">
+                            <p className="text-[11px] font-bold uppercase text-indigo-700">
+                              Penilaian Rubrik Proyek (Otomatis Menjumlah Nilai)
+                            </p>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              {gradingData.assignment.metadata.rubricCriteria.map((crit: LmsRubricCriterion) => {
+                                const rScores = inp.rubricScores || {};
+                                return (
+                                  <div key={crit.id} className="flex items-center justify-between gap-2 text-xs">
+                                    <span className="text-gray-700 truncate">
+                                      {crit.label} (maks {crit.maxPoints})
+                                    </span>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={crit.maxPoints}
+                                      value={rScores[crit.id] ?? ''}
+                                      onChange={(e) => {
+                                        const val = Math.max(0, Math.min(crit.maxPoints, Number(e.target.value) || 0));
+                                        const nextRubric = { ...rScores, [crit.id]: val };
+                                        const sum = computeRubricTotal(
+                                          gradingData.assignment.metadata.rubricCriteria,
+                                          nextRubric
+                                        );
+                                        setGradeInputs((p) => ({
+                                          ...p,
+                                          [sub.id]: {
+                                            ...inp,
+                                            rubricScores: nextRubric,
+                                            score: String(sum.earned),
+                                          },
+                                        }));
+                                      }}
+                                      className="w-16 border border-gray-300 rounded px-2 py-1 text-center font-bold"
+                                    />
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
 
                       {Array.isArray(sub.answers) && sub.answers.length > 0 && (
                         <div className="space-y-1.5">
@@ -1775,6 +2265,28 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
                           {savingGradeId === sub.id ? 'Menyimpan...' : 'Simpan Nilai'}
                         </button>
                       </div>
+
+                      {sub.status === 'graded' &&
+                        (gradingData?.assignment?.assignmentType === 'project' ||
+                          gradingData?.assignment?.assignmentType === 'task') && (
+                          <div className="flex justify-end pt-1">
+                            {sub.metadata?.promotedToPortfolio ? (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full">
+                                <Award className="w-3.5 h-3.5" /> Sudah Masuk Portofolio Siswa
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={promotingSubId === sub.id || frozen}
+                                onClick={() => handlePromoteToPortfolio(sub.id)}
+                                className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-3 py-1 rounded-lg disabled:opacity-50"
+                              >
+                                <Sparkles className="w-3.5 h-3.5" />
+                                {promotingSubId === sub.id ? 'Menyimpan...' : 'Jadikan Portofolio Siswa'}
+                              </button>
+                            )}
+                          </div>
+                        )}
                     </div>
                   );
                 })

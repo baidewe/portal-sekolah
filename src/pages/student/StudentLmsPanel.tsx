@@ -15,6 +15,12 @@ import {
 } from 'lucide-react';
 import { useTenant } from '../../foundation/tenant/TenantContext';
 import type { BookSummary } from '../../components/lms-book/types';
+import {
+  isGoogleDriveUrl,
+  isAllowedProjectVideoUrl,
+  validateStudentSubmissionLinks,
+  type LmsAssignmentMetadata,
+} from '../../domains/academic/lmsAssignmentUtils';
 
 const FlipbookReaderModal = React.lazy(
   () => import('../../components/lms-book/FlipbookReaderModal')
@@ -43,7 +49,9 @@ export default function StudentLmsPanel({ profile }: StudentLmsPanelProps) {
   const [answersMap, setAnswersMap] = useState<Record<string, string>>({});
   const [textResponse, setTextResponse] = useState('');
   const [attachmentUrl, setAttachmentUrl] = useState('');
-  const [uploadingFile, setUploadingFile] = useState(false);
+  const [videoLinkUrl, setVideoLinkUrl] = useState('');
+  const [groupMembers, setGroupMembers] = useState('');
+  const [reflectionNote, setReflectionNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const loadOverview = async () => {
@@ -141,6 +149,9 @@ export default function StudentLmsPanel({ profile }: StudentLmsPanelProps) {
         setAnswersMap(initAns);
         setTextResponse(json.mySubmission?.textResponse || '');
         setAttachmentUrl(json.mySubmission?.attachmentUrl || '');
+        setVideoLinkUrl(json.mySubmission?.metadata?.videoLinkUrl || '');
+        setGroupMembers(json.mySubmission?.metadata?.groupMembers || '');
+        setReflectionNote(json.mySubmission?.metadata?.reflectionNote || '');
       } else {
         alert(json?.error || 'Gagal memuat soal tugas.');
         setActiveAssId(null);
@@ -150,38 +161,24 @@ export default function StudentLmsPanel({ profile }: StudentLmsPanelProps) {
     }
   };
 
-  const handleUploadAnswerFile = async (file: File | undefined) => {
-    if (!file || !profile?.uid) return;
-    if (file.size > 5 * 1024 * 1024) {
-      alert('Ukuran file maksimal 5 MB. Untuk file besar, gunakan tautan Google Drive.');
-      return;
-    }
-    setUploadingFile(true);
-    try {
-      const safeName = file.name.replace(/[^a-zA-Z0-9._\-]/g, '_');
-      const formData = new FormData();
-      formData.append('file', file);
-      formData.append('path', `lms-submissions/${tenantId || 'default'}/${profile.uid}/${Date.now()}_${safeName}`);
-      const res = await fetch('/api/storage/upload', {
-        method: 'POST',
-        credentials: 'include',
-        body: formData,
-      });
-      const json = await res.json().catch(() => null);
-      if (!res.ok || !json?.success || !json?.url) {
-        throw new Error(json?.error || 'Gagal mengunggah berkas jawaban.');
-      }
-      setAttachmentUrl(json.url);
-    } catch (err: any) {
-      alert(err?.message || 'Gagal mengunggah file.');
-    } finally {
-      setUploadingFile(false);
-    }
-  };
-
   const handleSubmitAssignment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeAssId) return;
+    if (!activeAssId || !assDetail?.assignment) return;
+
+    const assMeta: LmsAssignmentMetadata = assDetail.assignment.metadata || {};
+    const check = validateStudentSubmissionLinks({
+      assignmentType: String(assDetail.assignment.assignmentType || 'task'),
+      metadata: assMeta,
+      attachmentUrl,
+      videoLinkUrl,
+      textResponse,
+      hasQuestions: (assDetail.questions || []).length > 0,
+    });
+    if (!check.ok) {
+      alert(check.error || 'Tautan Google Drive belum valid.');
+      return;
+    }
+
     setSubmitting(true);
     try {
       const answers = Object.entries(answersMap).map(([questionId, answerText]) => ({
@@ -194,9 +191,17 @@ export default function StudentLmsPanel({ profile }: StudentLmsPanelProps) {
         credentials: 'include',
         body: JSON.stringify({
           tenantId,
-          textResponse,
+          textResponse:
+            assMeta.submissionMode === 'offline_class' && !textResponse.trim()
+              ? 'Sudah dikerjakan — dikumpulkan secara fisik di kelas.'
+              : textResponse,
           attachmentUrl,
           answers,
+          submissionMetadata: {
+            ...(videoLinkUrl.trim() ? { videoLinkUrl: videoLinkUrl.trim() } : {}),
+            ...(groupMembers.trim() ? { groupMembers: groupMembers.trim() } : {}),
+            ...(reflectionNote.trim() ? { reflectionNote: reflectionNote.trim() } : {}),
+          },
         }),
       });
       const json = await res.json().catch(() => null);
@@ -544,10 +549,63 @@ export default function StudentLmsPanel({ profile }: StudentLmsPanelProps) {
               ) : (
                 <form onSubmit={handleSubmitAssignment} className="space-y-5">
                   {assDetail.assignment.description && (
-                    <div className="bg-blue-50 border border-blue-200 rounded-xl p-3.5 text-xs text-blue-900">
+                    <div className="bg-blue-50 border border-blue-200 rounded-xl p-3.5 text-xs text-blue-900 whitespace-pre-wrap">
                       {assDetail.assignment.description}
                     </div>
                   )}
+
+                  {/* Teacher LKS Reference, Prompt Screenshot/Drive & Project Rubric */}
+                  {assDetail.assignment.metadata?.lksReference && (
+                    <div className="bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2.5 text-xs text-amber-950 font-semibold">
+                      Referensi LKS / Buku: {assDetail.assignment.metadata.lksReference}
+                    </div>
+                  )}
+
+                  {assDetail.assignment.metadata?.promptAttachmentUrl && (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                      <p className="text-[11px] font-bold uppercase text-slate-600">Lampiran Soal / Panduan Guru</p>
+                      {assDetail.assignment.metadata.promptAttachmentType === 'image' ? (
+                        <a
+                          href={assDetail.assignment.metadata.promptAttachmentUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="block"
+                        >
+                          <img
+                            src={assDetail.assignment.metadata.promptAttachmentUrl}
+                            alt="Lampiran soal guru"
+                            className="max-h-72 rounded-lg border border-slate-200 bg-white"
+                          />
+                        </a>
+                      ) : (
+                        <a
+                          href={assDetail.assignment.metadata.promptAttachmentUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-blue-200 text-xs font-bold text-blue-700 hover:bg-blue-50"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" /> Buka Lampiran Soal / Panduan
+                        </a>
+                      )}
+                    </div>
+                  )}
+
+                  {Array.isArray(assDetail.assignment.metadata?.rubricCriteria) &&
+                    assDetail.assignment.metadata.rubricCriteria.length > 0 && (
+                      <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3.5 space-y-1.5">
+                        <p className="text-[11px] font-bold uppercase text-indigo-800">
+                          Kriteria Penilaian Proyek ({assDetail.assignment.metadata.workMode === 'group' ? 'Berkelompok' : 'Individu'})
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs text-indigo-950">
+                          {assDetail.assignment.metadata.rubricCriteria.map((c: any) => (
+                            <div key={c.id} className="flex justify-between bg-white/80 rounded-lg px-2.5 py-1.5 border border-indigo-100">
+                              <span>{c.label}</span>
+                              <span className="font-bold text-indigo-700">{c.maxPoints} poin</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
                   {assDetail.mySubmission?.status === 'graded' && (
                     <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 flex items-center justify-between gap-3">
@@ -630,48 +688,132 @@ export default function StudentLmsPanel({ profile }: StudentLmsPanelProps) {
                     </div>
                   )}
 
-                  {/* Free-text & File attachment for Task type */}
-                  {((assDetail.questions || []).length === 0 || assDetail.assignment.assignmentType === 'task') && (
-                    <div className="space-y-3">
-                      <div>
-                        <label className="block text-xs font-bold text-gray-700 mb-1">Jawaban Tertulis</label>
-                        <textarea
-                          rows={4}
-                          disabled={assDetail.mySubmission?.status === 'graded'}
-                          value={textResponse}
-                          onChange={(e) => setTextResponse(e.target.value)}
-                          placeholder="Tulis jawaban atau ringkasan tugas Anda di sini..."
-                          className="w-full border border-gray-300 rounded-xl p-3 text-sm disabled:bg-gray-100"
-                        />
-                      </div>
-                      <div className="space-y-1.5">
-                        <label className="block text-xs font-bold text-gray-700">
-                          Lampiran Berkas / Tautan Google Drive (Opsional, maks 5 MB)
-                        </label>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 text-xs font-bold cursor-pointer">
-                            <Upload className="w-3.5 h-3.5" />
-                            {uploadingFile ? 'Mengunggah...' : 'Upload Foto/PDF'}
+                  {/* Task / PjBL Submission Form — Strictly Google Drive Link (Zero Server Media Upload) */}
+                  {((assDetail.questions || []).length === 0 ||
+                    assDetail.assignment.assignmentType === 'task' ||
+                    assDetail.assignment.assignmentType === 'project') && (() => {
+                    const meta: LmsAssignmentMetadata = assDetail.assignment.metadata || {};
+                    const isProject = assDetail.assignment.assignmentType === 'project';
+                    const isOffline = meta.submissionMode === 'offline_class';
+                    const isDriveRequired = meta.submissionMode === 'drive_link' || (isProject && !isOffline);
+                    const isGraded = assDetail.mySubmission?.status === 'graded';
+                    const attachInvalid = Boolean(attachmentUrl.trim()) && !isGoogleDriveUrl(attachmentUrl);
+                    const videoInvalid = Boolean(videoLinkUrl.trim()) && !isAllowedProjectVideoUrl(videoLinkUrl);
+
+                    return (
+                      <div className="space-y-3.5">
+                        {isOffline && (
+                          <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3.5 text-xs text-emerald-900">
+                            <strong>Pengumpulan Fisik di Kelas:</strong> Tidak perlu mengunggah file. Setelah selesai mengerjakan di buku/LKS atau di kelas, klik tombol konfirmasi di bawah agar tercatat pada guru.
+                          </div>
+                        )}
+
+                        {isProject && meta.workMode === 'group' && (
+                          <div>
+                            <label className="block text-xs font-bold text-gray-700 mb-1">
+                              Nama Anggota Kelompok
+                            </label>
                             <input
-                              type="file"
-                              accept=".pdf,.jpg,.jpeg,.png,.doc,.docx"
-                              disabled={uploadingFile || assDetail.mySubmission?.status === 'graded'}
-                              onChange={(e) => handleUploadAnswerFile(e.target.files?.[0])}
-                              className="hidden"
+                              type="text"
+                              disabled={isGraded}
+                              value={groupMembers}
+                              onChange={(e) => setGroupMembers(e.target.value)}
+                              placeholder="Contoh: Alya Putri, Bagas Pratama, Dimas Aditya"
+                              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-xs disabled:bg-gray-100"
                             />
-                          </label>
-                          <input
-                            type="text"
-                            disabled={assDetail.mySubmission?.status === 'graded'}
-                            value={attachmentUrl}
-                            onChange={(e) => setAttachmentUrl(e.target.value)}
-                            placeholder="Atau tempel tautan Google Drive / dokumen..."
-                            className="flex-1 min-w-[200px] border border-gray-300 rounded-lg px-3 py-2 text-xs"
-                          />
-                        </div>
+                          </div>
+                        )}
+
+                        {!isOffline && (
+                          <div className="space-y-1.5">
+                            <label className="block text-xs font-bold text-gray-700">
+                              {isProject
+                                ? 'Tautan Google Drive Foto Karya / Laporan Proyek'
+                                : 'Tautan Google Drive Foto / PDF Pekerjaan'}{' '}
+                              {isDriveRequired ? <span className="text-rose-600">*</span> : '(Opsional)'}
+                            </label>
+                            <input
+                              type="url"
+                              required={isDriveRequired && !videoLinkUrl.trim()}
+                              disabled={isGraded}
+                              value={attachmentUrl}
+                              onChange={(e) => setAttachmentUrl(e.target.value)}
+                              placeholder="https://drive.google.com/file/d/... (Wajib link Google Drive)"
+                              className={`w-full border rounded-lg px-3 py-2 text-xs disabled:bg-gray-100 ${
+                                attachInvalid ? 'border-rose-400 bg-rose-50' : 'border-gray-300'
+                              }`}
+                            />
+                            {attachInvalid ? (
+                              <p className="text-[11px] font-semibold text-rose-600">
+                                Tautan harus berasal dari Google Drive (drive.google.com atau docs.google.com).
+                              </p>
+                            ) : (
+                              <p className="text-[11px] text-gray-500">
+                                Unggah foto/dokumen ke Google Drive Anda → pilih <strong>Bagikan (Siapa saja yang memiliki link)</strong> → tempel tautan di sini.
+                              </p>
+                            )}
+                          </div>
+                        )}
+
+                        {isProject && !isOffline && (
+                          <div className="space-y-1.5">
+                            <label className="block text-xs font-bold text-gray-700">
+                              Tautan Video Uji Coba Proyek (Google Drive / YouTube Unlisted — Opsional)
+                            </label>
+                            <input
+                              type="url"
+                              disabled={isGraded}
+                              value={videoLinkUrl}
+                              onChange={(e) => setVideoLinkUrl(e.target.value)}
+                              placeholder="https://drive.google.com/... atau https://youtu.be/..."
+                              className={`w-full border rounded-lg px-3 py-2 text-xs disabled:bg-gray-100 ${
+                                videoInvalid ? 'border-rose-400 bg-rose-50' : 'border-gray-300'
+                              }`}
+                            />
+                            {videoInvalid && (
+                              <p className="text-[11px] font-semibold text-rose-600">
+                                Video proyek wajib memakai tautan Google Drive atau YouTube.
+                              </p>
+                            )}
+                          </div>
+                        )}
+
+                        {isProject ? (
+                          <div>
+                            <label className="block text-xs font-bold text-gray-700 mb-1">
+                              Refleksi Singkat Proyek (Bahan, Kendala Uji Coba &amp; Perbaikan)
+                            </label>
+                            <textarea
+                              rows={3}
+                              disabled={isGraded}
+                              value={reflectionNote}
+                              onChange={(e) => setReflectionNote(e.target.value)}
+                              placeholder="Ceritakan bahan yang dipakai, hasil uji coba (mis: jarak luncur/beban), kendala, dan perbaikan yang dilakukan..."
+                              className="w-full border border-gray-300 rounded-xl p-3 text-xs disabled:bg-gray-100"
+                            />
+                          </div>
+                        ) : (
+                          <div>
+                            <label className="block text-xs font-bold text-gray-700 mb-1">
+                              {isOffline ? 'Catatan Tambahan untuk Guru (Opsional)' : 'Jawaban / Catatan Singkat'}
+                            </label>
+                            <textarea
+                              rows={isOffline ? 2 : 3}
+                              disabled={isGraded}
+                              value={textResponse}
+                              onChange={(e) => setTextResponse(e.target.value)}
+                              placeholder={
+                                isOffline
+                                  ? 'Opsional: catat kendala atau nomor soal yang belum dipahami...'
+                                  : 'Tulis ringkasan jawaban atau keterangan lampiran Google Drive Anda...'
+                              }
+                              className="w-full border border-gray-300 rounded-xl p-3 text-xs disabled:bg-gray-100"
+                            />
+                          </div>
+                        )}
                       </div>
-                    </div>
-                  )}
+                    );
+                  })()}
 
                   <div className="pt-3 border-t border-gray-100 flex justify-end gap-2">
                     <button
@@ -684,11 +826,17 @@ export default function StudentLmsPanel({ profile }: StudentLmsPanelProps) {
                     {assDetail.mySubmission?.status !== 'graded' && (
                       <button
                         type="submit"
-                        disabled={submitting || uploadingFile}
+                        disabled={submitting}
                         className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold disabled:opacity-50"
                       >
                         <Send className="w-3.5 h-3.5" />
-                        {submitting ? 'Mengirim...' : assDetail.mySubmission ? 'Perbarui Jawaban' : 'Kumpulkan Tugas'}
+                        {submitting
+                          ? 'Mengirim...'
+                          : assDetail.assignment.metadata?.submissionMode === 'offline_class'
+                            ? 'Konfirmasi Sudah Dikerjakan'
+                            : assDetail.mySubmission
+                              ? 'Perbarui Jawaban'
+                              : 'Kumpulkan Tugas'}
                       </button>
                     )}
                   </div>

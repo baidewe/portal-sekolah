@@ -3,6 +3,13 @@ import crypto from 'crypto';
 import { RowDataPacket } from 'mysql2/promise';
 import { getDbPool } from './db';
 import { getSessionUser, SessionUser } from './auth';
+import {
+  normalizeAssignmentMetadata,
+  safeParseMetadata,
+  validateStudentSubmissionLinks,
+  type LmsAssignmentMetadata,
+  type LmsSubmissionMetadata,
+} from '../src/domains/academic/lmsAssignmentUtils';
 
 function genId(prefix: string): string {
   return `${prefix}_${crypto.randomBytes(8).toString('hex')}`;
@@ -406,6 +413,7 @@ export function createLmsRouter(): Router {
           className: rm?.class_name || effectiveClass,
           title: a.title,
           assignmentType: a.assignment_type,
+          metadata: safeParseMetadata<LmsAssignmentMetadata>(a.metadata_json),
           dueDate: a.due_date,
           maxScore: a.max_score,
           submissionStatus: sub ? sub.status : 'pending',
@@ -538,6 +546,7 @@ export function createLmsRouter(): Router {
               title: a.title,
               description: a.description,
               assignmentType: a.assignment_type,
+              metadata: safeParseMetadata<LmsAssignmentMetadata>(a.metadata_json),
               dueDate: a.due_date,
               maxScore: a.max_score,
               questionCount: qCountMap.get(a.id) || 0,
@@ -593,6 +602,7 @@ export function createLmsRouter(): Router {
             title: a.title,
             description: a.description,
             assignmentType: a.assignment_type,
+            metadata: safeParseMetadata<LmsAssignmentMetadata>(a.metadata_json),
             dueDate: a.due_date,
             maxScore: a.max_score,
             questionCount: qCountMap.get(a.id) || 0,
@@ -739,7 +749,7 @@ export function createLmsRouter(): Router {
       if (!session) return res.status(401).json({ success: false, error: 'Autentikasi diperlukan.' });
 
       const { roomId } = req.params;
-      const { tenantId, title, description, assignmentType, dueDate, maxScore, questions } = req.body || {};
+      const { tenantId, title, description, assignmentType, dueDate, maxScore, questions, metadata } = req.body || {};
       const info = await resolveUserInfo(session, tenantId);
 
       const [roomRows] = await conn.query<RowDataPacket[]>(
@@ -756,20 +766,27 @@ export function createLmsRouter(): Router {
         return res.status(400).json({ success: false, error: 'Judul tugas/kuis wajib diisi.' });
       }
 
+      const normalizedMeta = normalizeAssignmentMetadata(metadata);
       const qList = Array.isArray(questions) ? questions : [];
+      const rubricSum = Array.isArray(normalizedMeta.rubricCriteria) && normalizedMeta.rubricCriteria.length > 0
+        ? normalizedMeta.rubricCriteria.reduce((acc, c) => acc + Math.max(1, Number(c.maxPoints || 0)), 0)
+        : 0;
       const computedMax =
         qList.length > 0
           ? qList.reduce((acc: number, q: any) => acc + Math.max(1, Number(q.points || 10)), 0)
-          : Math.max(1, Number(maxScore || 100));
+          : rubricSum > 0
+            ? rubricSum
+            : Math.max(1, Number(maxScore || 100));
 
       const assId = genId('asg');
       const now = Date.now();
       const dueTs = dueDate ? (typeof dueDate === 'number' ? dueDate : Date.parse(String(dueDate)) || null) : null;
+      const metaJson = Object.keys(normalizedMeta).length > 0 ? JSON.stringify(normalizedMeta) : null;
 
       await conn.beginTransaction();
       await conn.query(
-        `INSERT INTO lms_assignments (id, tenant_id, room_id, teacher_id, title, description, assignment_type, due_date, max_score, is_published, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+        `INSERT INTO lms_assignments (id, tenant_id, room_id, teacher_id, title, description, assignment_type, due_date, max_score, metadata_json, is_published, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
         [
           assId,
           info.tenantId,
@@ -780,6 +797,7 @@ export function createLmsRouter(): Router {
           String(assignmentType || (qList.length > 0 ? 'quiz' : 'task')),
           dueTs,
           computedMax,
+          metaJson,
           now,
           now,
         ]
@@ -1151,6 +1169,7 @@ export function createLmsRouter(): Router {
           title: ass.title,
           description: ass.description,
           assignmentType: ass.assignment_type,
+          metadata: safeParseMetadata<LmsAssignmentMetadata>(ass.metadata_json),
           dueDate: ass.due_date,
           maxScore: Number(ass.max_score || 100),
           syncedAssessmentId: ass.synced_assessment_id,
@@ -1162,6 +1181,7 @@ export function createLmsRouter(): Router {
               status: mySubmission.status,
               textResponse: mySubmission.text_response,
               attachmentUrl: mySubmission.attachment_url,
+              metadata: safeParseMetadata<LmsSubmissionMetadata>(mySubmission.metadata_json),
               autoScore: Number(mySubmission.auto_score || 0),
               finalScore: mySubmission.final_score != null ? Number(mySubmission.final_score) : null,
               maxScore: Number(mySubmission.max_score || ass.max_score || 100),
@@ -1191,7 +1211,7 @@ export function createLmsRouter(): Router {
       if (!session) return res.status(401).json({ success: false, error: 'Autentikasi diperlukan.' });
 
       const { assignmentId } = req.params;
-      const { tenantId, textResponse, attachmentUrl, answers } = req.body || {};
+      const { tenantId, textResponse, attachmentUrl, answers, submissionMetadata } = req.body || {};
       const info = await resolveUserInfo(session, tenantId);
 
       const [assRows] = await conn.query<RowDataPacket[]>(
@@ -1201,6 +1221,7 @@ export function createLmsRouter(): Router {
       );
       if (assRows.length === 0) return res.status(404).json({ success: false, error: 'Tugas tidak ditemukan.' });
       const ass = assRows[0];
+      const assMeta = safeParseMetadata<LmsAssignmentMetadata>(ass.metadata_json);
 
       const isAllowedStudent = !info.isGraduated && info.isStudent && norm(info.className) === norm(ass.class_name);
       if (!isAllowedStudent && !info.isSchoolAdmin) {
@@ -1223,6 +1244,31 @@ export function createLmsRouter(): Router {
         `SELECT * FROM lms_assignment_questions WHERE assignment_id = ? AND tenant_id = ? ORDER BY order_index ASC`,
         [assignmentId, info.tenantId]
       );
+
+      // Enforce Google Drive link policy (zero student media upload on server disk!)
+      const linkCheck = validateStudentSubmissionLinks({
+        assignmentType: String(ass.assignment_type || 'task'),
+        metadata: assMeta,
+        attachmentUrl,
+        videoLinkUrl: submissionMetadata?.videoLinkUrl,
+        textResponse,
+        hasQuestions: qRows.length > 0,
+      });
+      if (!linkCheck.ok) {
+        return res.status(400).json({ success: false, error: linkCheck.error });
+      }
+
+      const cleanSubMeta: LmsSubmissionMetadata = {};
+      if (typeof submissionMetadata?.videoLinkUrl === 'string' && submissionMetadata.videoLinkUrl.trim()) {
+        cleanSubMeta.videoLinkUrl = submissionMetadata.videoLinkUrl.trim().slice(0, 1000);
+      }
+      if (typeof submissionMetadata?.groupMembers === 'string' && submissionMetadata.groupMembers.trim()) {
+        cleanSubMeta.groupMembers = submissionMetadata.groupMembers.trim().slice(0, 500);
+      }
+      if (typeof submissionMetadata?.reflectionNote === 'string' && submissionMetadata.reflectionNote.trim()) {
+        cleanSubMeta.reflectionNote = submissionMetadata.reflectionNote.trim().slice(0, 2000);
+      }
+      const subMetaJson = Object.keys(cleanSubMeta).length > 0 ? JSON.stringify(cleanSubMeta) : null;
 
       const ansMap = new Map<string, string>();
       if (Array.isArray(answers)) {
@@ -1259,12 +1305,13 @@ export function createLmsRouter(): Router {
       if (existingSubs.length > 0) {
         await conn.query(
           `UPDATE lms_submissions
-           SET status = ?, text_response = ?, attachment_url = ?, auto_score = ?, final_score = ?, max_score = ?, submitted_at = ?, graded_at = ?
+           SET status = ?, text_response = ?, attachment_url = ?, metadata_json = ?, auto_score = ?, final_score = ?, max_score = ?, submitted_at = ?, graded_at = ?
            WHERE id = ?`,
           [
             status,
             textResponse ? String(textResponse).trim() : null,
             attachmentUrl ? String(attachmentUrl).trim() : null,
+            subMetaJson,
             autoScore,
             finalScore,
             Number(ass.max_score || 100),
@@ -1276,8 +1323,8 @@ export function createLmsRouter(): Router {
         await conn.query(`DELETE FROM lms_submission_answers WHERE submission_id = ?`, [subId]);
       } else {
         await conn.query(
-          `INSERT INTO lms_submissions (id, tenant_id, assignment_id, room_id, student_id, student_name, status, text_response, attachment_url, auto_score, final_score, max_score, submitted_at, graded_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO lms_submissions (id, tenant_id, assignment_id, room_id, student_id, student_name, status, text_response, attachment_url, metadata_json, auto_score, final_score, max_score, submitted_at, graded_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             subId,
             info.tenantId,
@@ -1288,6 +1335,7 @@ export function createLmsRouter(): Router {
             status,
             textResponse ? String(textResponse).trim() : null,
             attachmentUrl ? String(attachmentUrl).trim() : null,
+            subMetaJson,
             autoScore,
             finalScore,
             Number(ass.max_score || 100),
@@ -1370,6 +1418,7 @@ export function createLmsRouter(): Router {
             status: s.status,
             textResponse: s.text_response || '',
             attachmentUrl: s.attachment_url || '',
+            metadata: safeParseMetadata<LmsSubmissionMetadata>(s.metadata_json),
             autoScore: Number(s.auto_score || 0),
             manualScore: s.manual_score != null ? Number(s.manual_score) : null,
             finalScore: s.final_score != null ? Number(s.final_score) : null,
@@ -1392,6 +1441,8 @@ export function createLmsRouter(): Router {
         assignment: {
           id: ass.id,
           title: ass.title,
+          assignmentType: ass.assignment_type,
+          metadata: safeParseMetadata<LmsAssignmentMetadata>(ass.metadata_json),
           className: ass.class_name,
           subject: ass.subject,
           maxScore: Number(ass.max_score || 100),
@@ -1418,7 +1469,7 @@ export function createLmsRouter(): Router {
       const session = getSessionUser(req);
       if (!session) return res.status(401).json({ success: false, error: 'Autentikasi diperlukan.' });
       const { submissionId } = req.params;
-      const { tenantId, finalScore, teacherFeedback } = req.body || {};
+      const { tenantId, finalScore, teacherFeedback, rubricScores } = req.body || {};
       const info = await resolveUserInfo(session, tenantId);
       const pool = getDbPool();
 
@@ -1441,17 +1492,107 @@ export function createLmsRouter(): Router {
         return res.status(400).json({ success: false, error: 'Nilai tidak valid.' });
       }
 
+      const existingMeta = safeParseMetadata<LmsSubmissionMetadata>(sub.metadata_json);
+      if (rubricScores && typeof rubricScores === 'object') {
+        existingMeta.rubricScores = rubricScores;
+      }
+      const nextMetaJson = Object.keys(existingMeta).length > 0 ? JSON.stringify(existingMeta) : null;
+
       const now = Date.now();
       await pool.query(
         `UPDATE lms_submissions
-         SET manual_score = ?, final_score = ?, teacher_feedback = ?, status = 'graded', graded_at = ?, graded_by = ?
+         SET manual_score = ?, final_score = ?, teacher_feedback = ?, metadata_json = ?, status = 'graded', graded_at = ?, graded_by = ?
          WHERE id = ?`,
-        [parsedScore, parsedScore, teacherFeedback ? String(teacherFeedback).trim() : null, now, info.uid, submissionId]
+        [parsedScore, parsedScore, teacherFeedback ? String(teacherFeedback).trim() : null, nextMetaJson, now, info.uid, submissionId]
       );
       return res.json({ success: true, finalScore: parsedScore });
     } catch (err) {
       console.error('[lms/submissions/grade] Error:', err);
       return res.status(500).json({ success: false, error: 'Gagal menyimpan nilai siswa.' });
+    }
+  });
+
+  // 9b. TEACHER: PROMOTE STANDOUT LMS SUBMISSION TO STUDENT VERIFIED PORTFOLIO
+  router.post('/submissions/:submissionId/promote-portfolio', async (req: Request, res: Response) => {
+    try {
+      const session = getSessionUser(req);
+      if (!session) return res.status(401).json({ success: false, error: 'Autentikasi diperlukan.' });
+      const { submissionId } = req.params;
+      const { tenantId } = req.body || {};
+      const info = await resolveUserInfo(session, tenantId);
+      const pool = getDbPool();
+
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT s.*, a.title AS ass_title, a.assignment_type, r.teacher_id AS room_teacher_id, r.class_name, r.subject
+         FROM lms_submissions s
+         JOIN lms_assignments a ON a.id = s.assignment_id
+         JOIN lms_rooms r ON r.id = s.room_id
+         WHERE s.id = ? AND s.tenant_id = ? LIMIT 1`,
+        [submissionId, info.tenantId]
+      );
+      if (rows.length === 0) return res.status(404).json({ success: false, error: 'Pengumpulan tidak ditemukan.' });
+      const sub = rows[0];
+      if (sub.room_teacher_id !== info.uid && !info.isCurriculumManager) {
+        return res.status(403).json({ success: false, error: 'Akses ditolak (RBAC).' });
+      }
+
+      const subMeta = safeParseMetadata<LmsSubmissionMetadata>(sub.metadata_json);
+      const now = Date.now();
+      const [tpRows] = await pool.query<RowDataPacket[]>(
+        `SELECT data FROM app_documents WHERE collection_path = 'student_talent_profiles' AND doc_id = ? LIMIT 1`,
+        [sub.student_id]
+      );
+      const existingProfile = tpRows.length > 0 ? safeParseMetadata<any>(tpRows[0].data) : {};
+      const portfolios: any[] = Array.isArray(existingProfile.portfolios) ? existingProfile.portfolios : [];
+      const pfId = `pf_lms_${submissionId}`;
+      const newEntry = {
+        id: pfId,
+        title: `${sub.ass_title} (${sub.subject})`,
+        category: sub.assignment_type === 'project' ? 'Proyek PjBL' : 'Karya Tugas LMS',
+        level: 'Sekolah',
+        year: String(new Date().getFullYear()),
+        description:
+          subMeta.reflectionNote ||
+          sub.teacher_feedback ||
+          `Karya unggulan pada mata pelajaran ${sub.subject} (Nilai: ${sub.final_score ?? '-'}/${sub.max_score || 100}).`,
+        linkUrl: sub.attachment_url || subMeta.videoLinkUrl || undefined,
+        verifiedStatus: 'verified',
+        verifiedBy: info.name,
+        verifiedAt: now,
+      };
+      const mergedPortfolios = [newEntry, ...portfolios.filter((p) => p?.id !== pfId)];
+      const nextProfile = {
+        id: sub.student_id,
+        tenantId: info.tenantId,
+        studentId: sub.student_id,
+        studentName: sub.student_name || existingProfile.studentName || 'Siswa',
+        className: sub.class_name || existingProfile.className || '',
+        interestClusters: Array.isArray(existingProfile.interestClusters) ? existingProfile.interestClusters : [],
+        strengthsNote: existingProfile.strengthsNote || '',
+        preferredElectives: Array.isArray(existingProfile.preferredElectives) ? existingProfile.preferredElectives : [],
+        careerGoal: existingProfile.careerGoal || 'Masih Eksplorasi Minat',
+        careerDetail: existingProfile.careerDetail || '',
+        portfolios: mergedPortfolios,
+        updatedAt: now,
+      };
+
+      await pool.query(
+        `INSERT INTO app_documents (collection_path, doc_id, tenant_id, data, created_at, updated_at)
+         VALUES ('student_talent_profiles', ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE data = VALUES(data), updated_at = VALUES(updated_at)`,
+        [sub.student_id, info.tenantId, JSON.stringify(nextProfile), now, now]
+      );
+
+      subMeta.promotedToPortfolio = true;
+      await pool.query(
+        `UPDATE lms_submissions SET metadata_json = ? WHERE id = ?`,
+        [JSON.stringify(subMeta), submissionId]
+      );
+
+      return res.json({ success: true, portfolioId: pfId, message: 'Karya berhasil ditambahkan ke Portofolio Terverifikasi siswa!' });
+    } catch (err) {
+      console.error('[lms/submissions/promote-portfolio] Error:', err);
+      return res.status(500).json({ success: false, error: 'Gagal menambahkan ke portofolio siswa.' });
     }
   });
 
@@ -1491,17 +1632,22 @@ export function createLmsRouter(): Router {
       const assessmentId = ass.synced_assessment_id || `lms_ass_${assignmentId}`;
       const maxS = Math.max(1, Number(ass.max_score || 100));
 
+      const assMeta = safeParseMetadata<LmsAssignmentMetadata>(ass.metadata_json);
       const assessmentDoc = {
         id: assessmentId,
         tenantId: info.tenantId,
         teacherId: ass.room_teacher_id,
         className: ass.class_name,
         subject: ass.subject,
-        type: 'Formatif',
+        type: ass.assignment_type === 'project' ? 'Proyek (PjBL)' : 'Formatif',
         title: `[LMS] ${ass.title}`,
         date: todayStr,
         source: 'lms',
         lmsAssignmentId: assignmentId,
+        ...(assMeta.tpId ? { tpId: assMeta.tpId } : {}),
+        ...(assMeta.tpText ? { tpText: assMeta.tpText } : {}),
+        ...(assMeta.tpBab ? { tpBab: assMeta.tpBab } : {}),
+        ...(assMeta.jpWeight ? { jpWeight: assMeta.jpWeight } : {}),
         createdAt: now,
         updatedAt: now,
       };
