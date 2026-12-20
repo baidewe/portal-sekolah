@@ -1,6 +1,16 @@
 import { get, set, del } from 'idb-keyval';
 import { DEFAULT_FALLBACK_SANDBOX_DATA } from './defaultSandboxData';
 import { handleVirtualLmsRequest } from './virtualLmsEngine';
+import {
+  buildPrincipalExecutiveSnapshot,
+  serializeExecutiveSnapshotForAi,
+} from '../../domains/academic/principalExecutiveAnalytics';
+import {
+  VALID_PRINCIPAL_SKILLS,
+  buildVirtualPrincipalAiResult,
+  type PrincipalAiReportRecord,
+  type PrincipalAiSkillId,
+} from '../../domains/academic/principalSkillEngine';
 
 export interface VirtualMutationLog {
   id: string;
@@ -1278,6 +1288,207 @@ class VirtualDatabaseEngine {
           });
         }
       }
+
+      // 3e. Virtualize /api/principal/analytics/* against Sandbox tables (Mode Virtual & /demo parity — Lapis 1 & Lapis 2)
+      if (pathname.startsWith('/api/principal/analytics/')) {
+        const jsonResp = (data: any, status = 200) =>
+          new Response(JSON.stringify({ ...data, virtualMode: true }), {
+            status,
+            headers: { 'Content-Type': 'application/json' },
+          });
+
+        const actor = self.getEffectiveActor();
+        const actorRoles = new Set<string>(
+          [actor?.role, ...(Array.isArray(actor?.additionalRoles) ? actor.additionalRoles : [])]
+            .filter(Boolean)
+            .map(String)
+        );
+        const isExecutive =
+          self.publicDemoActive ||
+          actorRoles.has('super_admin') ||
+          actorRoles.has('admin') ||
+          actorRoles.has('principal') ||
+          actorRoles.has('platform_admin') ||
+          actorRoles.has('platform_engineer');
+        if (!isExecutive) {
+          return jsonResp(
+            {
+              success: false,
+              code: 'FORBIDDEN',
+              error: 'Akses ditolak: Ringkasan & Asisten Eksekutif khusus Kepala Sekolah / Admin Sekolah.',
+            },
+            403
+          );
+        }
+
+        const toList = (col: string): any[] =>
+          Object.entries(self.tables[col] || {}).map(([docId, doc]) => ({
+            id: docId,
+            ...(doc || {}),
+          }));
+
+        const buildSandboxSnapshot = (tid: string, rawM?: string) => {
+          const monthYm = rawM && /^\d{4}-\d{2}$/.test(rawM) ? rawM : undefined;
+          const curriculumDocs = toList('curriculum_data');
+          const calDoc =
+            curriculumDocs.find(
+              (d) =>
+                d.id === `academic_calendar_${tid}` ||
+                (String(d.id || '').startsWith('academic_calendar') && d.tenantId === tid)
+            ) ||
+            curriculumDocs.find((d) => String(d.id || '').startsWith('academic_calendar'));
+          const calendarEvents = calDoc && Array.isArray(calDoc.events) ? calDoc.events : [];
+
+          const classesList = toList('classes');
+          let classesCount = classesList.length;
+          if (classesCount === 0) {
+            const masterCfg = curriculumDocs.find(
+              (d) => !String(d.id || '').startsWith('academic_calendar') && Array.isArray(d.classes)
+            );
+            if (masterCfg) classesCount = masterCfg.classes.length;
+          }
+
+          const kbList = toList('curriculum_kb');
+          const kbDoc = kbList.find((d) => d.id === tid || d.tenantId === tid) || kbList[0];
+          const kktpVal = Number(kbDoc?.defaultKktp);
+          const kktpDefault = Number.isFinite(kktpVal) && kktpVal >= 50 && kktpVal <= 100 ? kktpVal : 75;
+
+          const profiles = toList('school_profiles');
+          const tenants = toList('tenants');
+          const schoolProfile =
+            profiles.find((p) => p.id === tid || p.tenantId === tid) || profiles[0];
+          const tenantDoc = tenants.find((t) => t.id === tid || t.tenantId === tid);
+          const schoolName = String(
+            schoolProfile?.schoolName ||
+              schoolProfile?.name ||
+              tenantDoc?.name ||
+              self.snapshotMeta?.schoolName ||
+              'Sekolah Virtual'
+          );
+
+          const snapshot = buildPrincipalExecutiveSnapshot({
+            tenantId: tid,
+            schoolName,
+            monthYm,
+            kktpDefault,
+            users: toList('users'),
+            classesCount,
+            schedules: toList('schedules'),
+            calendarEvents,
+            attendanceLogs: toList('attendance_logs'),
+            teacherDocs: toList('teacher_documents'),
+            teacherAbsences: toList('teacher_absences'),
+            piketLogs: toList('piket_logs'),
+            protaPromes: toList('prota_promes'),
+            lmsBooks: toList('lms_books'),
+            academicAssessments: toList('academic_assessments'),
+            academicGrades: toList('academic_grades'),
+            studentCases: toList('student_cases'),
+            supervisions: [...toList('supervisions'), ...toList('supervision_sessions')],
+            supervisionFollowUps: toList('supervision_follow_ups'),
+            examSchedules: toList('exam_schedules'),
+            payments: toList('payments'),
+            legalDocs: toList('teacher_legal_docs'),
+            admissionRegistrations: toList('admission_registrations'),
+          });
+          const promptPacket = serializeExecutiveSnapshotForAi(snapshot);
+          return {
+            snapshot,
+            promptPacket,
+            promptPacketChars: promptPacket.length,
+            promptPacketTokensEstimate: Math.ceil(promptPacket.length / 4),
+          };
+        };
+
+        if (method === 'GET' && pathname === '/api/principal/analytics/snapshot') {
+          const tenantId = String(
+            searchParams.get('tenantId') || self.snapshotMeta?.tenantId || 'default'
+          ).trim();
+          const rawMonth = String(searchParams.get('month') || '').trim();
+          const computed = buildSandboxSnapshot(tenantId, rawMonth);
+          return jsonResp({ success: true, ...computed });
+        }
+
+        if (method === 'POST' && pathname === '/api/principal/analytics/ai/run') {
+          let body: any = {};
+          try {
+            if (typeof init?.body === 'string') body = JSON.parse(init.body);
+          } catch {
+            // ignore
+          }
+          const skillId = String(body.skillId || '') as PrincipalAiSkillId;
+          if (!VALID_PRINCIPAL_SKILLS.has(skillId)) {
+            return jsonResp({ success: false, error: 'Jenis skill AI Kepala Sekolah tidak valid.' }, 400);
+          }
+          if (skillId === 'executive_qa' && !String(body.question || '').trim()) {
+            return jsonResp({ success: false, error: 'Pertanyaan untuk Asisten Eksekutif wajib diisi.' }, 400);
+          }
+
+          const tenantId = String(body.tenantId || self.snapshotMeta?.tenantId || 'default').trim();
+          const computed = buildSandboxSnapshot(tenantId, String(body.month || '').trim());
+          const result = buildVirtualPrincipalAiResult({
+            snapshot: computed.snapshot,
+            skillId,
+            targetRole: body.targetRole ? String(body.targetRole) : undefined,
+            question: body.question ? String(body.question) : undefined,
+          });
+
+          const reportId = `par_v_${computed.snapshot.meta.monthYm}_${skillId}_${Date.now()}`;
+          const record: PrincipalAiReportRecord = {
+            id: reportId,
+            tenantId,
+            monthYm: computed.snapshot.meta.monthYm,
+            skillId,
+            createdByUid: actor?.uid || 'virtual-principal',
+            createdByName: actor?.name || 'Kepala Sekolah',
+            createdAt: Date.now(),
+            overallHealthScore: computed.snapshot.overallHealthScore,
+            result,
+          };
+          await self.setDoc('principal_ai_reports', reportId, record);
+
+          return jsonResp({
+            success: true,
+            reportId,
+            report: record,
+            result,
+            model: result.model,
+            promptPacketTokensEstimate: computed.promptPacketTokensEstimate,
+          });
+        }
+
+        if (method === 'GET' && pathname === '/api/principal/analytics/ai/history') {
+          const tenantId = String(
+            searchParams.get('tenantId') || self.snapshotMeta?.tenantId || 'default'
+          ).trim();
+          const filterMonth = String(searchParams.get('month') || '').trim();
+          const list = toList('principal_ai_reports')
+            .filter((r) => {
+              if (!r) return false;
+              if (tenantId && tenantId !== 'default' && r.tenantId && r.tenantId !== tenantId) {
+                return false;
+              }
+              if (filterMonth && /^\d{4}-\d{2}$/.test(filterMonth) && r.monthYm !== filterMonth) {
+                return false;
+              }
+              return true;
+            })
+            .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+            .slice(0, 20);
+          return jsonResp({ success: true, reports: list });
+        }
+
+        if (method === 'DELETE' && pathname.startsWith('/api/principal/analytics/ai/history/')) {
+          const reportId = decodeURIComponent(
+            pathname.slice('/api/principal/analytics/ai/history/'.length)
+          );
+          if (reportId && self.tables['principal_ai_reports']?.[reportId]) {
+            await self.deleteDoc('principal_ai_reports', reportId);
+          }
+          return jsonResp({ success: true, deletedId: reportId });
+        }
+      }
+
       // 4. Allow read-only GET requests & explicitly whitelisted read-only POST paths
       if (method === 'GET' || method === 'HEAD') {
         return self.rawFetch(input, init);

@@ -18,6 +18,7 @@ import WebsiteAdminPanel from './website/WebsiteAdminPanel';
 import SupervisorDashboardTab from './supervision/SupervisorDashboardTab';
 import LegalDocumentsConsole from '../../components/legal/LegalDocumentsConsole';
 import SetupChecklistWidget from '../../components/onboarding/SetupChecklistWidget';
+import PrincipalExecutiveHealthCard from '../../components/academic/PrincipalExecutiveHealthCard';
 
 interface AnnouncementItem {
   id: string;
@@ -393,6 +394,13 @@ export default function AdminDashboard() {
         <StatCard title="Total Kelas" value={totalClasses.toString()} icon={<LayoutDashboard className="w-6 h-6 text-orange-500" />} />
         <StatCard title="Total Pemasukan" value={`Rp ${financialTotal.toLocaleString('id-ID')}`} icon={<DollarSign className="w-6 h-6 text-emerald-500" />} />
       </div>
+
+      <PrincipalExecutiveHealthCard
+        tenantId={activeTenant?.id}
+        monthYm={selectedAttendanceMonth}
+        onMonthChange={setSelectedAttendanceMonth}
+        onNavigateTab={(tab) => setActiveTab(tab as any)}
+      />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Rekap Keuangan */}

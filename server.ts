@@ -16,6 +16,7 @@ import { createLmsRouter } from './server/lmsApi';
 import { createParentLinkRouter } from './server/parentLinkApi';
 import { createLmsBookRouter } from './server/lmsBookApi';
 import { createLegalDocPublicRouter } from './server/legalDocApi';
+import { createPrincipalAnalyticsRouter } from './server/principalAnalyticsApi';
 import { callTenantAI, sendTenantWhatsApp } from './server/aiGateway';
 import { startMonthlyParentWaScheduler } from './server/parentMonthlyWaJob';
 
@@ -65,6 +66,7 @@ async function startServer() {
   app.use('/api/lms/books', createLmsBookRouter());
   app.use('/api/lms', createLmsRouter());
   app.use('/api/parent-link', createParentLinkRouter());
+  app.use('/api/principal/analytics', createPrincipalAnalyticsRouter());
   app.use('/api/public', createLegalDocPublicRouter());
 
   app.post('/api/analyze-calendar', async (req, res) => {

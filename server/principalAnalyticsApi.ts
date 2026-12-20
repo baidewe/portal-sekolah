@@ -1,0 +1,595 @@
+import { Router, Request, Response } from 'express';
+import crypto from 'crypto';
+import { RowDataPacket } from 'mysql2';
+import { getDbPool } from './db';
+import { callTenantAI, resolveAuthenticatedTenant } from './aiGateway';
+import {
+  buildPrincipalExecutiveSnapshot,
+  serializeExecutiveSnapshotForAi,
+  type PrincipalExecutiveSnapshot,
+} from '../src/domains/academic/principalExecutiveAnalytics';
+import {
+  VALID_PRINCIPAL_SKILLS,
+  buildPrincipalSkillPrompt,
+  normalizePrincipalAiResult,
+  type PrincipalAiReportRecord,
+  type PrincipalAiSkillId,
+} from '../src/domains/academic/principalSkillEngine';
+
+const EXECUTIVE_ROLES = new Set([
+  'super_admin',
+  'admin',
+  'principal',
+  'platform_admin',
+  'platform_engineer',
+]);
+
+const ANALYTICS_COLLECTIONS = [
+  'users',
+  'classes',
+  'schedules',
+  'curriculum_data',
+  'curriculum_kb',
+  'school_profiles',
+  'tenants',
+  'attendance_logs',
+  'teacher_documents',
+  'teacher_absences',
+  'piket_logs',
+  'prota_promes',
+  'academic_assessments',
+  'academic_grades',
+  'student_cases',
+  'supervisions',
+  'supervision_sessions',
+  'supervision_follow_ups',
+  'exam_schedules',
+  'payments',
+  'teacher_legal_docs',
+  'admission_registrations',
+] as const;
+
+const REPORT_COLLECTION = 'principal_ai_reports';
+
+async function canAccessPrincipalAnalytics(
+  uid: string,
+  email: string,
+  tenantId: string
+): Promise<boolean> {
+  const pool = getDbPool();
+  const [userRows] = await pool.query<RowDataPacket[]>(
+    `SELECT data FROM app_documents WHERE collection_path = 'users' AND doc_id = ? LIMIT 1`,
+    [uid]
+  );
+
+  if (userRows.length > 0) {
+    try {
+      const profile = JSON.parse(userRows[0].data);
+      const roles = [
+        String(profile.role || ''),
+        ...(Array.isArray(profile.additionalRoles) ? profile.additionalRoles.map(String) : []),
+      ];
+      if (roles.some((r) => r === 'platform_admin' || r === 'platform_engineer')) {
+        return true;
+      }
+      const userTenantId = String(profile.tenantId || '');
+      if ((!userTenantId || userTenantId === tenantId) && roles.some((r) => EXECUTIVE_ROLES.has(r))) {
+        return true;
+      }
+    } catch {
+      // ignore malformed user JSON
+    }
+  }
+
+  const [membershipRows] = await pool.query<RowDataPacket[]>(
+    `SELECT data FROM app_documents WHERE collection_path = 'tenant_memberships'`
+  );
+  for (const row of membershipRows) {
+    try {
+      const m = JSON.parse(row.data);
+      if (
+        (m.userId === uid || (email && m.email === email)) &&
+        m.tenantId === tenantId &&
+        m.status !== 'suspended' &&
+        m.status !== 'disabled'
+      ) {
+        const mRoles = [
+          String(m.role || ''),
+          ...(Array.isArray(m.additionalRoles) ? m.additionalRoles.map(String) : []),
+          ...(Array.isArray(m.roles) ? m.roles.map(String) : []),
+        ];
+        if (mRoles.some((r) => EXECUTIVE_ROLES.has(r))) {
+          return true;
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return false;
+}
+
+function extractCalendarEvents(curriculumDocs: any[], tenantId: string): any[] {
+  const exactDoc = curriculumDocs.find(
+    (d) =>
+      d &&
+      (d.id === `academic_calendar_${tenantId}` ||
+        (String(d.id || '').startsWith('academic_calendar') && d.tenantId === tenantId))
+  );
+  if (exactDoc && Array.isArray(exactDoc.events)) {
+    return exactDoc.events;
+  }
+  const fallbackDoc = curriculumDocs.find(
+    (d) =>
+      d &&
+      String(d.id || '').startsWith('academic_calendar') &&
+      (!d.tenantId || d.tenantId === tenantId || tenantId === 'default')
+  );
+  return fallbackDoc && Array.isArray(fallbackDoc.events) ? fallbackDoc.events : [];
+}
+
+function extractClassesCount(classesDocs: any[], curriculumDocs: any[], tenantId: string): number {
+  const matchTenant = (d: any) =>
+    !tenantId || tenantId === 'default' || !d?.tenantId || d.tenantId === tenantId;
+  const scopedClasses = classesDocs.filter(matchTenant);
+  if (scopedClasses.length > 0) return scopedClasses.length;
+
+  for (const d of curriculumDocs) {
+    if (!d || String(d.id || '').startsWith('academic_calendar')) continue;
+    if (!matchTenant(d)) continue;
+    if (Array.isArray(d.classes) && d.classes.length > 0) {
+      return d.classes.length;
+    }
+  }
+  return 0;
+}
+
+function extractSchoolName(
+  schoolProfiles: any[],
+  tenants: any[],
+  tenantId: string
+): string {
+  const profile =
+    schoolProfiles.find((p) => p && (p.id === tenantId || p.tenantId === tenantId)) ||
+    schoolProfiles.find((p) => p && (!p.tenantId || tenantId === 'default'));
+  if (profile && (profile.schoolName || profile.name)) {
+    return String(profile.schoolName || profile.name);
+  }
+  const tenant = tenants.find((t) => t && (t.id === tenantId || t.tenantId === tenantId));
+  if (tenant && tenant.name) {
+    return String(tenant.name);
+  }
+  return 'Sekolah';
+}
+
+function extractKktpDefault(curriculumKbDocs: any[], tenantId: string): number {
+  const kb =
+    curriculumKbDocs.find((d) => d && (d.id === tenantId || d.tenantId === tenantId)) ||
+    curriculumKbDocs.find((d) => d && (!d.tenantId || tenantId === 'default'));
+  const val = Number(kb?.defaultKktp);
+  return Number.isFinite(val) && val >= 50 && val <= 100 ? val : 75;
+}
+
+async function computeTenantExecutiveSnapshot(
+  tenantId: string,
+  monthYm?: string
+): Promise<{
+  snapshot: PrincipalExecutiveSnapshot;
+  promptPacket: string;
+  promptPacketChars: number;
+  promptPacketTokensEstimate: number;
+}> {
+  const pool = getDbPool();
+  const placeholders = ANALYTICS_COLLECTIONS.map(() => '?').join(', ');
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT collection_path, doc_id, data FROM app_documents WHERE collection_path IN (${placeholders})`,
+    [...ANALYTICS_COLLECTIONS]
+  );
+
+  const byCollection: Record<string, any[]> = {};
+  for (const col of ANALYTICS_COLLECTIONS) {
+    byCollection[col] = [];
+  }
+
+  for (const row of rows) {
+    const col = String(row.collection_path || '');
+    if (!byCollection[col]) byCollection[col] = [];
+    try {
+      const parsed = typeof row.data === 'string' ? JSON.parse(row.data) : row.data;
+      if (parsed && typeof parsed === 'object') {
+        byCollection[col].push({
+          id: row.doc_id,
+          ...parsed,
+        });
+      }
+    } catch {
+      // skip malformed row
+    }
+  }
+
+  let lmsBooks: any[] = [];
+  try {
+    const [bookRows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, tenant_id, teacher_id, status FROM lms_books WHERE tenant_id = ?`,
+      [tenantId]
+    );
+    lmsBooks = bookRows.map((b) => ({
+      id: b.id,
+      tenantId: b.tenant_id,
+      teacherId: b.teacher_id,
+      status: b.status,
+    }));
+  } catch {
+    // lms_books table may be empty or not yet initialized
+  }
+
+  const calendarEvents = extractCalendarEvents(byCollection.curriculum_data, tenantId);
+  const classesCount = extractClassesCount(
+    byCollection.classes,
+    byCollection.curriculum_data,
+    tenantId
+  );
+  const schoolName = extractSchoolName(
+    byCollection.school_profiles,
+    byCollection.tenants,
+    tenantId
+  );
+  const kktpDefault = extractKktpDefault(byCollection.curriculum_kb, tenantId);
+
+  const snapshot = buildPrincipalExecutiveSnapshot({
+    tenantId,
+    schoolName,
+    monthYm,
+    kktpDefault,
+    users: byCollection.users,
+    classesCount,
+    schedules: byCollection.schedules,
+    calendarEvents,
+    attendanceLogs: byCollection.attendance_logs,
+    teacherDocs: byCollection.teacher_documents,
+    teacherAbsences: byCollection.teacher_absences,
+    piketLogs: byCollection.piket_logs,
+    protaPromes: byCollection.prota_promes,
+    lmsBooks,
+    academicAssessments: byCollection.academic_assessments,
+    academicGrades: byCollection.academic_grades,
+    studentCases: byCollection.student_cases,
+    supervisions: [...byCollection.supervisions, ...byCollection.supervision_sessions],
+    supervisionFollowUps: byCollection.supervision_follow_ups,
+    examSchedules: byCollection.exam_schedules,
+    payments: byCollection.payments,
+    legalDocs: byCollection.teacher_legal_docs,
+    admissionRegistrations: byCollection.admission_registrations,
+  });
+
+  const promptPacket = serializeExecutiveSnapshotForAi(snapshot);
+  return {
+    snapshot,
+    promptPacket,
+    promptPacketChars: promptPacket.length,
+    promptPacketTokensEstimate: Math.ceil(promptPacket.length / 4),
+  };
+}
+
+function parseJsonObjectLenient(rawText: string): any {
+  const cleaned = String(rawText || '')
+    .replace(/```json/gi, '')
+    .replace(/```/g, '')
+    .trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      return JSON.parse(cleaned.slice(start, end + 1));
+    }
+    throw new Error('Output AI tidak berformat JSON valid.');
+  }
+}
+
+export function createPrincipalAnalyticsRouter(): Router {
+  const router = Router();
+
+  /**
+   * GET /api/principal/analytics/snapshot?tenantId=...&month=YYYY-MM
+   * Lapis 1 Deterministic Executive Snapshot (0 AI tokens, instant SQL aggregation)
+   */
+  router.get('/snapshot', async (req: Request, res: Response) => {
+    try {
+      const ctx = await resolveAuthenticatedTenant(req, req.query.tenantId);
+      if (!ctx.ok || !ctx.tenantId || !ctx.user) {
+        return res
+          .status(ctx.status || 401)
+          .json({ success: false, code: ctx.code, error: ctx.error || 'Autentikasi diperlukan.' });
+      }
+
+      const allowed = await canAccessPrincipalAnalytics(
+        ctx.user.uid,
+        ctx.user.email || '',
+        ctx.tenantId
+      );
+      if (!allowed) {
+        return res.status(403).json({
+          success: false,
+          code: 'FORBIDDEN',
+          error: 'Akses ditolak: Ringkasan eksekutif khusus Kepala Sekolah / Admin Sekolah.',
+        });
+      }
+
+      const rawMonth = String(req.query.month || '').trim();
+      const monthYm = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : undefined;
+
+      const computed = await computeTenantExecutiveSnapshot(ctx.tenantId, monthYm);
+
+      return res.json({
+        success: true,
+        ...computed,
+      });
+    } catch (error) {
+      console.error('[principalAnalyticsApi] Error computing executive snapshot:', error);
+      return res.status(500).json({
+        success: false,
+        error: 'Gagal menghitung ringkasan operasional sekolah.',
+      });
+    }
+  });
+
+  /**
+   * POST /api/principal/analytics/ai/run
+   * Lapis 2 On-Demand Principal Executive AI Skill (strictly triggered on user click, Pure BYOK)
+   */
+  router.post('/ai/run', async (req: Request, res: Response) => {
+    try {
+      const { tenantId, month, skillId, targetRole, question } = req.body || {};
+
+      if (!skillId || !VALID_PRINCIPAL_SKILLS.has(skillId as PrincipalAiSkillId)) {
+        return res.status(400).json({
+          success: false,
+          error: 'Jenis skill AI Kepala Sekolah tidak valid.',
+        });
+      }
+
+      if (skillId === 'executive_qa' && !String(question || '').trim()) {
+        return res.status(400).json({
+          success: false,
+          error: 'Pertanyaan untuk Asisten Eksekutif wajib diisi.',
+        });
+      }
+
+      const ctx = await resolveAuthenticatedTenant(req, tenantId);
+      if (!ctx.ok || !ctx.tenantId || !ctx.user) {
+        return res
+          .status(ctx.status || 401)
+          .json({ success: false, code: ctx.code, error: ctx.error || 'Autentikasi diperlukan.' });
+      }
+
+      const allowed = await canAccessPrincipalAnalytics(
+        ctx.user.uid,
+        ctx.user.email || '',
+        ctx.tenantId
+      );
+      if (!allowed) {
+        return res.status(403).json({
+          success: false,
+          code: 'FORBIDDEN',
+          error: 'Akses ditolak: Asisten AI Eksekutif khusus Kepala Sekolah / Admin Sekolah.',
+        });
+      }
+
+      const rawMonth = String(month || '').trim();
+      const monthYm = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : undefined;
+      const computed = await computeTenantExecutiveSnapshot(ctx.tenantId, monthYm);
+
+      const { systemInstruction, userPrompt } = buildPrincipalSkillPrompt({
+        snapshot: computed.snapshot,
+        skillId: skillId as PrincipalAiSkillId,
+        targetRole: targetRole ? String(targetRole) : undefined,
+        question: question ? String(question) : undefined,
+      });
+
+      const aiRes = await callTenantAI(req, {
+        tenantId: ctx.tenantId,
+        feature: `principal_ai_${skillId}`,
+        contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+        config: {
+          systemInstruction,
+          responseMimeType: 'application/json',
+          temperature: skillId === 'coaching_memo' ? 0.35 : 0.2,
+        },
+        fallbackErrorMessage: 'Gagal menjalankan Asisten AI Kepala Sekolah.',
+      });
+
+      if (!aiRes.ok) {
+        return res.status(aiRes.status || 500).json({
+          success: false,
+          code: aiRes.code,
+          error: aiRes.error,
+        });
+      }
+
+      const rawText = aiRes.response?.text || '{}';
+      let parsed: any;
+      try {
+        parsed = parseJsonObjectLenient(rawText);
+      } catch (parseErr) {
+        console.error('[principalAnalyticsApi] Failed parsing AI JSON:', rawText);
+        return res.status(502).json({
+          success: false,
+          error: 'Format respon AI belum sesuai struktur laporan. Silakan coba ulangi.',
+        });
+      }
+
+      const result = normalizePrincipalAiResult({
+        rawJson: parsed,
+        skillId: skillId as PrincipalAiSkillId,
+        snapshot: computed.snapshot,
+        model: aiRes.model || 'gemini',
+        question: question ? String(question) : undefined,
+        targetRoleFilter: targetRole ? String(targetRole) : undefined,
+      });
+
+      // Persist to monthly archive (`principal_ai_reports`) so KS can revisit with 0 tokens
+      const reportId = `par_${computed.snapshot.meta.monthYm}_${skillId}_${Date.now()}_${crypto
+        .randomBytes(3)
+        .toString('hex')}`;
+      const record: PrincipalAiReportRecord = {
+        id: reportId,
+        tenantId: ctx.tenantId,
+        monthYm: computed.snapshot.meta.monthYm,
+        skillId: skillId as PrincipalAiSkillId,
+        createdByUid: ctx.user.uid,
+        createdByName: ctx.user.displayName || ctx.user.email || 'Kepala Sekolah',
+        createdAt: Date.now(),
+        overallHealthScore: computed.snapshot.overallHealthScore,
+        result,
+      };
+
+      try {
+        const pool = getDbPool();
+        await pool.query(
+          `INSERT INTO app_documents (collection_path, doc_id, data)
+           VALUES (?, ?, ?)
+           ON DUPLICATE KEY UPDATE data = VALUES(data)`,
+          [REPORT_COLLECTION, reportId, JSON.stringify(record)]
+        );
+      } catch (saveErr) {
+        console.warn('[principalAnalyticsApi] Failed archiving AI report (non-blocking):', saveErr);
+      }
+
+      return res.json({
+        success: true,
+        reportId,
+        report: record,
+        result,
+        model: aiRes.model,
+        promptPacketTokensEstimate: computed.promptPacketTokensEstimate,
+      });
+    } catch (error) {
+      console.error('[principalAnalyticsApi] Error running Principal AI skill:', error);
+      return res.status(500).json({
+        success: false,
+        error: 'Terjadi kesalahan saat menjalankan Asisten AI Kepala Sekolah.',
+      });
+    }
+  });
+
+  /**
+   * GET /api/principal/analytics/ai/history?tenantId=...&month=YYYY-MM
+   * Returns saved AI executive reports for this tenant (0 AI calls).
+   */
+  router.get('/ai/history', async (req: Request, res: Response) => {
+    try {
+      const ctx = await resolveAuthenticatedTenant(req, req.query.tenantId);
+      if (!ctx.ok || !ctx.tenantId || !ctx.user) {
+        return res
+          .status(ctx.status || 401)
+          .json({ success: false, code: ctx.code, error: ctx.error || 'Autentikasi diperlukan.' });
+      }
+
+      const allowed = await canAccessPrincipalAnalytics(
+        ctx.user.uid,
+        ctx.user.email || '',
+        ctx.tenantId
+      );
+      if (!allowed) {
+        return res.status(403).json({
+          success: false,
+          code: 'FORBIDDEN',
+          error: 'Akses ditolak.',
+        });
+      }
+
+      const filterMonth = String(req.query.month || '').trim();
+      const pool = getDbPool();
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT doc_id, data FROM app_documents WHERE collection_path = ?`,
+        [REPORT_COLLECTION]
+      );
+
+      const reports: PrincipalAiReportRecord[] = [];
+      for (const row of rows) {
+        try {
+          const parsed = typeof row.data === 'string' ? JSON.parse(row.data) : row.data;
+          if (!parsed || parsed.tenantId !== ctx.tenantId) continue;
+          if (filterMonth && /^\d{4}-\d{2}$/.test(filterMonth) && parsed.monthYm !== filterMonth) {
+            continue;
+          }
+          reports.push({
+            id: row.doc_id,
+            ...parsed,
+          });
+        } catch {
+          // skip malformed
+        }
+      }
+
+      reports.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+
+      return res.json({
+        success: true,
+        reports: reports.slice(0, 20),
+      });
+    } catch (error) {
+      console.error('[principalAnalyticsApi] Error loading AI report history:', error);
+      return res.status(500).json({
+        success: false,
+        error: 'Gagal memuat arsip analisis eksekutif.',
+      });
+    }
+  });
+
+  /**
+   * DELETE /api/principal/analytics/ai/history/:reportId?tenantId=...
+   */
+  router.delete('/ai/history/:reportId', async (req: Request, res: Response) => {
+    try {
+      const reportId = String(req.params.reportId || '').trim();
+      if (!reportId) {
+        return res.status(400).json({ success: false, error: 'ID arsip tidak valid.' });
+      }
+
+      const ctx = await resolveAuthenticatedTenant(req, req.query.tenantId);
+      if (!ctx.ok || !ctx.tenantId || !ctx.user) {
+        return res
+          .status(ctx.status || 401)
+          .json({ success: false, code: ctx.code, error: ctx.error || 'Autentikasi diperlukan.' });
+      }
+
+      const allowed = await canAccessPrincipalAnalytics(
+        ctx.user.uid,
+        ctx.user.email || '',
+        ctx.tenantId
+      );
+      if (!allowed) {
+        return res.status(403).json({ success: false, code: 'FORBIDDEN', error: 'Akses ditolak.' });
+      }
+
+      const pool = getDbPool();
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT data FROM app_documents WHERE collection_path = ? AND doc_id = ? LIMIT 1`,
+        [REPORT_COLLECTION, reportId]
+      );
+      if (rows.length === 0) {
+        return res.status(404).json({ success: false, error: 'Arsip tidak ditemukan.' });
+      }
+      const existing = JSON.parse(rows[0].data);
+      if (existing.tenantId !== ctx.tenantId) {
+        return res.status(403).json({ success: false, error: 'Akses ditolak untuk tenant lain.' });
+      }
+
+      await pool.query(
+        `DELETE FROM app_documents WHERE collection_path = ? AND doc_id = ?`,
+        [REPORT_COLLECTION, reportId]
+      );
+
+      return res.json({ success: true, deletedId: reportId });
+    } catch (error) {
+      console.error('[principalAnalyticsApi] Error deleting AI report:', error);
+      return res.status(500).json({ success: false, error: 'Gagal menghapus arsip.' });
+    }
+  });
+
+  return router;
+}
