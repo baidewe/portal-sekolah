@@ -901,15 +901,60 @@ function ProfileTab({ profile, refreshProfile }: { profile: any; refreshProfile:
   };
 
   const formatCountdown = (secs: number) => {
-    const m = Math.floor(secs / 60);
+    const h = Math.floor(secs / 3600);
+    const m = Math.floor((secs % 3600) / 60);
     const s = secs % 60;
+    if (h > 0) {
+      return `${h} jam ${String(m).padStart(2, '0')} mnt`;
+    }
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   };
 
+  // Build tenant-scoped login deep-link so parent lands directly on THIS school's login page (never global SaaS login!)
+  const schoolSlug = String((activeTenant as any)?.subdomain || activeTenant?.id || '').trim();
+  const isLocalOrCoreHost =
+    typeof window !== 'undefined' &&
+    ['localhost', '127.0.0.1', 'schoolsaas.com'].includes(
+      window.location.hostname.toLowerCase().replace(/^www\./, '')
+    );
+  const inviteBasePath =
+    schoolSlug && schoolSlug !== 'default' && isLocalOrCoreHost
+      ? `/s/${encodeURIComponent(schoolSlug)}/login`
+      : schoolSlug && schoolSlug !== 'default' && typeof window !== 'undefined' && window.location.pathname.startsWith('/s/')
+        ? `/s/${encodeURIComponent(schoolSlug)}/login`
+        : '/login';
+
   const qrDeepLink =
     parentCode && remainingSeconds > 0 && typeof window !== 'undefined'
-      ? `${window.location.origin}/app?linkParent=${encodeURIComponent(parentCode)}`
+      ? `${window.location.origin}${inviteBasePath}?linkParent=${encodeURIComponent(parentCode)}`
       : '';
+
+  const handleShareInviteViaWa = () => {
+    if (!qrDeepLink || !parentCode) return;
+    const schoolName = activeTenant?.name || 'Sekolah';
+    const stuName = profile?.name || 'Anak Anda';
+    const text = [
+      `Assalamu'alaikum / Halo Ayah/Bunda,`,
+      ``,
+      `Berikut tautan resmi Portal Orang Tua *${schoolName}* untuk memantau kehadiran, nilai, dan rapor *${stuName}* secara langsung:`,
+      ``,
+      `${qrDeepLink}`,
+      ``,
+      `Cukup klik tautan di atas lalu pilih *Masuk dengan Google* (1 klik).`,
+      `Jika diminta kode manual, masukkan: *${parentCode}* (berlaku 24 jam, sekali pakai).`,
+    ].join('\n');
+    const rawParentWa = String((profile as any)?.waParentNumber || (profile as any)?.parentPhone || '')
+      .replace(/\D+/g, '');
+    const waTarget = rawParentWa.startsWith('0')
+      ? `62${rawParentWa.slice(1)}`
+      : rawParentWa.startsWith('8')
+        ? `62${rawParentWa}`
+        : rawParentWa;
+    const waUrl = waTarget.length >= 9
+      ? `https://wa.me/${waTarget}?text=${encodeURIComponent(text)}`
+      : `https://wa.me/?text=${encodeURIComponent(text)}`;
+    window.open(waUrl, '_blank', 'noopener,noreferrer');
+  };
 
   const handleSave = async () => {
     if (!profile?.uid) return;
@@ -1158,13 +1203,22 @@ function ProfileTab({ profile, refreshProfile }: { profile: any; refreshProfile:
                 <Clock className="w-3 h-3" />
                 {remainingSeconds > 0 ? `Berlaku ${formatCountdown(remainingSeconds)}` : 'Kedaluwarsa'}
               </div>
+              {qrDeepLink && (
+                <button
+                  type="button"
+                  onClick={handleShareInviteViaWa}
+                  className="mt-3 w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors"
+                >
+                  <span>Kirim Link ke WA Ortu</span>
+                </button>
+              )}
             </div>
 
             <div className="flex-1 w-full">
               <h4 className="font-bold text-gray-900 mb-2">Orang Tua Terhubung ({parents.length})</h4>
               {parents.length === 0 ? (
                 <p className="text-slate-600 text-sm bg-slate-50 border border-slate-200 rounded-xl p-4">
-                  Belum ada orang tua terhubung. Pindai QR atau masukkan kode di Portal Orang Tua dalam 15 menit.
+                  Belum ada orang tua terhubung. Klik <strong>Kirim Link ke WA Ortu</strong> atau minta orang tua memindai QR di samping (berlaku 24 jam).
                 </p>
               ) : (
                 <div className="space-y-2.5">

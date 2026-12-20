@@ -1070,7 +1070,7 @@ class VirtualDatabaseEngine {
             self.snapshotMeta?.tenantId ||
             'default'
         ).trim();
-        const TTL_MS = 15 * 60 * 1000;
+        const TTL_MS = 24 * 60 * 60 * 1000;
         const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
         const genCode = () => {
           const buf = new Uint8Array(8);
@@ -1283,6 +1283,88 @@ class VirtualDatabaseEngine {
             success: true,
             studentId,
             studentName,
+            relationId,
+            tenantId,
+          });
+        }
+
+        if (method === 'POST' && pathname === '/api/parent-link/link-by-identity') {
+          const normPhone = (raw: unknown) => {
+            const d = String(raw || '').replace(/\D+/g, '');
+            if (!d) return '';
+            if (d.startsWith('0')) return `62${d.slice(1)}`;
+            if (d.startsWith('8')) return `62${d}`;
+            return d;
+          };
+          const normDate = (raw: unknown) => {
+            const s = String(raw || '').trim();
+            if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+            const m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+            if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+            return '';
+          };
+          const nisn = String(parsedBody?.nisn || '').replace(/\s+/g, '').trim();
+          const bDate = normDate(parsedBody?.birthDate);
+          const pWa = normPhone(parsedBody?.parentPhone || actorDoc?.waNumber || actorDoc?.phone || '');
+          if (!nisn || !bDate || !pWa) {
+            return jsonResp({ success: false, error: 'NISN, Tanggal Lahir, dan No. WA Orang Tua wajib diisi.' }, 400);
+          }
+          let foundId = '';
+          let foundStu: any = null;
+          for (const [docId, u] of Object.entries(usersTable)) {
+            if (!u || u.role !== 'student') continue;
+            if (String(u.nisn || '').trim() === nisn || String(u.nis || '').trim() === nisn) {
+              foundId = docId;
+              foundStu = u;
+              break;
+            }
+          }
+          if (!foundStu) {
+            return jsonResp({ success: false, error: 'Siswa dengan NISN tersebut tidak ditemukan.' }, 404);
+          }
+          const stuDate = normDate(foundStu.birthDate || foundStu.tanggalLahir);
+          if (!stuDate || stuDate !== bDate) {
+            return jsonResp({ success: false, error: 'Tanggal lahir tidak cocok dengan biodata siswa.' }, 400);
+          }
+          const stuPhones = [
+            foundStu.waParentNumber,
+            foundStu.parentPhone,
+            foundStu.fatherPhone,
+            foundStu.motherPhone,
+            foundStu.guardianPhone,
+          ]
+            .map(normPhone)
+            .filter(Boolean);
+          if (!stuPhones.includes(pWa)) {
+            return jsonResp({ success: false, error: 'Nomor WA belum cocok dengan data Orang Tua di biodata sekolah.' }, 403);
+          }
+          const now = Date.now();
+          const stuUid = String(foundStu.uid || foundId);
+          const relationId = `rel_${actor.uid}_${stuUid}`;
+          await self.setDoc(
+            'parent_student_relations',
+            relationId,
+            {
+              id: relationId,
+              tenantId,
+              parentId: actor.uid,
+              studentId: stuUid,
+              studentName: foundStu.name || foundStu.displayName || 'Siswa',
+              parentName: actor.name || 'Orang Tua / Wali',
+              parentEmail: actor.email || '',
+              parentPhone: pWa,
+              relationRole: 'Orang Tua / Wali',
+              status: 'ACTIVE',
+              linkedMethod: 'nisn_birth_wa_verified',
+              linkedAt: now,
+              updatedAt: now,
+            },
+            { merge: true }
+          );
+          return jsonResp({
+            success: true,
+            studentId: stuUid,
+            studentName: foundStu.name || foundStu.displayName || 'Siswa',
             relationId,
             tenantId,
           });

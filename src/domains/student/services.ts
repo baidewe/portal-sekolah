@@ -279,6 +279,38 @@ export async function redeemParentLinkCodeApi(
   }
 }
 
+export async function linkParentByStudentIdentityApi(params: {
+  nisn: string;
+  birthDate: string;
+  parentPhone?: string;
+  tenantId?: string;
+}): Promise<Result<{ studentId: string; studentName: string; relationId: string }>> {
+  try {
+    const res = await fetch('/api/parent-link/link-by-identity', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        nisn: params.nisn,
+        birthDate: params.birthDate,
+        parentPhone: params.parentPhone || '',
+        tenantId: params.tenantId || '',
+      }),
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.success) {
+      return fail(json?.error || 'Gagal memverifikasi data siswa.');
+    }
+    return ok({
+      studentId: String(json.studentId || ''),
+      studentName: String(json.studentName || 'Siswa'),
+      relationId: String(json.relationId || ''),
+    });
+  } catch (e: any) {
+    return fail(e?.message || 'Gagal menghubungi server.');
+  }
+}
+
 export async function getConnectedParents(_waParentNumber: string): Promise<any[]> {
   const res = await getStudentParentConnectionsApi();
   return res.isSuccess ? res.getValue() : [];

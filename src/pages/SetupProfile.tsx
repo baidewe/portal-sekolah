@@ -21,7 +21,27 @@ export default function SetupProfile() {
   const resolvedSchoolName =
     activeTenant?.name || localStorage.getItem('pendingLoginSchoolName') || '';
   
-  const [role, setRole] = useState<UserRole>((new URLSearchParams(location.search).get('role') as UserRole) || null);
+  const hasPendingParentInvite = (() => {
+    try {
+      const fromUrl = queryParams.get('linkParent');
+      if (fromUrl && fromUrl.replace(/[^a-zA-Z0-9]/g, '').length >= 6) {
+        sessionStorage.setItem(
+          'pendingParentLinkCode',
+          fromUrl.replace(/[^a-zA-Z0-9]/g, '').toUpperCase()
+        );
+        return true;
+      }
+      return Boolean(sessionStorage.getItem('pendingParentLinkCode'));
+    } catch {
+      return false;
+    }
+  })();
+
+  const [role, setRole] = useState<UserRole>(
+    hasPendingParentInvite
+      ? 'parent'
+      : ((new URLSearchParams(location.search).get('role') as UserRole) || null)
+  );
   const [name, setName] = useState(user?.displayName?.toUpperCase() || '');
   const [waNumber, setWaNumber] = useState('');
   const [waParentNumber, setWaParentNumber] = useState('');
@@ -349,7 +369,14 @@ export default function SetupProfile() {
 
       <div className="mt-8 sm:mx-auto sm:w-full sm:max-w-md">
         <div className="bg-white py-8 px-4 shadow-xl sm:rounded-2xl sm:px-10 border border-gray-100">
-          
+          {hasPendingParentInvite ? (
+            <div className="mb-6 rounded-xl bg-emerald-50 border border-emerald-200 p-4 text-xs text-emerald-900 space-y-1">
+              <p className="font-bold text-emerald-800">Pendaftaran Ekspres Akun Orang Tua</p>
+              <p>
+                Peran Anda otomatis ditetapkan sebagai <strong>Orang Tua / Wali</strong>. Cukup konfirmasi nama &amp; nomor WhatsApp, lalu akun akan langsung terhubung ke putra/putri Anda.
+              </p>
+            </div>
+          ) : (
           <div className="mb-6 flex border-b border-gray-200">
             <button 
               type="button"
@@ -366,6 +393,7 @@ export default function SetupProfile() {
               Klaim Akun Sekolah
             </button>
           </div>
+          )}
 
           {isClaimMode ? (
             <form className="space-y-6" onSubmit={handleClaimSubmit}>
@@ -432,6 +460,7 @@ export default function SetupProfile() {
               </div>
             )}
 
+            {!hasPendingParentInvite && (
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-3">
                 Pilih Peran Anda
@@ -487,6 +516,7 @@ export default function SetupProfile() {
                 />
               </div>
             </div>
+            )}
 
             {(role === 'curriculum' || role === 'admin' || role === 'tu' || role === 'super_admin') && (
               <div className="bg-orange-50 border border-orange-200 p-4 rounded-lg">

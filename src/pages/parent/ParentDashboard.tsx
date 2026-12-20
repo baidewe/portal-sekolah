@@ -33,9 +33,14 @@ export default function ParentDashboard() {
   const [lmsSummary, setLmsSummary] = useState<ChildLmsSummary | null>(null);
   const [loadingLms, setLoadingLms] = useState(false);
   const [showAddStudent, setShowAddStudent] = useState(false);
+  const [linkMode, setLinkMode] = useState<'code' | 'identity'>('code');
   const [linkCodeInput, setLinkCodeInput] = useState('');
+  const [identityNisn, setIdentityNisn] = useState('');
+  const [identityBirthDate, setIdentityBirthDate] = useState('');
+  const [identityPhone, setIdentityPhone] = useState('');
   const [submittingLink, setSubmittingLink] = useState(false);
   const [linkSuccessMsg, setLinkSuccessMsg] = useState<string | null>(null);
+  const autoRedeemedRef = useRef(false);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scannerError, setScannerError] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -168,7 +173,38 @@ export default function ParentDashboard() {
     };
   }, []);
 
+  const handleLinkByIdentity = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!identityNisn.trim() || !identityBirthDate || !profile?.uid) return;
+    setSubmittingLink(true);
+    setError(null);
+    setLinkSuccessMsg(null);
+    try {
+      const res = await ParentDashboardWorkflow.linkParentByStudentIdentity({
+        nisn: identityNisn.trim(),
+        birthDate: identityBirthDate,
+        parentPhone: identityPhone.trim() || (profile as any)?.waNumber || (profile as any)?.phone || '',
+        tenantId: activeTenant?.id || '',
+      });
+      if (res.isSuccess) {
+        const linked = res.getValue();
+        setIdentityNisn('');
+        setIdentityBirthDate('');
+        setShowAddStudent(false);
+        setLinkSuccessMsg(`Berhasil menautkan akun siswa ${linked.studentName} melalui verifikasi biodata.`);
+        await reloadLinkedStudents(linked.studentId);
+      } else if (res.isFailure) {
+        setError(String(res.getError() || 'Gagal memverifikasi data siswa.'));
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Gagal menghubungkan akun siswa.');
+    } finally {
+      setSubmittingLink(false);
+    }
+  };
+
   useEffect(() => {
+    if (!profile?.uid || autoRedeemedRef.current) return;
     try {
       const params = new URLSearchParams(window.location.search);
       const fromUrl = params.get('linkParent');
@@ -176,8 +212,8 @@ export default function ParentDashboard() {
       const raw = fromUrl || fromStorage || '';
       const cleaned = extractCodeFromPayload(raw);
       if (cleaned.length >= 6) {
+        autoRedeemedRef.current = true;
         setLinkCodeInput(cleaned);
-        setShowAddStudent(true);
         sessionStorage.removeItem('pendingParentLinkCode');
         if (fromUrl) {
           params.delete('linkParent');
@@ -185,11 +221,12 @@ export default function ParentDashboard() {
           const nextUrl = `${window.location.pathname}${nextQs ? `?${nextQs}` : ''}${window.location.hash}`;
           window.history.replaceState({}, '', nextUrl);
         }
+        void handleRedeemCode(cleaned);
       }
     } catch {
       // ignore
     }
-  }, []);
+  }, [profile?.uid]);
 
   useEffect(() => {
     const init = async () => {
@@ -388,67 +425,155 @@ export default function ParentDashboard() {
               <QrCode className="h-6 w-6" />
             </div>
             <h3 className="font-bold text-xl text-gray-900 mb-1.5">Hubungkan Profil Siswa</h3>
-            <p className="text-sm text-gray-500 mb-5 max-w-md">
-              Pindai QR atau masukkan kode sekali pakai 8 karakter dari tab <strong>Profil</strong> akun siswa (berlaku 15 menit).
+            <p className="text-sm text-gray-500 mb-4 max-w-md">
+              Pilih cara termudah untuk menautkan akun putra/putri Anda ke Portal Orang Tua.
             </p>
 
-            {scannerOpen && (
-              <div className="w-full max-w-sm mb-4 rounded-xl overflow-hidden border border-indigo-200 bg-slate-950 relative">
-                <video ref={videoRef} playsInline muted autoPlay className="w-full aspect-square object-cover" />
-                <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
-                  <div className="w-48 h-48 border-2 border-indigo-400/90 rounded-2xl shadow-[0_0_0_9999px_rgba(15,23,42,0.45)]" />
-                </div>
-                <button
-                  type="button"
-                  onClick={stopCameraScanner}
-                  className="absolute top-2.5 right-2.5 bg-slate-900/80 hover:bg-slate-900 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1"
-                >
-                  <X className="w-3.5 h-3.5" /> Tutup Kamera
-                </button>
-              </div>
-            )}
-
-            {scannerError && (
-              <div className="w-full max-w-sm mb-4 rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-xs text-amber-800 text-left">
-                {scannerError}
-              </div>
-            )}
-            
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void handleRedeemCode(linkCodeInput);
-              }}
-              className="w-full max-w-sm space-y-2.5"
-            >
-              <div className="flex gap-2">
-                <input 
-                  name="linkCode"
-                  type="text"
-                  value={linkCodeInput}
-                  onChange={(e) => setLinkCodeInput(e.target.value.toUpperCase())}
-                  placeholder="Contoh: 7K4M9P2X"
-                  className="flex-1 px-4 py-3 rounded-xl border border-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono text-center uppercase tracking-widest"
-                  required
-                />
-                <button 
-                  type="submit"
-                  disabled={submittingLink || !linkCodeInput.trim()}
-                  className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white px-5 py-3 rounded-xl font-medium transition-colors whitespace-nowrap"
-                >
-                  {submittingLink ? 'Menautkan...' : 'Sambungkan'}
-                </button>
-              </div>
+            <div className="flex w-full max-w-sm rounded-xl bg-gray-100 p-1 mb-5">
               <button
                 type="button"
-                onClick={scannerOpen ? stopCameraScanner : startCameraScanner}
-                disabled={submittingLink}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-700 text-sm font-semibold transition-colors"
+                onClick={() => {
+                  setLinkMode('code');
+                  setError(null);
+                }}
+                className={`flex-1 py-2 rounded-lg text-xs font-bold transition-colors ${
+                  linkMode === 'code'
+                    ? 'bg-white text-indigo-700 shadow-xs'
+                    : 'text-gray-600 hover:text-gray-900'
+                }`}
               >
-                <Camera className="w-4 h-4" />
-                {scannerOpen ? 'Hentikan Pemindai Kamera' : 'Scan QR Kamera'}
+                Kode / Scan QR
               </button>
-            </form>
+              <button
+                type="button"
+                onClick={() => {
+                  stopCameraScanner();
+                  setLinkMode('identity');
+                  setError(null);
+                  if (!identityPhone && ((profile as any)?.waNumber || (profile as any)?.phone)) {
+                    setIdentityPhone((profile as any)?.waNumber || (profile as any)?.phone || '');
+                  }
+                }}
+                className={`flex-1 py-2 rounded-lg text-xs font-bold transition-colors ${
+                  linkMode === 'identity'
+                    ? 'bg-white text-indigo-700 shadow-xs'
+                    : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                NISN &amp; Tgl Lahir
+              </button>
+            </div>
+
+            {linkMode === 'code' ? (
+              <>
+                <p className="text-xs text-gray-500 mb-4 max-w-md">
+                  Pindai QR atau masukkan kode sekali pakai 8 karakter dari tab <strong>Profil</strong> akun siswa (berlaku 24 jam).
+                </p>
+
+                {scannerOpen && (
+                  <div className="w-full max-w-sm mb-4 rounded-xl overflow-hidden border border-indigo-200 bg-slate-950 relative">
+                    <video ref={videoRef} playsInline muted autoPlay className="w-full aspect-square object-cover" />
+                    <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
+                      <div className="w-48 h-48 border-2 border-indigo-400/90 rounded-2xl shadow-[0_0_0_9999px_rgba(15,23,42,0.45)]" />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={stopCameraScanner}
+                      className="absolute top-2.5 right-2.5 bg-slate-900/80 hover:bg-slate-900 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1"
+                    >
+                      <X className="w-3.5 h-3.5" /> Tutup Kamera
+                    </button>
+                  </div>
+                )}
+
+                {scannerError && (
+                  <div className="w-full max-w-sm mb-4 rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-xs text-amber-800 text-left">
+                    {scannerError}
+                  </div>
+                )}
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleRedeemCode(linkCodeInput);
+                  }}
+                  className="w-full max-w-sm space-y-2.5"
+                >
+                  <div className="flex gap-2">
+                    <input 
+                      name="linkCode"
+                      type="text"
+                      value={linkCodeInput}
+                      onChange={(e) => setLinkCodeInput(e.target.value.toUpperCase())}
+                      placeholder="Contoh: 7K4M9P2X"
+                      className="flex-1 px-4 py-3 rounded-xl border border-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono text-center uppercase tracking-widest"
+                      required
+                    />
+                    <button 
+                      type="submit"
+                      disabled={submittingLink || !linkCodeInput.trim()}
+                      className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white px-5 py-3 rounded-xl font-medium transition-colors whitespace-nowrap"
+                    >
+                      {submittingLink ? 'Menautkan...' : 'Sambungkan'}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={scannerOpen ? stopCameraScanner : startCameraScanner}
+                    disabled={submittingLink}
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-700 text-sm font-semibold transition-colors"
+                  >
+                    <Camera className="w-4 h-4" />
+                    {scannerOpen ? 'Hentikan Pemindai Kamera' : 'Scan QR Kamera'}
+                  </button>
+                </form>
+              </>
+            ) : (
+              <form onSubmit={handleLinkByIdentity} className="w-full max-w-sm space-y-3 text-left">
+                <p className="text-xs text-gray-500 text-center">
+                  Cocokkan NISN, Tanggal Lahir anak, dan Nomor WA Orang Tua yang terdaftar di biodata sekolah (tanpa perlu pinjam HP anak).
+                </p>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">NISN / NIS Anak</label>
+                  <input
+                    type="text"
+                    required
+                    value={identityNisn}
+                    onChange={(e) => setIdentityNisn(e.target.value)}
+                    placeholder="Contoh: 0084512001"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">Tanggal Lahir Anak</label>
+                  <input
+                    type="date"
+                    required
+                    value={identityBirthDate}
+                    onChange={(e) => setIdentityBirthDate(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">Nomor WhatsApp Orang Tua (Terdaftar di Sekolah)</label>
+                  <input
+                    type="tel"
+                    required
+                    value={identityPhone}
+                    onChange={(e) => setIdentityPhone(e.target.value)}
+                    placeholder="Contoh: 081234567890"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={submittingLink || !identityNisn.trim() || !identityBirthDate}
+                  className="w-full bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white py-2.5 rounded-xl text-sm font-bold transition-colors"
+                >
+                  {submittingLink ? 'Memverifikasi...' : 'Verifikasi & Hubungkan Anak'}
+                </button>
+              </form>
+            )}
          </div>
       )}
              

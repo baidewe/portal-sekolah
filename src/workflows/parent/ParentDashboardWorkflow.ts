@@ -4,7 +4,7 @@ import { ParentService } from '../../domains/parent/services/ParentService';
 import { ParentDashboardDTO, StudentSummaryDTO, AttendanceSummaryDTO, AcademicSummaryDTO, FinanceSummaryDTO } from '../../domains/parent/dtos/ParentFacadeDTO';
 
 // Existing Domain Imports
-import { getAcademicProfile, getStudentPayments, getEnrollments, getStudentFallbackName, redeemParentLinkCodeApi } from '../../domains/student/services';
+import { getAcademicProfile, getStudentPayments, getEnrollments, getStudentFallbackName, redeemParentLinkCodeApi, linkParentByStudentIdentityApi } from '../../domains/student/services';
 import { getReportCards, getAttendancesByClass, getClass } from '../../domains/academic/services';
 
 export class ParentDashboardWorkflow {
@@ -149,5 +149,14 @@ export class ParentDashboardWorkflow {
     tenantId?: string
   ): Promise<Result<{ studentId: string; studentName: string; relationId: string }>> {
     return redeemParentLinkCodeApi(code, tenantId);
+  }
+
+  static async linkParentByStudentIdentity(params: {
+    nisn: string;
+    birthDate: string;
+    parentPhone?: string;
+    tenantId?: string;
+  }): Promise<Result<{ studentId: string; studentName: string; relationId: string }>> {
+    return linkParentByStudentIdentityApi(params);
   }
 }

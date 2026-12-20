@@ -15,9 +15,33 @@ import { getSessionUser, SessionUser } from './auth';
  * 5. Authoritative `parent_student_relations` listing + 1-click revoke by student/school admin.
  */
 
-export const PARENT_LINK_TTL_MS = 15 * 60 * 1000; // 15 minutes
+export const PARENT_LINK_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours (single-use + revocable)
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32 chars (no 0/O/1/I)
 const CODE_LENGTH = 8;
+
+export function normalizeIndonesianPhone(raw: unknown): string {
+  const digits = String(raw || '').replace(/\D+/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('0')) return `62${digits.slice(1)}`;
+  if (digits.startsWith('8')) return `62${digits}`;
+  return digits;
+}
+
+export function normalizeBirthDateIso(raw: unknown): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const dmy = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+  if (dmy) {
+    const [, d, m, y] = dmy;
+    return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+  }
+  const parsed = new Date(s);
+  if (!Number.isNaN(parsed.getTime())) {
+    return `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}-${String(parsed.getDate()).padStart(2, '0')}`;
+  }
+  return '';
+}
 
 const redeemRateBuckets = new Map<string, { count: number; resetAt: number }>();
 
@@ -422,12 +446,12 @@ export function createParentLinkRouter(): Router {
         });
       }
 
-      // STRICT 15-MINUTE TTL CHECK (also rejects legacy permanent codes without expiry!)
+      // STRICT 24-HOUR TTL CHECK (also rejects legacy permanent codes without expiry!)
       const now = Date.now();
       if (isParentLinkCodeExpired(matchedStudent.parentLinkCodeExpiresAt, now)) {
         return res.status(410).json({
           success: false,
-          error: 'Kode sudah kedaluwarsa (berlaku 15 menit). Minta anak Anda klik "Buat Kode Baru" di menu Profil.',
+          error: 'Kode sudah kedaluwarsa (berlaku 24 jam). Minta anak Anda klik "Buat Kode Baru" di menu Profil.',
         });
       }
 
@@ -504,6 +528,183 @@ export function createParentLinkRouter(): Router {
     } catch (err: any) {
       console.error('[parent-link/redeem] Error:', err);
       return res.status(500).json({ success: false, error: 'Gagal memproses penyambungan akun orang tua.' });
+    }
+  });
+
+  // 5. PARENT ALTERNATIVE: Link child via NISN + Birth Date + Matching School-Recorded Parent WA Number
+  router.post('/link-by-identity', async (req: Request, res: Response) => {
+    try {
+      const session = getSessionUser(req);
+      if (!session) return res.status(401).json({ success: false, error: 'Autentikasi diperlukan.' });
+
+      const rateKey = `idlink:${session.uid}:${req.ip || 'ip'}`;
+      const rate = checkRedeemRateLimit(rateKey, 5, 15 * 60 * 1000);
+      if (!rate.allowed) {
+        return res.status(429).json({
+          success: false,
+          error: `Terlalu banyak percobaan. Coba lagi dalam ${Math.ceil(rate.retryAfterSeconds / 60)} menit.`,
+        });
+      }
+
+      const rawNisn = String(req.body?.nisn || '').replace(/\s+/g, '').trim();
+      const inputBirthIso = normalizeBirthDateIso(req.body?.birthDate);
+      const requestedTenant = String(req.body?.tenantId || '').trim();
+
+      if (!rawNisn || !inputBirthIso) {
+        return res.status(400).json({
+          success: false,
+          error: 'NISN dan Tanggal Lahir anak wajib diisi.',
+        });
+      }
+
+      const ctx = await resolveCallerContext(session, requestedTenant);
+      if (!ctx) return res.status(404).json({ success: false, error: 'Profil orang tua tidak ditemukan.' });
+
+      const canParent = ctx.roles.has('parent') || ctx.roles.has('super_admin') || ctx.roles.has('admin');
+      if (!canParent) {
+        return res.status(403).json({ success: false, error: 'Akses ditolak: Khusus akun Orang Tua.' });
+      }
+
+      const parentWaNorm = normalizeIndonesianPhone(
+        req.body?.parentPhone || ctx.userData.waNumber || ctx.userData.phone || ''
+      );
+      if (!parentWaNorm || parentWaNorm.length < 9) {
+        return res.status(400).json({
+          success: false,
+          error: 'Nomor WhatsApp Anda belum tercatat. Masukkan Nomor WhatsApp yang terdaftar di biodata siswa.',
+        });
+      }
+
+      const pool = getDbPool();
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT doc_id, tenant_id, data FROM app_documents WHERE collection_path = 'users'`
+      );
+
+      let matchedDocId = '';
+      let matchedStudent: any = null;
+      let matchedTenant = '';
+
+      for (const r of rows) {
+        try {
+          const u = JSON.parse(r.data);
+          if (!u || u.role !== 'student') continue;
+          const uTenant = String(u.tenantId || r.tenant_id || 'default').trim();
+          if (ctx.tenantId && ctx.tenantId !== 'default' && uTenant && uTenant !== 'default' && uTenant !== ctx.tenantId) {
+            continue;
+          }
+          const uNisn = String(u.nisn || '').replace(/\s+/g, '').trim();
+          const uNis = String(u.nis || '').replace(/\s+/g, '').trim();
+          if (uNisn === rawNisn || uNis === rawNisn) {
+            matchedDocId = r.doc_id;
+            matchedStudent = u;
+            matchedTenant = uTenant || ctx.tenantId || 'default';
+            break;
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (!matchedStudent) {
+        return res.status(404).json({
+          success: false,
+          error: 'Data siswa dengan NISN tersebut tidak ditemukan di sekolah ini.',
+        });
+      }
+
+      const stuStatus = String(matchedStudent.status || '').toLowerCase();
+      if (stuStatus === 'graduated' || stuStatus === 'inactive') {
+        return res.status(400).json({
+          success: false,
+          error: 'Akun siswa berstatus lulus/nonaktif sehingga tidak dapat ditautkan.',
+        });
+      }
+
+      const stuBirthIso = normalizeBirthDateIso(matchedStudent.birthDate || matchedStudent.tanggalLahir);
+      if (!stuBirthIso) {
+        return res.status(400).json({
+          success: false,
+          error:
+            'Tanggal lahir siswa belum diisi di biodata sekolah. Gunakan tautan undangan WA/QR dari HP anak Anda atau hubungi Wali Kelas/TU.',
+        });
+      }
+      if (stuBirthIso !== inputBirthIso) {
+        return res.status(400).json({
+          success: false,
+          error: 'Tanggal lahir tidak cocok dengan data siswa di sekolah.',
+        });
+      }
+
+      const recordedParentPhones = [
+        matchedStudent.waParentNumber,
+        matchedStudent.parentPhone,
+        matchedStudent.parentWa,
+        matchedStudent.fatherPhone,
+        matchedStudent.motherPhone,
+        matchedStudent.guardianPhone,
+      ]
+        .map(normalizeIndonesianPhone)
+        .filter((p) => p.length >= 9);
+
+      if (recordedParentPhones.length === 0) {
+        return res.status(400).json({
+          success: false,
+          error:
+            'Nomor WhatsApp orang tua belum tercatat di biodata anak Anda. Gunakan undangan WA/QR dari HP anak atau lengkapi biodata melalui TU/Wali Kelas.',
+        });
+      }
+
+      if (!recordedParentPhones.includes(parentWaNorm)) {
+        return res.status(403).json({
+          success: false,
+          error:
+            'Nomor WhatsApp Anda belum cocok dengan Nomor WA Orang Tua di biodata sekolah. Gunakan tautan undangan WA/QR dari anak Anda.',
+        });
+      }
+
+      const now = Date.now();
+      const studentUid = String(matchedStudent.uid || matchedDocId);
+      const relationId = `rel_${ctx.uid}_${studentUid}`;
+
+      await upsertAppDocument('parents', ctx.uid, matchedTenant, {
+        id: ctx.uid,
+        userId: ctx.uid,
+        tenantId: matchedTenant,
+        fullName: ctx.userData.name || ctx.userData.displayName || 'Orang Tua / Wali',
+        email: ctx.userData.email || '',
+        phoneNumber: parentWaNorm,
+        updatedAt: now,
+      });
+
+      await upsertAppDocument('parent_student_relations', relationId, matchedTenant, {
+        id: relationId,
+        tenantId: matchedTenant,
+        parentId: ctx.uid,
+        parentName: ctx.userData.name || ctx.userData.displayName || 'Orang Tua / Wali',
+        parentEmail: ctx.userData.email || '',
+        parentPhone: parentWaNorm,
+        studentId: studentUid,
+        studentName: matchedStudent.name || matchedStudent.displayName || 'Siswa',
+        relationRole: 'Orang Tua / Wali',
+        isPrimary: false,
+        status: 'ACTIVE',
+        linkedMethod: 'nisn_birth_wa_verified',
+        accessPermissions: ['view_only', 'attendance_read', 'grade_read'],
+        linkedAt: now,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      return res.json({
+        success: true,
+        relationId,
+        studentId: studentUid,
+        studentName: matchedStudent.name || matchedStudent.displayName || 'Siswa',
+        className: matchedStudent.className || '',
+      });
+    } catch (err: any) {
+      console.error('[parent-link/link-by-identity] Error:', err);
+      return res.status(500).json({ success: false, error: 'Gagal memverifikasi data siswa.' });
     }
   });
 

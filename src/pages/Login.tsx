@@ -17,6 +17,22 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [showPasswordFormInInvite, setShowPasswordFormInInvite] = useState(false);
+
+  const pendingParentLinkCode = (() => {
+    try {
+      const fromUrl = new URLSearchParams(location.search).get('linkParent');
+      if (fromUrl) {
+        const cleaned = fromUrl.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+        if (cleaned.length >= 6) return cleaned;
+      }
+      const fromStorage = sessionStorage.getItem('pendingParentLinkCode') || '';
+      return fromStorage.length >= 6 ? fromStorage : '';
+    } catch {
+      return '';
+    }
+  })();
+  const isParentInviteMode = Boolean(tenantProfile && pendingParentLinkCode);
 
   const schoolDisplayName = tenantProfile
     ? (tenantProfile.shortName?.trim() || tenantProfile.schoolName || 'Portal Sekolah')
@@ -29,7 +45,14 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
       localStorage.setItem('pendingLoginTenantId', tenantProfile.tenantId);
       localStorage.setItem('pendingLoginSchoolName', schoolDisplayName);
     }
-  }, [schoolDisplayName, tenantProfile?.tenantId]);
+    if (pendingParentLinkCode) {
+      try {
+        sessionStorage.setItem('pendingParentLinkCode', pendingParentLinkCode);
+      } catch {
+        // ignore
+      }
+    }
+  }, [schoolDisplayName, tenantProfile?.tenantId, pendingParentLinkCode]);
 
   // If user is logged in to global SaaS login but is not a platform admin, sign them out.
   useEffect(() => {
@@ -87,6 +110,9 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
       const sp = new URLSearchParams(location.search);
       if (tenantProfile.tenantId && !sp.get('tenant')) {
         sp.set('tenant', tenantProfile.tenantId);
+      }
+      if (pendingParentLinkCode && !sp.get('role')) {
+        sp.set('role', 'parent');
       }
       const qs = sp.toString();
       return <Navigate to={`/setup-profile${qs ? `?${qs}` : ''}`} replace />;
@@ -164,14 +190,28 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
           <div className="h-1.5 w-full" style={{ backgroundColor: brandColor }} />
 
           <div className="p-7 sm:p-8 space-y-5">
-            <div className="text-center space-y-1">
-              <h2 className="text-base font-bold text-slate-900">
-                {tenantProfile ? 'Masuk ke Akun Anda' : 'Masuk Administrator Platform'}
-              </h2>
-              <p className="text-xs text-slate-500 leading-relaxed">
-                Gunakan Email / NISN &amp; Password atau masuk 1-klik dengan Google.
-              </p>
-            </div>
+            {isParentInviteMode ? (
+              <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-4 text-center space-y-1.5">
+                <p className="text-xs font-extrabold uppercase tracking-wider text-emerald-700">
+                  Undangan Portal Orang Tua
+                </p>
+                <h2 className="text-base font-bold text-slate-900">
+                  Hubungkan Akun Orang Tua Anda
+                </h2>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Klik tombol <strong>Masuk dengan Google</strong> di bawah ini (1 klik). Setelah masuk, akun Anda otomatis terhubung dengan putra/putri Anda.
+                </p>
+              </div>
+            ) : (
+              <div className="text-center space-y-1">
+                <h2 className="text-base font-bold text-slate-900">
+                  {tenantProfile ? 'Masuk ke Akun Anda' : 'Masuk Administrator Platform'}
+                </h2>
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  Gunakan Email / NISN &amp; Password atau masuk 1-klik dengan Google.
+                </p>
+              </div>
+            )}
 
             {error && (
               <div
@@ -185,6 +225,36 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
               </div>
             )}
 
+            {isParentInviteMode && (
+              <div className="space-y-3">
+                <button
+                  type="button"
+                  onClick={handleLogin}
+                  disabled={isLoggingIn}
+                  style={{ backgroundColor: brandColor }}
+                  className="w-full flex items-center justify-center gap-3 py-3 px-4 rounded-xl text-sm font-bold text-white shadow-md hover:opacity-95 active:scale-[0.99] disabled:opacity-50 transition-all cursor-pointer"
+                >
+                  <svg className="w-4 h-4 shrink-0 bg-white rounded-full p-0.5" viewBox="0 0 24 24" aria-hidden="true">
+                    <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z" />
+                    <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z" />
+                    <path fill="#FBBC05" d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z" />
+                    <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z" />
+                  </svg>
+                  <span>{isLoggingIn ? 'Memproses...' : 'Masuk dengan Google (1 Klik)'}</span>
+                </button>
+                <div className="text-center">
+                  <button
+                    type="button"
+                    onClick={() => setShowPasswordFormInInvite((v) => !v)}
+                    className="text-xs font-medium text-slate-500 hover:text-slate-800 underline"
+                  >
+                    {showPasswordFormInInvite ? 'Sembunyikan login password' : 'Sudah punya akun Email & Password?'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {(!isParentInviteMode || showPasswordFormInInvite) && (
             <form onSubmit={handlePasswordLogin} className="space-y-3.5">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -239,7 +309,10 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
                 {isLoggingIn ? 'Memproses...' : 'Masuk'}
               </button>
             </form>
+            )}
 
+            {!isParentInviteMode && (
+            <>
             <div className="relative flex items-center py-1">
               <div className="flex-grow border-t border-slate-200" />
               <span className="shrink mx-3 text-[11px] font-medium text-slate-400 uppercase tracking-wider">
@@ -278,6 +351,8 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
               </svg>
               <span>Masuk dengan Google</span>
             </button>
+            </>
+            )}
 
             {tenantProfile && (
               <p className="text-[11px] text-center text-slate-400">
