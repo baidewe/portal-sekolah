@@ -22,7 +22,7 @@ import { startMonthlyParentWaScheduler } from './server/parentMonthlyWaJob';
 
 async function startServer() {
   const app = express();
-  const PORT = Number(process.env.PORT) || 3000;
+  const PORT = process.env.PORT || 3000;
 
   // Trust proxy for cPanel / Passenger / Nginx reverse proxy
   app.set('trust proxy', 1);
@@ -323,9 +323,15 @@ Format output HARUS berupa JSON object dengan 3 field:
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server running on http://localhost:${PORT}`);
-  });
+  if (typeof PORT === 'string' && isNaN(Number(PORT))) {
+    app.listen(PORT, () => {
+      console.log(`Server running on socket ${PORT}`);
+    });
+  } else {
+    app.listen(Number(PORT), '0.0.0.0', () => {
+      console.log(`Server running on http://localhost:${PORT}`);
+    });
+  }
 }
 
 startServer();
