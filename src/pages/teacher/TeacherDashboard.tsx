@@ -19,6 +19,7 @@ import TeacherTodaySummary from './TeacherTodaySummary';
 import TeacherJournalHistoryPanel from './TeacherJournalHistoryPanel';
 import TeacherLmsPanel from './TeacherLmsPanel';
 import TeacherLegalDocsPanel from './TeacherLegalDocsPanel';
+import TeacherStudentEngagementPanel from '../../components/teacher/TeacherStudentEngagementPanel';
 import { exportToCSV } from '../../lib/exportUtils';
 import {
   groupConsecutiveScheduleSessions,
@@ -78,6 +79,7 @@ export default function TeacherDashboard() {
 
   const tabs = [
     { id: 'absensi', label: 'Absensi & Jurnal', icon: <Users className="w-5 h-5" /> },
+    { id: 'interaksi', label: 'Siswa & Ekskul', icon: <MessageSquare className="w-5 h-5 text-indigo-600" /> },
     { id: 'piket', label: 'Guru Piket', icon: <AlertCircle className="w-5 h-5" /> },
     ...(homeroomClass ? [{ id: 'walikelas', label: 'Wali Kelas', icon: <Users className="w-5 h-5 text-indigo-500" /> }] : []),
     { id: 'promes', label: 'Prota & Promes', icon: <BookOpen className="w-5 h-5" /> },
@@ -124,6 +126,7 @@ export default function TeacherDashboard() {
 
         <div className="p-6">
           {activeTab === 'absensi' && <AbsensiPanel profile={profile} frozen={frozen} />}
+          {activeTab === 'interaksi' && <TeacherStudentEngagementPanel profile={profile} homeroomClass={homeroomClass} frozen={frozen} />}
           {activeTab === 'piket' && <PiketPanel profile={profile} frozen={frozen} />}
           {activeTab === 'walikelas' && homeroomClass && <WaliKelasPanel profile={profile} className={homeroomClass} frozen={frozen} />}
           {activeTab === 'promes' && <ProtaPromesPanel />}

@@ -1390,6 +1390,8 @@ class VirtualDatabaseEngine {
             payments: toList('payments'),
             legalDocs: toList('teacher_legal_docs'),
             admissionRegistrations: toList('admission_registrations'),
+            lessonReflections: toList('lesson_reflections'),
+            studentConsultations: toList('student_consultations'),
           });
           const promptPacket = serializeExecutiveSnapshotForAi(snapshot);
           return {

@@ -17,6 +17,8 @@ import StudentLmsPanel from './StudentLmsPanel';
 import AlumniBookShelfView from './AlumniBookShelfView';
 import PublishedRaportViewerCard from '../../components/academic/PublishedRaportViewerCard';
 import StudentBiodataFormCard from '../../components/academic/StudentBiodataFormCard';
+import StudentDailyReflectionCard from '../../components/student/StudentDailyReflectionCard';
+import StudentEngagementHub from '../../components/student/StudentEngagementHub';
 import AccountSecurityCard from '../../components/auth/AccountSecurityCard';
 import PassportPhotoCropperModal from '../../components/shared/PassportPhotoCropperModal';
 import { StudentCardTemplateConfig, createDefaultStudentCardConfig } from '../../lib/studentCardRenderer';
@@ -24,7 +26,7 @@ import { StudentCardTemplateConfig, createDefaultStudentCardConfig } from '../..
 export default function StudentDashboard() {
   const { profile, refreshProfile } = useAuth();
   const { activeTenant } = useTenant();
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'schedule' | 'lms' | 'payment' | 'profile'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'schedule' | 'lms' | 'engagement' | 'payment' | 'profile'>('dashboard');
   const [showIdCard, setShowIdCard] = useState(false);
   const [cardConfig, setCardConfig] = useState<StudentCardTemplateConfig | null>(null);
 
@@ -98,13 +100,23 @@ export default function StudentDashboard() {
           </div>
         </div>
         <div className="flex border-t border-gray-100 overflow-x-auto">
-          {['dashboard', 'schedule', 'lms', 'payment', 'profile'].map(tab => (
+          {['dashboard', 'schedule', 'lms', 'engagement', 'payment', 'profile'].map(tab => (
             <button 
               key={tab}
               onClick={() => setActiveTab(tab as any)}
               className={`flex-1 whitespace-nowrap px-4 py-4 text-center font-bold text-sm capitalize ${activeTab === tab ? 'text-blue-600 border-b-2 border-blue-600 bg-blue-50/50' : 'text-gray-500 hover:bg-gray-50'}`}
             >
-              {tab === 'dashboard' ? 'Dashboard' : tab === 'schedule' ? 'Jadwal' : tab === 'lms' ? 'Kelas Digital' : tab === 'payment' ? 'Pembayaran' : 'Profil'}
+              {tab === 'dashboard'
+                ? 'Dashboard'
+                : tab === 'schedule'
+                  ? 'Jadwal'
+                  : tab === 'lms'
+                    ? 'Kelas Digital'
+                    : tab === 'engagement'
+                      ? 'Minat & Ekskul'
+                      : tab === 'payment'
+                        ? 'Pembayaran'
+                        : 'Profil'}
             </button>
           ))}
         </div>
@@ -112,6 +124,12 @@ export default function StudentDashboard() {
 
       {activeTab === 'dashboard' && (
         <div className="space-y-6">
+          <StudentDailyReflectionCard
+            studentId={profile?.uid}
+            studentName={profile?.name}
+            className={profile?.className}
+            tenantId={activeTenant?.id}
+          />
           <PublishedRaportViewerCard
             studentId={profile?.uid}
             tenantId={activeTenant?.id}
@@ -122,6 +140,7 @@ export default function StudentDashboard() {
       )}
       {activeTab === 'schedule' && <ScheduleTab profile={profile} />}
       {activeTab === 'lms' && <StudentLmsPanel profile={profile} />}
+      {activeTab === 'engagement' && <StudentEngagementHub profile={profile} />}
       {activeTab === 'payment' && <PaymentTab profile={profile} />}
       {activeTab === 'profile' && <ProfileTab profile={profile} refreshProfile={refreshProfile} />}
 
@@ -347,13 +366,13 @@ function ScheduleTab({ profile }: { profile: any }) {
 }
 
 function PaymentTab({ profile }: { profile: any }) {
+  const { activeTenant } = useTenant();
   const [billings, setBillings] = useState<any[]>([]);
   const [payments, setPayments] = useState<any[]>([]);
-  const [classes, setClasses] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   
   const [showPaymentForm, setShowPaymentForm] = useState(false);
-  const [selectedBilling, setSelectedBilling] = useState<any>(null);
+  const [selectedBillingId, setSelectedBillingId] = useState<string>('');
   
   const [payAmount, setPayAmount] = useState('');
   const [payMonth, setPayMonth] = useState('');
@@ -361,39 +380,51 @@ function PaymentTab({ profile }: { profile: any }) {
   const [payMethod, setPayMethod] = useState('transfer');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  const selectedBilling = billings.find((b) => b.id === selectedBillingId) || null;
+
   useEffect(() => {
     fetchData();
-  }, [profile?.uid]);
+  }, [profile?.uid, activeTenant?.id]);
 
   const fetchData = async () => {
     if (!profile?.uid) return;
     setLoading(true);
     try {
+      const tenantId = activeTenant?.id;
+      const matchTenant = (x: any) => !tenantId || tenantId === 'default' || !x?.tenantId || x.tenantId === tenantId;
+
       const clsRes = await getStudentClasses();
-      const clsList = clsRes.isSuccess ? clsRes.getValue() : [];
-      setClasses(clsList);
-      const studentClass = clsList.find((c: any) => c.id === profile?.classId || c.name === profile?.className || c.students?.some((s: any) => s.uid === profile?.uid));
+      const clsList = (clsRes.isSuccess ? clsRes.getValue() : []).filter(matchTenant);
+      const studentClass = clsList.find(
+        (c: any) =>
+          c.id === profile?.classId ||
+          c.name === profile?.className ||
+          c.students?.some((s: any) => s.uid === profile?.uid)
+      );
 
       const billRes = await getStudentBillingEvents();
-      const allBills = billRes.isSuccess ? billRes.getValue() : [];
-      
+      const allBills = (billRes.isSuccess ? billRes.getValue() : []).filter(matchTenant);
+
       const myBills = allBills.filter((b: any) => {
-         if (b.targetType === 'all') return true;
-         if (b.targetType === 'class') {
-           const classMatched = 
-             (studentClass && (b.targetValue === studentClass.id || b.targetValue === studentClass.name)) ||
-             (profile?.classId && b.targetValue === profile?.classId) ||
-             (profile?.className && b.targetValue === profile?.className);
-           if (classMatched) return true;
-         }
-         if (b.targetType === 'student' && b.targetValue === profile.uid) return true;
-         return false;
+        if (b.targetType === 'all') return true;
+        if (b.targetType === 'class') {
+          const normTarget = String(b.targetValue || '').trim().toLowerCase();
+          const classMatched =
+            (studentClass &&
+              (String(studentClass.id || '').trim().toLowerCase() === normTarget ||
+                String(studentClass.name || '').trim().toLowerCase() === normTarget)) ||
+            (profile?.classId && String(profile.classId).trim().toLowerCase() === normTarget) ||
+            (profile?.className && String(profile.className).trim().toLowerCase() === normTarget);
+          if (classMatched) return true;
+        }
+        if (b.targetType === 'student' && b.targetValue === profile.uid) return true;
+        return false;
       });
       setBillings(myBills);
 
       const payRes = await getStudentPayments(profile.uid);
       if (payRes.isSuccess) {
-        setPayments(payRes.getValue());
+        setPayments(payRes.getValue().filter(matchTenant));
       }
     } catch (e) {
       console.error(e);
@@ -402,12 +433,41 @@ function PaymentTab({ profile }: { profile: any }) {
     }
   };
 
-  const handlePayClick = (bill: any) => {
-    setSelectedBilling(bill);
-    setPayAmount(bill.amount?.toString() || '');
+  const handleOpenAjukanModal = () => {
+    const firstBill = billings[0] || null;
+    setSelectedBillingId(firstBill?.id || '');
+    setPayAmount(firstBill?.amount ? String(firstBill.amount) : '');
     setPayMonth('');
     setPayYear(new Date().getFullYear().toString());
+    setPayMethod('transfer');
     setShowPaymentForm(true);
+  };
+
+  const handleSelectBillingChange = (billingId: string) => {
+    setSelectedBillingId(billingId);
+    const chosen = billings.find((b) => b.id === billingId);
+    setPayAmount(chosen?.amount ? String(chosen.amount) : '');
+    setPayMonth('');
+  };
+
+  const formatPaymentDate = (val: any): string => {
+    if (!val) return '-';
+    if (typeof val?.toMillis === 'function') {
+      return new Date(val.toMillis()).toLocaleDateString('id-ID');
+    }
+    if (typeof val?.seconds === 'number') {
+      return new Date(val.seconds * 1000).toLocaleDateString('id-ID');
+    }
+    const d = new Date(val);
+    return Number.isNaN(d.getTime()) ? '-' : d.toLocaleDateString('id-ID');
+  };
+
+  const getPaymentSortTime = (val: any): number => {
+    if (!val) return 0;
+    if (typeof val?.toMillis === 'function') return val.toMillis();
+    if (typeof val?.seconds === 'number') return val.seconds * 1000;
+    const t = new Date(val).getTime();
+    return Number.isNaN(t) ? 0 : t;
   };
 
   const submitPayment = async (e: React.FormEvent) => {
@@ -416,8 +476,11 @@ function PaymentTab({ profile }: { profile: any }) {
     setIsSubmitting(true);
     try {
       const paymentData: any = {
+        tenantId: activeTenant?.id || 'default',
         billingId: selectedBilling.id,
+        billingEventId: selectedBilling.id,
         billingEventTitle: selectedBilling.title,
+        title: selectedBilling.title,
         studentId: profile.uid,
         studentName: profile.name || 'Siswa',
         nisn: profile.nisn || '-',
@@ -426,22 +489,30 @@ function PaymentTab({ profile }: { profile: any }) {
         method: payMethod,
         status: 'pending',
         createdAt: new Date(),
-        updatedAt: new Date()
+        updatedAt: new Date(),
       };
-      
+
       if (selectedBilling.billingType === 'monthly') {
         paymentData.month = payMonth;
+        paymentData.months = payMonth ? [payMonth] : [];
         paymentData.year = payYear;
       }
-      
-      // Deteksi jika pembayaran adalah cicilan (kurang dari jumlah tagihan penuh)
-      const currentPaid = payments.filter(p => p.billingId === selectedBilling.id && p.status !== 'rejected').reduce((acc, p) => acc + (Number(p.amount) || 0), 0);
-      if (Number(payAmount) + currentPaid < selectedBilling.amount) {
+
+      // Deteksi cicilan (kurang dari nominal standar sekali bayar)
+      const currentPaid = payments
+        .filter(
+          (p) =>
+            (p.billingId === selectedBilling.id || p.billingEventId === selectedBilling.id) &&
+            p.status !== 'rejected'
+        )
+        .reduce((acc, p) => acc + (Number(p.amount) || 0), 0);
+      if (selectedBilling.billingType !== 'monthly' && Number(payAmount) + currentPaid < selectedBilling.amount) {
         paymentData.isInstallment = true;
       }
+
       const res = await createStudentPayment(paymentData);
       if (res.isSuccess) {
-        alert('Berhasil mengajukan pembayaran. Menunggu konfirmasi bendahara.');
+        alert('Pengajuan pembayaran berhasil dikirim. Menunggu verifikasi Bendahara.');
         setShowPaymentForm(false);
         await fetchData();
       } else {
@@ -455,113 +526,159 @@ function PaymentTab({ profile }: { profile: any }) {
     }
   };
 
+  const selectedBillingPaidTotal = selectedBilling
+    ? payments
+        .filter(
+          (p) =>
+            (p.billingId === selectedBilling.id || p.billingEventId === selectedBilling.id) &&
+            p.status === 'approved'
+        )
+        .reduce((acc, p) => acc + (Number(p.amount) || 0), 0)
+    : 0;
+
   return (
     <div className="space-y-6">
       <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
-        <h3 className="text-lg font-bold text-gray-900 mb-4 flex items-center">
-          <CreditCard className="w-5 h-5 text-blue-600 mr-2" />
-          Tagihan Saya
-        </h3>
-        {loading ? <div className="py-4 text-center text-gray-500">Memuat...</div> : (
-          <div className="space-y-4">
-            {billings.length === 0 ? (
-              <div className="text-center py-8 text-gray-500 border border-dashed rounded-xl">Belum ada tagihan</div>
-            ) : billings.map(bill => {
-               const billPayments = payments.filter(p => p.billingId === bill.id && p.status !== 'rejected');
-               const totalPaid = billPayments.reduce((acc, p) => acc + (Number(p.amount) || 0), 0);
-               const isPaid = totalPaid >= bill.amount;
-               const pendingPayments = billPayments.filter(p => p.status === 'pending');
-
-               return (
-                 <div key={bill.id} className="border border-gray-200 rounded-xl p-4 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-                   <div>
-                     <h4 className="font-bold text-gray-900">{bill.title}</h4>
-                     <p className="text-sm text-gray-500">Rp {Number(bill.amount).toLocaleString('id-ID')} • {bill.billingType === 'monthly' ? 'Bulanan' : 'Insidental'}</p>
-                     {pendingPayments.length > 0 && (
-                       <span className="inline-block mt-2 text-xs font-medium bg-yellow-100 text-yellow-800 px-2 py-1 rounded-full">Ada pembayaran pending</span>
-                     )}
-                   </div>
-                   <div className="text-right flex items-center gap-4">
-                     <div>
-                       <div className="text-xs text-gray-500 mb-1">Status</div>
-                       {isPaid ? (
-                         <span className="flex items-center text-green-600 font-bold text-sm"><CheckCircle2 className="w-4 h-4 mr-1"/> Lunas</span>
-                       ) : (
-                         <span className="text-red-600 font-bold text-sm">Kurang Rp {(bill.amount - totalPaid).toLocaleString('id-ID')}</span>
-                       )}
-                     </div>
-                     {!isPaid && (
-                       <button onClick={() => handlePayClick(bill)} className="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-blue-700 transition-colors">
-                         Bayar
-                       </button>
-                     )}
-                   </div>
-                 </div>
-               );
-            })}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-5">
+          <div>
+            <h3 className="text-lg font-bold text-gray-900 flex items-center">
+              <CreditCard className="w-5 h-5 text-blue-600 mr-2" />
+              Riwayat &amp; Administrasi Pembayaran
+            </h3>
+            <p className="text-xs text-gray-500 mt-0.5">
+              Ajukan konfirmasi pembayaran sekolah dan pantau status verifikasi dari Bendahara.
+            </p>
           </div>
-        )}
-      </div>
+          <button
+            type="button"
+            onClick={handleOpenAjukanModal}
+            disabled={loading || billings.length === 0}
+            className="inline-flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2.5 rounded-xl text-sm font-bold transition-colors disabled:opacity-50 shrink-0 shadow-xs"
+          >
+            <PlusCircle className="w-4 h-4" />
+            <span>Ajukan Pembayaran</span>
+          </button>
+        </div>
 
-      <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
-        <h3 className="text-lg font-bold text-gray-900 mb-4 flex items-center">
-          <Clock className="w-5 h-5 text-gray-600 mr-2" />
-          Riwayat Pembayaran
-        </h3>
-        {loading ? <div className="py-4 text-center text-gray-500">Memuat...</div> : (
+        {loading ? (
+          <div className="py-8 text-center text-gray-500 text-sm">Memuat riwayat pembayaran...</div>
+        ) : (
           <div className="overflow-x-auto">
-             <table className="w-full text-left text-sm">
-                <thead className="bg-gray-50 border-b border-gray-100 text-gray-500 uppercase">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-gray-50 border-b border-gray-100 text-gray-500 uppercase text-xs">
+                <tr>
+                  <th className="px-4 py-3">Tanggal</th>
+                  <th className="px-4 py-3">Jenis Pembayaran</th>
+                  <th className="px-4 py-3">Metode</th>
+                  <th className="px-4 py-3">Nominal</th>
+                  <th className="px-4 py-3">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {payments.length === 0 ? (
                   <tr>
-                    <th className="px-4 py-3">Tanggal</th>
-                    <th className="px-4 py-3">Tagihan</th>
-                    <th className="px-4 py-3">Metode</th>
-                    <th className="px-4 py-3">Nominal</th>
-                    <th className="px-4 py-3">Status</th>
+                    <td colSpan={5} className="py-10 text-center text-gray-500 text-sm">
+                      {billings.length === 0
+                        ? 'Belum ada jenis pembayaran aktif dari Bendahara sekolah.'
+                        : 'Belum ada riwayat pembayaran. Klik "Ajukan Pembayaran" untuk mencatat pembayaran baru.'}
+                    </td>
                   </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
-                  {payments.length === 0 ? (
-                    <tr><td colSpan={5} className="py-8 text-center text-gray-500">Belum ada riwayat pembayaran</td></tr>
-                  ) : payments.sort((a,b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0)).map(p => {
-                     const bill = billings.find(b => b.id === p.billingId);
-                     return (
-                       <tr key={p.id} className="hover:bg-gray-50">
-                         <td className="px-4 py-3">{p.createdAt?.toMillis ? new Date(p.createdAt.toMillis()).toLocaleDateString('id-ID') : '-'}</td>
-                         <td className="px-4 py-3 font-medium text-gray-900">
-                           {bill ? bill.title : 'Tagihan'}
-                           {p.month && <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-800">{p.month} {p.year || ''}</span>}
-                           {p.isInstallment && <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-orange-100 text-orange-800 border border-orange-200">Cicilan</span>}
-                         </td>
-                         <td className="px-4 py-3 uppercase">{p.method}</td>
-                         <td className="px-4 py-3 font-bold text-gray-900">Rp {Number(p.amount).toLocaleString('id-ID')}</td>
-                         <td className="px-4 py-3">
-                           {p.status === 'approved' ? <span className="text-green-600 text-xs font-bold uppercase">Disetujui</span> :
-                            p.status === 'rejected' ? <span className="text-red-600 text-xs font-bold uppercase">Ditolak</span> :
-                            <span className="text-yellow-600 text-xs font-bold uppercase">Menunggu</span>}
-                         </td>
-                       </tr>
-                     );
-                  })}
-                </tbody>
-             </table>
+                ) : (
+                  [...payments]
+                    .sort((a, b) => getPaymentSortTime(b.createdAt) - getPaymentSortTime(a.createdAt))
+                    .map((p) => {
+                      const bill = billings.find(
+                        (b) => b.id === p.billingId || b.id === p.billingEventId
+                      );
+                      return (
+                        <tr key={p.id} className="hover:bg-gray-50">
+                          <td className="px-4 py-3 text-gray-700">{formatPaymentDate(p.createdAt)}</td>
+                          <td className="px-4 py-3 font-medium text-gray-900">
+                            {bill ? bill.title : p.billingEventTitle || p.title || 'Pembayaran Sekolah'}
+                            {p.month && (
+                              <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-800">
+                                {p.month} {p.year || ''}
+                              </span>
+                            )}
+                            {p.isInstallment && (
+                              <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-orange-100 text-orange-800 border border-orange-200">
+                                Cicilan
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 uppercase text-xs font-semibold text-gray-600">{p.method || '-'}</td>
+                          <td className="px-4 py-3 font-bold text-gray-900">
+                            Rp {Number(p.amount || 0).toLocaleString('id-ID')}
+                          </td>
+                          <td className="px-4 py-3">
+                            {p.status === 'approved' ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-xs font-bold">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                Disetujui
+                              </span>
+                            ) : p.status === 'rejected' ? (
+                              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-rose-50 text-rose-700 text-xs font-bold">
+                                Ditolak
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-800 text-xs font-bold">
+                                Menunggu Verifikasi
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                )}
+              </tbody>
+            </table>
           </div>
         )}
       </div>
 
       {showPaymentForm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-white rounded-xl shadow-xl w-full max-w-md overflow-hidden">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden">
             <div className="px-6 py-4 border-b border-gray-100 flex justify-between items-center bg-gray-50">
-              <h3 className="font-bold text-gray-900">Pembayaran Tagihan</h3>
-              <button onClick={() => setShowPaymentForm(false)} className="text-gray-400 hover:text-gray-600"><XCircle className="w-5 h-5"/></button>
+              <h3 className="font-bold text-gray-900">Ajukan Pembayaran</h3>
+              <button
+                type="button"
+                onClick={() => setShowPaymentForm(false)}
+                className="text-gray-400 hover:text-gray-600"
+              >
+                <XCircle className="w-5 h-5" />
+              </button>
             </div>
             <form onSubmit={submitPayment} className="p-6 space-y-4">
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Tagihan</label>
-                <div className="p-3 bg-gray-50 rounded-lg border border-gray-200 font-medium text-gray-900">
-                  {selectedBilling?.title}
-                </div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  Pilih Jenis Pembayaran
+                </label>
+                <select
+                  required
+                  value={selectedBillingId}
+                  onChange={(e) => handleSelectBillingChange(e.target.value)}
+                  className="w-full p-2.5 border border-gray-300 rounded-lg bg-white text-sm focus:ring-blue-500 focus:border-blue-500"
+                >
+                  <option value="">-- Pilih pos pembayaran --</option>
+                  {billings.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.title} — Rp {Number(b.amount || 0).toLocaleString('id-ID')} (
+                      {b.billingType === 'monthly' ? 'Bulanan' : 'Insidental'})
+                    </option>
+                  ))}
+                </select>
+                {selectedBilling && (
+                  <p className="text-xs text-gray-500 mt-1.5">
+                    Nominal standar: <strong>Rp {Number(selectedBilling.amount || 0).toLocaleString('id-ID')}</strong>
+                    {selectedBillingPaidTotal > 0 && (
+                      <span>
+                        {' '}
+                        · Tercatat terverifikasi: <strong className="text-emerald-700">Rp {selectedBillingPaidTotal.toLocaleString('id-ID')}</strong>
+                      </span>
+                    )}
+                  </p>
+                )}
               </div>
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Nominal Pembayaran (Rp)</label>

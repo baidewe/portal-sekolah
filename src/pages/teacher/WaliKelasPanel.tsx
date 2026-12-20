@@ -33,6 +33,11 @@ import {
   printIsolatedRaportElement,
   type RaportPaperSize,
 } from '../../domains/academic/raportPrintUtils';
+import {
+  listStudentExtracurriculars,
+  mapEnrollmentsToRaportExtracurriculars,
+  type StudentExtracurricularEnrollment,
+} from '../../domains/student/studentEngagementService';
 
 export default function WaliKelasPanel({ profile, className, frozen }: { profile: any; className: string; frozen: boolean }) {
   const [activeSubTab, setActiveSubTab] = useState('jurnal');
@@ -837,6 +842,7 @@ function ERaportTab({ className, profile, frozen }: { className: string; profile
   const raportPrintRef = useRef<HTMLDivElement | null>(null);
   const [homeroomNote, setHomeroomNote] = useState('');
   const [extracurriculars, setExtracurriculars] = useState<RaportExtracurricularItem[]>([]);
+  const [classEkskulEnrollments, setClassEkskulEnrollments] = useState<StudentExtracurricularEnrollment[]>([]);
   const [newEkskulName, setNewEkskulName] = useState('');
   const [newEkskulPredicate, setNewEkskulPredicate] = useState<'Sangat Baik' | 'Baik' | 'Cukup'>('Baik');
   const [newEkskulDesc, setNewEkskulDesc] = useState('');
@@ -893,7 +899,7 @@ function ERaportTab({ className, profile, frozen }: { className: string; profile
       setLoading(true);
       try {
         const { getStudentsByClassResult } = await import('../../domains/teacher/services');
-        const [stRes, assSnap, gradesSnap, protaSnap, overrideSnap, attSnap, recSnap] = await Promise.all([
+        const [stRes, assSnap, gradesSnap, protaSnap, overrideSnap, attSnap, recSnap, ekskulList] = await Promise.all([
           getStudentsByClassResult(className),
           getDocs(query(collection(db, 'academic_assessments'), where('className', '==', className))),
           getDocs(collection(db, 'academic_grades')),
@@ -901,7 +907,9 @@ function ERaportTab({ className, profile, frozen }: { className: string; profile
           getDocs(query(collection(db, 'raport_subject_overrides'), where('className', '==', className))).catch(() => null),
           getDocs(query(collection(db, 'attendance_logs'), where('className', '==', className))).catch(() => null),
           getDocs(query(collection(db, 'student_raport_records'), where('className', '==', className))).catch(() => null),
+          listStudentExtracurriculars(activeTenant?.id).catch(() => []),
         ]);
+        setClassEkskulEnrollments(ekskulList || []);
 
         const tenantId = activeTenant?.id;
         const matchTenant = (x: any) => !tenantId || !x?.tenantId || x.tenantId === tenantId;
@@ -1001,7 +1009,15 @@ function ERaportTab({ className, profile, frozen }: { className: string; profile
     const existing = savedRecords[uid];
 
     setHomeroomNote(existing?.homeroomNote || '');
-    setExtracurriculars(Array.isArray(existing?.extracurriculars) ? existing.extracurriculars : []);
+    const savedEkskul = Array.isArray(existing?.extracurriculars) ? existing.extracurriculars : [];
+    if (savedEkskul.length > 0) {
+      setExtracurriculars(savedEkskul);
+    } else {
+      const autoEkskul = mapEnrollmentsToRaportExtracurriculars(
+        classEkskulEnrollments.filter((e) => e.studentId === uid || e.userId === uid)
+      );
+      setExtracurriculars(autoEkskul);
+    }
     setPromotionStatus(existing?.promotionStatus || '');
     setAbsenceOverride({
       sakit: existing?.absenceOverride?.sakit != null ? String(existing.absenceOverride.sakit) : '',
@@ -1476,7 +1492,33 @@ function ERaportTab({ className, profile, frozen }: { className: string; profile
                 <div className="space-y-6">
                   {/* Editor 1: Ekstrakurikuler */}
                   <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
-                    <h4 className="font-bold text-sm text-gray-900">Ekstrakurikuler Peserta Didik</h4>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="font-bold text-sm text-gray-900">Ekstrakurikuler Peserta Didik</h4>
+                      {previewStudent &&
+                        classEkskulEnrollments.some(
+                          (e) =>
+                            e.status === 'active' &&
+                            (e.studentId === previewStudent.uid || e.userId === previewStudent.uid)
+                        ) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const synced = mapEnrollmentsToRaportExtracurriculars(
+                                classEkskulEnrollments.filter(
+                                  (e) =>
+                                    e.studentId === previewStudent.uid ||
+                                    e.userId === previewStudent.uid
+                                )
+                              );
+                              if (synced.length > 0) setExtracurriculars(synced);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold border border-indigo-200"
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                            <span>Tarik dari Pembina Ekskul</span>
+                          </button>
+                        )}
+                    </div>
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
                       <input
                         type="text"

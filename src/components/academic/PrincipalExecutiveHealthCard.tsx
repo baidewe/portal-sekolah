@@ -322,6 +322,14 @@ export default function PrincipalExecutiveHealthCard({
                     · {pillars.akademikSiswa.recentCasesCount} kasus
                   </dd>
                 </div>
+                {pillars.akademikSiswa.reflectionCount > 0 && (
+                  <div className="flex justify-between">
+                    <dt className="text-gray-500">Refleksi Siswa</dt>
+                    <dd className="font-semibold text-indigo-700">
+                      {pillars.akademikSiswa.avgReflectionUnderstanding ?? '—'}% ({pillars.akademikSiswa.reflectionCount})
+                    </dd>
+                  </div>
+                )}
               </dl>
             </div>
 

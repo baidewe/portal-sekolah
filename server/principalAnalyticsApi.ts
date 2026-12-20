@@ -47,6 +47,8 @@ const ANALYTICS_COLLECTIONS = [
   'payments',
   'teacher_legal_docs',
   'admission_registrations',
+  'lesson_reflections',
+  'student_consultations',
 ] as const;
 
 const REPORT_COLLECTION = 'principal_ai_reports';
@@ -261,6 +263,8 @@ async function computeTenantExecutiveSnapshot(
     payments: byCollection.payments,
     legalDocs: byCollection.teacher_legal_docs,
     admissionRegistrations: byCollection.admission_registrations,
+    lessonReflections: byCollection.lesson_reflections,
+    studentConsultations: byCollection.student_consultations,
   });
 
   const promptPacket = serializeExecutiveSnapshotForAi(snapshot);

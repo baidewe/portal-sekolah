@@ -1,11 +1,15 @@
 import React, { useState, useEffect } from 'react';
+import { collection, getDocs } from 'firebase/firestore';
+import { db } from '../../lib/firebase';
+import { useTenant } from '../../foundation/tenant/TenantContext';
 import { getBillingEventsOrderByDateResult, createBillingEventResult, updateBillingEventResult, deleteBillingEventResult } from '../../domains/finance/services';
-import { getMasterCurriculumConfig } from '../../domains/academic/services';
+import { getMasterCurriculumConfig, getCurriculumConfig } from '../../domains/academic/services';
 import { Plus, Trash2, Edit2, X } from 'lucide-react';
 
 export default function MasterTagihanPanel() {
+  const { activeTenant } = useTenant();
   const [events, setEvents] = useState<any[]>([]);
-  const [classes, setClasses] = useState<any[]>([]);
+  const [classes, setClasses] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   
   const [showForm, setShowForm] = useState(false);
@@ -15,18 +19,44 @@ export default function MasterTagihanPanel() {
 
   useEffect(() => {
     fetchData();
-  }, []);
+  }, [activeTenant?.id]);
 
   const fetchData = async () => {
     setLoading(true);
     try {
-      const resEvents = await getBillingEventsOrderByDateResult();
-      if (resEvents.isSuccess) setEvents(resEvents.getValue());
+      const tenantId = activeTenant?.id || '';
+      const matchTenant = (x: any) => !tenantId || tenantId === 'default' || !x?.tenantId || x.tenantId === tenantId;
 
-      const docSnapRes = await getMasterCurriculumConfig();
-      if (docSnapRes.isSuccess && docSnapRes.getValue()) {
-        setClasses(docSnapRes.getValue()?.classes || []);
+      const [resEvents, docSnapRes, fallbackMasterRes, usersSnap] = await Promise.all([
+        getBillingEventsOrderByDateResult().catch(() => null),
+        getMasterCurriculumConfig().catch(() => null),
+        getCurriculumConfig('master').catch(() => null),
+        getDocs(collection(db, 'users')).catch(() => null),
+      ]);
+
+      if (resEvents?.isSuccess) {
+        setEvents(resEvents.getValue().filter(matchTenant));
       }
+
+      const clsSet = new Set<string>();
+      const pushList = (raw: any) => {
+        if (!Array.isArray(raw)) return;
+        for (const c of raw) {
+          const name = typeof c === 'string' ? c.trim() : String(c?.name || '').trim();
+          if (name) clsSet.add(name);
+        }
+      };
+      if (docSnapRes?.isSuccess && docSnapRes.getValue()?.classes) pushList(docSnapRes.getValue()!.classes);
+      if (fallbackMasterRes?.isSuccess && fallbackMasterRes.getValue()?.classes) pushList(fallbackMasterRes.getValue()!.classes);
+      if (usersSnap) {
+        usersSnap.docs.forEach((d) => {
+          const u = d.data() as any;
+          if (matchTenant(u) && u.role === 'student' && u.status !== 'graduated' && u.className) {
+            clsSet.add(String(u.className).trim());
+          }
+        });
+      }
+      setClasses(Array.from(clsSet).sort((a, b) => a.localeCompare(b, 'id')));
     } catch (error) {
       console.error(error);
     } finally {
@@ -50,7 +80,8 @@ export default function MasterTagihanPanel() {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const dataToSave = {
+      const dataToSave: any = {
+        tenantId: activeTenant?.id || 'default',
         title: formData.title,
         amount: Number(formData.amount),
         targetType: formData.targetType,

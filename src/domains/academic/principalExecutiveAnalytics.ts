@@ -107,6 +107,9 @@ export interface PrincipalExecutiveSnapshot {
       }>;
       recentCasesCount: number;
       topCaseCategories: Array<{ category: string; count: number }>;
+      reflectionCount: number;
+      avgReflectionUnderstanding: number | null;
+      openConsultationsCount: number;
     };
     kurikulumSupervisi: {
       score: number | null;
@@ -168,6 +171,8 @@ export interface PrincipalAnalyticsRawInput {
   payments?: any[];
   legalDocs?: any[];
   admissionRegistrations?: any[];
+  lessonReflections?: any[];
+  studentConsultations?: any[];
 }
 
 function clampScore(v: number): number {
@@ -229,6 +234,8 @@ export function buildPrincipalExecutiveSnapshot(
   const payments = (input.payments || []).filter(matchTenant);
   const legalDocs = (input.legalDocs || []).filter(matchTenant);
   const admissionRegs = (input.admissionRegistrations || []).filter(matchTenant);
+  const lessonReflections = (input.lessonReflections || []).filter(matchTenant);
+  const studentConsultations = (input.studentConsultations || []).filter(matchTenant);
 
   const distinctClasses = new Set<string>();
   students.forEach((s) => {
@@ -388,6 +395,31 @@ export function buildPrincipalExecutiveSnapshot(
 
   const academicGradeScore =
     avgGradeOverall !== null ? clampScore((avgGradeOverall / Math.max(1, kktpDefault)) * 85) : null;
+
+  const monthReflections = lessonReflections.filter((r) => {
+    const dStr = String(r?.date || '');
+    if (dStr.startsWith(monthPrefix)) return true;
+    const ts = Number(r?.createdAt || r?.updatedAt || 0);
+    if (ts > 0) {
+      const dt = new Date(ts);
+      return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}` === monthYm;
+    }
+    return false;
+  });
+  const avgReflectionUnderstanding =
+    monthReflections.length > 0
+      ? clampScore(
+          monthReflections.reduce((sum, r) => {
+            const lv = Number(r?.understanding || 3);
+            const pct = lv >= 4 ? 100 : lv === 3 ? 80 : lv === 2 ? 50 : 25;
+            return sum + pct;
+          }, 0) / monthReflections.length
+        )
+      : null;
+  const openConsultationsCount = studentConsultations.filter(
+    (c) => String(c?.status || 'open').toLowerCase() === 'open'
+  ).length;
+
   const studentPillarScore = avgOrNull([dailySummary.monthRate, academicGradeScore]);
 
   // ============================================================================
@@ -607,6 +639,31 @@ export function buildPrincipalExecutiveSnapshot(
   }
 
   // Sort high -> medium -> info
+  if (
+    avgReflectionUnderstanding !== null &&
+    monthReflections.length >= 3 &&
+    avgReflectionUnderstanding < 65
+  ) {
+    priorityAlerts.push({
+      id: 'alert_low_reflection_understanding',
+      severity: 'medium',
+      targetRole: 'Waka Kurikulum',
+      pillar: 'akademikSiswa',
+      title: `Pemahaman refleksi kelas siswa rendah (${avgReflectionUnderstanding}%)`,
+      evidence: `Dari ${monthReflections.length} refleksi siswa bulan ini, rata-rata pemahaman < 65%. Perlu evaluasi metode ajar bersama guru mapel.`,
+    });
+  }
+  if (openConsultationsCount >= 3) {
+    priorityAlerts.push({
+      id: 'alert_open_student_consultations',
+      severity: 'info',
+      targetRole: 'Guru & Wali Kelas',
+      pillar: 'akademikSiswa',
+      title: `${openConsultationsCount} konsultasi/aspirasi siswa belum dibalas`,
+      evidence: `Terdapat pertanyaan materi atau aspirasi siswa yang masih berstatus terbuka di panel Siswa & Ekskul.`,
+    });
+  }
+
   const sevRank = { high: 0, medium: 1, info: 2 };
   priorityAlerts.sort((a, b) => sevRank[a.severity] - sevRank[b.severity]);
 
@@ -656,6 +713,9 @@ export function buildPrincipalExecutiveSnapshot(
         belowKktpSubjects,
         recentCasesCount: monthCases.length,
         topCaseCategories,
+        reflectionCount: monthReflections.length,
+        avgReflectionUnderstanding,
+        openConsultationsCount,
       },
       kurikulumSupervisi: {
         score: kurikulumScore,
@@ -724,7 +784,7 @@ export function serializeExecutiveSnapshotForAi(snap: PrincipalExecutiveSnapshot
       ? `- Kelas prioritas: ${s.attentionClasses.map((x) => `${x.className} (Hadir:${x.attendanceRate ?? '-'}%, BolosParsial:${x.bolosParsialDays}, Alpa:${x.alpaDays})`).join('; ')}`
       : '',
     `- Rata-rata nilai tercatat: ${s.avgGradeOverall ?? 'N/A'} (${s.gradedEntriesCount} entri) | Mapel < KKTP: ${s.belowKktpSubjects.length > 0 ? s.belowKktpSubjects.map((x) => `${x.subject}(${x.avgScore})`).join(', ') : 'tidak ada'}`,
-    `- Catatan kasus bulan ini: ${s.recentCasesCount}${s.topCaseCategories.length > 0 ? ` (${s.topCaseCategories.map((x) => `${x.category}:${x.count}`).join(', ')})` : ''}`,
+    `- Catatan kasus bulan ini: ${s.recentCasesCount}${s.topCaseCategories.length > 0 ? ` (${s.topCaseCategories.map((x) => `${x.category}:${x.count}`).join(', ')})` : ''} | Refleksi siswa: ${s.reflectionCount} respon (rata paham: ${s.avgReflectionUnderstanding ?? 'N/A'}%) | Konsultasi/aspirasi terbuka: ${s.openConsultationsCount}`,
     '',
     `[PILAR 3 — KURIKULUM & SUPERVISI] Skor: ${c.score ?? 'N/A'}/100`,
     `- Slot jadwal aktif: ${c.scheduledSlotsCount} | Prota/Promes: ${c.protaApproved} disahkan, ${c.protaPending} menunggu verifikasi, ${c.protaDraft} draf (total ${c.protaTotal})`,
