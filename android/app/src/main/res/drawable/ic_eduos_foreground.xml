@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Graduation Cap + Shield Emblem centered in adaptive safe zone -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,30 L26,43 L54,56 L82,43 Z" />
+    <path
+        android:fillColor="#DBEAFE"
+        android:pathData="M36,50 L36,65 C36,70 44,75 54,75 C64,75 72,70 72,65 L72,50 L54,59 Z" />
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M76,45 L80,47 L80,66 L76,66 Z" />
+</vector>

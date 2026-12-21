@@ -12,6 +12,7 @@ import {
   sanitizeTenantId,
   generateWithGeminiKey,
   formatGeminiError,
+  resolveAuthenticatedTenant,
 } from './aiGateway';
 import {
   computeTenantMonthlyParentReports,
@@ -246,22 +247,33 @@ export function createTenantIntegrationsRouter(): Router {
       }
 
       const [usageRows] = await pool.query<RowDataPacket[]>(
-        `SELECT feature, status, COUNT(*) as cnt
+        `SELECT feature, key_source, status, COUNT(*) as cnt
          FROM tenant_ai_usage
          WHERE tenant_id = ? AND month_key = ?
-         GROUP BY feature, status`,
+         GROUP BY feature, key_source, status`,
         [tenantId, monthKey]
       );
+
+      const [personalCountRows] = await pool.query<RowDataPacket[]>(
+        `SELECT COUNT(*) as cnt
+         FROM user_ai_integrations
+         WHERE tenant_id = ? AND gemini_api_key_enc IS NOT NULL`,
+        [tenantId]
+      );
+      const personalKeyUsersCount = Number(personalCountRows[0]?.cnt || 0);
 
       let totalRequests = 0;
       let successRequests = 0;
       const byFeature: Record<string, number> = {};
+      const byKeySource: Record<string, number> = { school: 0, personal: 0, school_fallback: 0 };
 
       for (const u of usageRows) {
         const cnt = Number(u.cnt || 0);
         totalRequests += cnt;
         if (u.status === 'success') successRequests += cnt;
         byFeature[u.feature] = (byFeature[u.feature] || 0) + cnt;
+        const ks = String(u.key_source || 'school');
+        byKeySource[ks] = (byKeySource[ks] || 0) + cnt;
       }
 
       return res.json({
@@ -277,6 +289,7 @@ export function createTenantIntegrationsRouter(): Router {
             maskedKey: row?.gemini_key_mask || null,
             updatedAt: row?.gemini_key_updated_at ? new Date(Number(row.gemini_key_updated_at)).toISOString() : null,
             updatedBy: row?.gemini_key_updated_by || null,
+            personalKeyUsersCount,
           },
           whatsapp: {
             provider: 'fonnte',
@@ -295,6 +308,8 @@ export function createTenantIntegrationsRouter(): Router {
             totalRequests,
             successRequests,
             byFeature,
+            byKeySource,
+            personalKeyUsersCount,
           },
         },
       });
@@ -763,6 +778,362 @@ export function createTenantIntegrationsRouter(): Router {
     } catch (err: any) {
       console.error('[tenant-integrations/whatsapp/monthly-dispatch] Error:', err);
       return res.status(500).json({ success: false, error: 'Gagal mengirim ringkasan performa bulanan.' });
+    }
+  });
+
+  // =========================================================================
+  // BYOK TIER-2: Personal Teacher / Educator Encrypted Gemini API Key Vault
+  // Strictly scoped to authenticated user's own (tenant_id, user_uid).
+  // School Admins cannot view or decrypt a teacher's personal API key.
+  // =========================================================================
+
+  const PERSONAL_AI_ALLOWED_ROLES = new Set([
+    'teacher',
+    'guru',
+    'curriculum',
+    'kurikulum',
+    'super_admin',
+    'principal',
+    'kepala_sekolah',
+    'staff',
+    'tu',
+    'bendahara',
+    'finance',
+    'piket',
+    'platform_admin',
+    'platform_engineer',
+  ]);
+
+  async function authorizePersonalAiUser(req: Request, rawTenantId: unknown) {
+    const ctx = await resolveAuthenticatedTenant(req, rawTenantId);
+    if (!ctx.ok || !ctx.user || !ctx.tenantId) {
+      return {
+        ok: false as const,
+        status: ctx.status || 401,
+        error: ctx.error || 'Autentikasi diperlukan.',
+      };
+    }
+
+    const pool = getDbPool();
+    const [userRows] = await pool.query<RowDataPacket[]>(
+      `SELECT data FROM app_documents WHERE collection_path = 'users' AND doc_id = ? LIMIT 1`,
+      [ctx.user.uid]
+    );
+    const roles = new Set<string>();
+    if (userRows.length > 0) {
+      try {
+        const profile = JSON.parse(userRows[0].data);
+        if (profile.role) roles.add(String(profile.role).toLowerCase());
+        if (Array.isArray(profile.additionalRoles)) {
+          profile.additionalRoles.forEach((r: any) => roles.add(String(r || '').toLowerCase()));
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    // Also include tenant membership roles for multi-tenant accounts
+    const [memberRows] = await pool.query<RowDataPacket[]>(
+      `SELECT data FROM app_documents WHERE collection_path = 'tenant_memberships'`
+    );
+    for (const r of memberRows) {
+      try {
+        const m = JSON.parse(r.data);
+        if (
+          (m.userId === ctx.user.uid || m.email === ctx.user.email) &&
+          m.tenantId === ctx.tenantId &&
+          m.status !== 'suspended' &&
+          m.status !== 'disabled'
+        ) {
+          if (m.role) roles.add(String(m.role).toLowerCase());
+          if (Array.isArray(m.roles)) m.roles.forEach((x: any) => roles.add(String(x || '').toLowerCase()));
+          if (Array.isArray(m.additionalRoles)) {
+            m.additionalRoles.forEach((x: any) => roles.add(String(x || '').toLowerCase()));
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    const hasAllowedRole = Array.from(roles).some((r) => PERSONAL_AI_ALLOWED_ROLES.has(r));
+    if (!hasAllowedRole) {
+      return {
+        ok: false as const,
+        status: 403,
+        error: 'Pengaturan API Key AI pribadi hanya tersedia untuk akun Guru & Tendik.',
+      };
+    }
+
+    return {
+      ok: true as const,
+      tenantId: ctx.tenantId,
+      user: ctx.user,
+    };
+  }
+
+  /**
+   * 10. GET Personal AI Key Status (Masked Only) + School Fallback Availability
+   */
+  router.get('/personal-ai', async (req: Request, res: Response) => {
+    try {
+      const auth = await authorizePersonalAiUser(req, req.query.tenantId);
+      if (!auth.ok) {
+        return res.status(auth.status).json({ success: false, error: auth.error });
+      }
+
+      const pool = getDbPool();
+      const monthKey = new Date().toISOString().slice(0, 7);
+
+      const [[userRows], [schoolRows], [usageRows]] = await Promise.all([
+        pool.query<RowDataPacket[]>(
+          `SELECT ai_model, gemini_api_key_enc, gemini_key_mask, updated_at
+           FROM user_ai_integrations
+           WHERE tenant_id = ? AND user_uid = ? LIMIT 1`,
+          [auth.tenantId, auth.user.uid]
+        ),
+        pool.query<RowDataPacket[]>(
+          `SELECT ai_model, gemini_key_mask
+           FROM tenant_integrations
+           WHERE tenant_id = ? LIMIT 1`,
+          [auth.tenantId]
+        ),
+        pool.query<RowDataPacket[]>(
+          `SELECT key_source, COUNT(*) as cnt
+           FROM tenant_ai_usage
+           WHERE tenant_id = ? AND user_uid = ? AND month_key = ? AND status = 'success'
+           GROUP BY key_source`,
+          [auth.tenantId, auth.user.uid, monthKey]
+        ),
+      ]);
+
+      const userRow = userRows[0] || null;
+      const schoolRow = schoolRows[0] || null;
+
+      let dynamicModels = [...SUPPORTED_GEMINI_MODELS];
+      const existingPersonalKey = userRow?.gemini_api_key_enc ? decryptSecret(userRow.gemini_api_key_enc) : null;
+      if (existingPersonalKey) {
+        try {
+          const liveIds = await listAvailableGeminiModelsForKey(existingPersonalKey);
+          if (liveIds.length > 0) {
+            const seen = new Set<string>(['auto']);
+            const liveEntries: Array<{ id: string; label: string }> = [SUPPORTED_GEMINI_MODELS[0]];
+            for (const id of liveIds) {
+              if (seen.has(id)) continue;
+              seen.add(id);
+              liveEntries.push({ id, label: `${id} (Aktif di API Key)` });
+            }
+            for (const base of SUPPORTED_GEMINI_MODELS.slice(1)) {
+              if (!seen.has(base.id)) {
+                seen.add(base.id);
+                liveEntries.push(base);
+              }
+            }
+            dynamicModels = liveEntries;
+          }
+        } catch {
+          // fallback to SUPPORTED_GEMINI_MODELS
+        }
+      }
+
+      let personalRequests = 0;
+      let schoolRequests = 0;
+      for (const u of usageRows) {
+        const cnt = Number(u.cnt || 0);
+        if (String(u.key_source) === 'personal') personalRequests += cnt;
+        else schoolRequests += cnt;
+      }
+
+      const personalConfigured = Boolean(userRow?.gemini_key_mask && userRow?.gemini_api_key_enc);
+      const schoolConfigured = Boolean(schoolRow?.gemini_key_mask);
+      const activeSource = personalConfigured ? 'personal' : schoolConfigured ? 'school' : 'none';
+
+      return res.json({
+        success: true,
+        supportedModels: dynamicModels,
+        personalAi: {
+          configured: personalConfigured,
+          maskedKey: personalConfigured ? userRow.gemini_key_mask : null,
+          model: userRow?.ai_model || 'auto',
+          updatedAt: userRow?.updated_at ? new Date(Number(userRow.updated_at)).toISOString() : null,
+        },
+        schoolAi: {
+          configured: schoolConfigured,
+          model: schoolRow?.ai_model || 'auto',
+        },
+        activeSource,
+        usageThisMonth: {
+          monthKey,
+          personalRequests,
+          schoolRequests,
+        },
+      });
+    } catch (err: any) {
+      console.error('[tenant-integrations/personal-ai GET] Error:', err);
+      return res.status(500).json({ success: false, error: 'Gagal memuat status API Key AI pribadi.' });
+    }
+  });
+
+  /**
+   * 11. Save / Update Personal Encrypted Gemini API Key
+   */
+  router.put('/personal-ai', async (req: Request, res: Response) => {
+    try {
+      const auth = await authorizePersonalAiUser(req, req.body?.tenantId);
+      if (!auth.ok) {
+        return res.status(auth.status).json({ success: false, error: auth.error });
+      }
+
+      const rawKey =
+        typeof req.body?.geminiApiKey === 'string'
+          ? req.body.geminiApiKey.replace(/['"\s]/g, '').trim()
+          : '';
+      const rawModel = typeof req.body?.model === 'string' ? req.body.model.trim() : 'auto';
+      const isSafeModelId = rawModel === 'auto' || /^(?:gemini|gemma)-[a-z0-9._-]{2,80}$/i.test(rawModel);
+      const model = isSafeModelId ? rawModel : 'auto';
+
+      const pool = getDbPool();
+      const [existingRows] = await pool.query<RowDataPacket[]>(
+        `SELECT gemini_api_key_enc, gemini_key_mask
+         FROM user_ai_integrations
+         WHERE tenant_id = ? AND user_uid = ? LIMIT 1`,
+        [auth.tenantId, auth.user.uid]
+      );
+      const hasExistingKey = Boolean(existingRows[0]?.gemini_api_key_enc);
+
+      if (!rawKey && !hasExistingKey) {
+        return res.status(400).json({
+          success: false,
+          error: 'Masukkan Gemini API Key pribadi Anda terlebih dahulu.',
+        });
+      }
+
+      if (rawKey && (rawKey.length < 20 || /\s/.test(rawKey))) {
+        return res.status(400).json({
+          success: false,
+          error: 'Format Gemini API Key tidak valid (minimal 20 karakter tanpa spasi).',
+        });
+      }
+
+      const now = Date.now();
+      const encryptedKey = rawKey ? encryptSecret(rawKey) : existingRows[0].gemini_api_key_enc;
+      const maskedKey = rawKey ? maskSecret(rawKey) : existingRows[0].gemini_key_mask;
+
+      await pool.query(
+        `INSERT INTO user_ai_integrations
+          (tenant_id, user_uid, user_email, ai_provider, ai_model, gemini_api_key_enc, gemini_key_mask, updated_at)
+         VALUES (?, ?, ?, 'gemini', ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           user_email = VALUES(user_email),
+           ai_model = VALUES(ai_model),
+           gemini_api_key_enc = VALUES(gemini_api_key_enc),
+           gemini_key_mask = VALUES(gemini_key_mask),
+           updated_at = VALUES(updated_at)`,
+        [auth.tenantId, auth.user.uid, auth.user.email, model, encryptedKey, maskedKey, now]
+      );
+
+      return res.json({
+        success: true,
+        maskedKey,
+        model,
+        message: 'API Key AI pribadi Anda berhasil dienkripsi dan aktif sebagai prioritas utama.',
+      });
+    } catch (err: any) {
+      console.error('[tenant-integrations/personal-ai PUT] Error:', err);
+      return res.status(500).json({ success: false, error: 'Gagal menyimpan API Key AI pribadi.' });
+    }
+  });
+
+  /**
+   * 12. Delete Personal Gemini API Key (Revert to School API Key Fallback)
+   */
+  router.delete('/personal-ai', async (req: Request, res: Response) => {
+    try {
+      const auth = await authorizePersonalAiUser(req, req.query.tenantId || req.body?.tenantId);
+      if (!auth.ok) {
+        return res.status(auth.status).json({ success: false, error: auth.error });
+      }
+
+      const pool = getDbPool();
+      await pool.query(
+        `DELETE FROM user_ai_integrations WHERE tenant_id = ? AND user_uid = ?`,
+        [auth.tenantId, auth.user.uid]
+      );
+
+      return res.json({
+        success: true,
+        message: 'API Key pribadi dihapus. Fitur AI otomatis kembali menggunakan API Key sekolah.',
+      });
+    } catch (err: any) {
+      console.error('[tenant-integrations/personal-ai DELETE] Error:', err);
+      return res.status(500).json({ success: false, error: 'Gagal menghapus API Key AI pribadi.' });
+    }
+  });
+
+  /**
+   * 13. Test Personal Gemini API Key Connection
+   */
+  router.post('/personal-ai/test', async (req: Request, res: Response) => {
+    try {
+      const auth = await authorizePersonalAiUser(req, req.body?.tenantId);
+      if (!auth.ok) {
+        return res.status(auth.status).json({ success: false, error: auth.error });
+      }
+
+      const typedKey =
+        typeof req.body?.geminiApiKey === 'string'
+          ? req.body.geminiApiKey.replace(/['"\s]/g, '').trim()
+          : '';
+      const rawModel = typeof req.body?.model === 'string' ? req.body.model.trim() : 'auto';
+
+      let keyToTest = typedKey;
+      let modelToTest = rawModel;
+
+      if (!keyToTest) {
+        const pool = getDbPool();
+        const [rows] = await pool.query<RowDataPacket[]>(
+          `SELECT ai_model, gemini_api_key_enc
+           FROM user_ai_integrations
+           WHERE tenant_id = ? AND user_uid = ? LIMIT 1`,
+          [auth.tenantId, auth.user.uid]
+        );
+        keyToTest = rows[0]?.gemini_api_key_enc ? decryptSecret(rows[0].gemini_api_key_enc) || '' : '';
+        if (!rawModel && rows[0]?.ai_model) modelToTest = rows[0].ai_model;
+      }
+
+      if (!keyToTest) {
+        return res.status(400).json({
+          success: false,
+          error: 'Masukkan Gemini API Key pribadi terlebih dahulu sebelum menguji koneksi.',
+        });
+      }
+
+      const started = Date.now();
+      const { response, model } = await generateWithGeminiKey(
+        keyToTest,
+        modelToTest,
+        {
+          contents: [{ role: 'user', parts: [{ text: 'Balas tepat 1 kata: OK' }] }],
+          config: { temperature: 0, maxOutputTokens: 64 },
+        },
+        20000
+      );
+
+      const latencyMs = Date.now() - started;
+      const reply = String(response.text || '').trim();
+
+      return res.json({
+        success: true,
+        model,
+        latencyMs,
+        reply,
+        message: `Koneksi API Key pribadi berhasil! Model aktif: ${model} (${latencyMs} ms).`,
+      });
+    } catch (err: any) {
+      return res.status(400).json({
+        success: false,
+        error: formatGeminiError(err, 'Tes koneksi API Key pribadi gagal. Periksa kembali API Key Anda.'),
+      });
     }
   });
 

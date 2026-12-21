@@ -242,6 +242,7 @@ const ALLOWED_READONLY_POST_PATHS = [
   '/api/auth/',
   '/api/curriculum-kb/effective-jp',
   '/api/tenant-integrations/ai/test',
+  '/api/tenant-integrations/personal-ai/test',
   '/api/ai/',
   '/api/analyze-calendar',
   '/api/generate-template',
@@ -1026,6 +1027,183 @@ class VirtualDatabaseEngine {
           parsedBody
         );
         if (lmsRes) return lmsRes;
+      }
+
+      // 3e. Virtualize /api/tenant-integrations/personal-ai* (BYOK Tier-2 Personal Teacher AI Key)
+      if (pathname.startsWith('/api/tenant-integrations/personal-ai')) {
+        let parsedBody: any = {};
+        try {
+          if (typeof init?.body === 'string') parsedBody = JSON.parse(init.body);
+        } catch {
+          // ignore
+        }
+        const actor = self.getEffectiveActor();
+        const tid = String(
+          searchParams.get('tenantId') || parsedBody?.tenantId || self.snapshotMeta?.tenantId || 'demo-sma-nusantara'
+        );
+        const uid = String(actor?.uid || 'virtual_teacher');
+        const keyDocId = `${tid}__${uid}`;
+        const defaultModels = [
+          { id: 'auto', label: 'Otomatis (Disarankan — Pilih Model Terbaru & Tercepat)' },
+          { id: 'gemini-flash-lite-latest', label: 'Gemini Flash-Lite Terbaru (Alias Resmi Google)' },
+          { id: 'gemini-flash-latest', label: 'Gemini Flash Terbaru (Alias Resmi Google)' },
+          { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite' },
+          { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
+        ];
+        const maskKey = (raw: string) =>
+          raw.length <= 8 ? '••••' : `${raw.slice(0, 4)}••••${raw.slice(-4)}`;
+        const jsonResp = (data: any, status = 200) =>
+          new Response(JSON.stringify({ ...data, virtualMode: true }), {
+            status,
+            headers: { 'Content-Type': 'application/json' },
+          });
+
+        if (method === 'GET' && pathname === '/api/tenant-integrations/personal-ai') {
+          const localRec = self.tables['user_ai_integrations']?.[keyDocId] || null;
+          let liveData: any = null;
+          if (!self.publicDemoActive) {
+            try {
+              const liveRes = await self.rawFetch(input, init);
+              const parsed = await liveRes.clone().json().catch(() => null);
+              if (liveRes.ok && parsed?.success) liveData = parsed;
+            } catch {
+              // ignore
+            }
+          }
+          const schoolConfigured = liveData ? Boolean(liveData.schoolAi?.configured) : true;
+          const schoolModel = liveData?.schoolAi?.model || 'auto';
+          const monthKey = new Date().toISOString().slice(0, 7);
+
+          if (localRec) {
+            const personalConfigured = !localRec._deleted && Boolean(localRec.maskedKey);
+            return jsonResp({
+              success: true,
+              supportedModels: liveData?.supportedModels || defaultModels,
+              personalAi: {
+                configured: personalConfigured,
+                maskedKey: personalConfigured ? localRec.maskedKey : null,
+                model: localRec.model || 'auto',
+                updatedAt: localRec.updatedAt ? new Date(Number(localRec.updatedAt)).toISOString() : null,
+              },
+              schoolAi: { configured: schoolConfigured, model: schoolModel },
+              activeSource: personalConfigured ? 'personal' : schoolConfigured ? 'school' : 'none',
+              usageThisMonth: liveData?.usageThisMonth || {
+                monthKey,
+                personalRequests: personalConfigured ? 2 : 0,
+                schoolRequests: 5,
+              },
+            });
+          }
+
+          if (liveData) {
+            return new Response(JSON.stringify({ ...liveData, virtualMode: true }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+
+          return jsonResp({
+            success: true,
+            supportedModels: defaultModels,
+            personalAi: { configured: false, maskedKey: null, model: 'auto', updatedAt: null },
+            schoolAi: { configured: schoolConfigured, model: schoolModel },
+            activeSource: schoolConfigured ? 'school' : 'none',
+            usageThisMonth: { monthKey, personalRequests: 0, schoolRequests: 5 },
+          });
+        }
+
+        if (method === 'PUT' && pathname === '/api/tenant-integrations/personal-ai') {
+          const rawKey =
+            typeof parsedBody?.geminiApiKey === 'string'
+              ? parsedBody.geminiApiKey.replace(/['"\s]/g, '').trim()
+              : '';
+          const model = typeof parsedBody?.model === 'string' && parsedBody.model.trim() ? parsedBody.model.trim() : 'auto';
+          const existing = self.tables['user_ai_integrations']?.[keyDocId];
+          const hasExisting = Boolean(existing && !existing._deleted && existing.maskedKey);
+          if (!rawKey && !hasExisting) {
+            return jsonResp({ success: false, error: 'Masukkan Gemini API Key pribadi Anda terlebih dahulu.' }, 400);
+          }
+          if (rawKey && (rawKey.length < 20 || /\s/.test(rawKey))) {
+            return jsonResp(
+              { success: false, error: 'Format Gemini API Key tidak valid (minimal 20 karakter tanpa spasi).' },
+              400
+            );
+          }
+          const maskedKey = rawKey ? maskKey(rawKey) : existing.maskedKey;
+          const record = {
+            id: keyDocId,
+            tenantId: tid,
+            userUid: uid,
+            model,
+            maskedKey,
+            _deleted: false,
+            updatedAt: Date.now(),
+          };
+          await self.setDoc('user_ai_integrations', keyDocId, record);
+          self.logNetworkCall({
+            service: 'API',
+            method: 'PUT',
+            url: pathname,
+            target: `user_ai_integrations/${keyDocId}`,
+            message: 'Mode Virtual: API Key AI pribadi disimpan ke sandbox lokal (tidak mengubah DB asli).',
+            payload: { model, maskedKey },
+          });
+          return jsonResp({
+            success: true,
+            maskedKey,
+            model,
+            message: self.publicDemoActive
+              ? 'Mode Demo: API Key pribadi tersimpan secara simulasi di sesi demo.'
+              : 'Mode Virtual: API Key AI pribadi disimpan di sandbox lokal.',
+          });
+        }
+
+        if (method === 'DELETE' && pathname === '/api/tenant-integrations/personal-ai') {
+          await self.setDoc('user_ai_integrations', keyDocId, {
+            id: keyDocId,
+            tenantId: tid,
+            userUid: uid,
+            maskedKey: null,
+            model: 'auto',
+            _deleted: true,
+            updatedAt: Date.now(),
+          });
+          return jsonResp({
+            success: true,
+            message: 'API Key pribadi dihapus (sandbox). Fitur AI kembali menggunakan API Key sekolah.',
+          });
+        }
+
+        if (method === 'POST' && pathname === '/api/tenant-integrations/personal-ai/test') {
+          if (self.publicDemoActive) {
+            const rawKey =
+              typeof parsedBody?.geminiApiKey === 'string'
+                ? parsedBody.geminiApiKey.replace(/['"\s]/g, '').trim()
+                : '';
+            const existing = self.tables['user_ai_integrations']?.[keyDocId];
+            if (!rawKey && !(existing && !existing._deleted && existing.maskedKey)) {
+              return jsonResp(
+                { success: false, error: 'Masukkan Gemini API Key pribadi terlebih dahulu sebelum menguji koneksi.' },
+                400
+              );
+            }
+            if (rawKey && rawKey.length < 20) {
+              return jsonResp(
+                { success: false, error: 'Format Gemini API Key tidak valid (minimal 20 karakter).' },
+                400
+              );
+            }
+            return jsonResp({
+              success: true,
+              model: parsedBody?.model && parsedBody.model !== 'auto' ? parsedBody.model : 'gemini-2.5-flash-lite',
+              latencyMs: 145,
+              reply: 'OK',
+              message: 'Mode Demo: Format valid & simulasi tes koneksi Gemini AI pribadi berhasil.',
+            });
+          }
+          // Authenticated Virtual Mode: let live test endpoint run (read-only)
+          return self.rawFetch(input, init);
+        }
       }
 
       // 3d. Virtualize /api/parent-link/* against Sandbox users & parent_student_relations

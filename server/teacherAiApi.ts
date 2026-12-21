@@ -239,6 +239,7 @@ Format wajib:
           ganjil: ganjilChapters,
           genap: genapChapters,
           model: aiRes.model,
+          keySource: aiRes.keySource,
           grounding: grounding.groundingMeta,
           cpElements: grounding.nationalCp.elements,
         });
@@ -322,6 +323,7 @@ Format:
         scope: 'semester',
         materials: cleaned,
         model: aiRes.model,
+        keySource: aiRes.keySource,
         grounding: grounding.groundingMeta,
         cpElements: grounding.nationalCp.elements,
       });
@@ -435,6 +437,7 @@ Gunakan Bahasa Indonesia yang rapi, terstruktur, akurat sesuai jenjang ${groundi
         success: true,
         draft: String(aiRes.response?.text || '').trim(),
         model: aiRes.model,
+        keySource: aiRes.keySource,
         grounding: grounding.groundingMeta,
       });
     } catch (err) {
@@ -610,6 +613,7 @@ Gunakan Bahasa Indonesia yang rapi, terstruktur, akurat sesuai jenjang ${groundi
         success: true,
         rpp,
         model: aiRes.model,
+        keySource: aiRes.keySource,
         grounding: {
           ...grounding.groundingMeta,
           verbatimCpMatched: verbatimCp.matched,
@@ -772,6 +776,7 @@ Kembalikan langsung teks catatannya saja tanpa pembuka atau tanda kutip.`;
         success: true,
         text: cleanText,
         model: aiRes.model,
+        keySource: aiRes.keySource,
         evidenceSummary: {
           attendancePercent: att.attendancePercent,
           totalSessions: att.totalSessions,

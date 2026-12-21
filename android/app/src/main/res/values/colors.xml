@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="eduos_primary">#1D4ED8</color>
+    <color name="eduos_primary_dark">#1E3A8A</color>
+    <color name="eduos_accent">#059669</color>
+    <color name="eduos_bg">#F8FAFC</color>
+    <color name="eduos_surface">#FFFFFF</color>
+    <color name="eduos_text_primary">#0F172A</color>
+    <color name="eduos_text_secondary">#64748B</color>
+    <color name="eduos_border">#CBD5E1</color>
+    <color name="eduos_error">#DC2626</color>
+</resources>

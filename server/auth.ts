@@ -21,6 +21,45 @@ const failedLoginBuckets = new Map<string, { count: number; resetAt: number }>()
 const LOGIN_RATE_MAX = 5;
 const LOGIN_RATE_WINDOW_MS = 15 * 60 * 1000;
 
+// Short-lived one-time tokens for Chrome Custom Tabs -> Android APK WebView Google OAuth handoff
+const MOBILE_HANDOFF_TTL_MS = 90 * 1000;
+const mobileHandoffStore = new Map<string, { user: SessionUser; nextPath: string; expiresAt: number }>();
+
+export function sanitizeMobileNextPath(raw: unknown, fallback = '/login'): string {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  if (!s || !s.startsWith('/') || s.startsWith('//') || s.includes('\r') || s.includes('\n')) {
+    return fallback;
+  }
+  return s.slice(0, 300);
+}
+
+export function createMobileHandoffToken(user: SessionUser, nextPath?: string): string {
+  const now = Date.now();
+  // Prune expired tokens opportunistically
+  if (mobileHandoffStore.size > 200) {
+    for (const [k, v] of mobileHandoffStore.entries()) {
+      if (v.expiresAt <= now) mobileHandoffStore.delete(k);
+    }
+  }
+  const code = crypto.randomBytes(24).toString('hex');
+  mobileHandoffStore.set(code, {
+    user,
+    nextPath: sanitizeMobileNextPath(nextPath, '/login'),
+    expiresAt: now + MOBILE_HANDOFF_TTL_MS,
+  });
+  return code;
+}
+
+export function consumeMobileHandoffToken(code: string): { user: SessionUser; nextPath: string } | null {
+  const clean = String(code || '').trim();
+  if (!clean || clean.length < 24) return null;
+  const entry = mobileHandoffStore.get(clean);
+  if (!entry) return null;
+  mobileHandoffStore.delete(clean); // strict one-time use
+  if (Date.now() > entry.expiresAt) return null;
+  return { user: entry.user, nextPath: entry.nextPath };
+}
+
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
   const derived = crypto.scryptSync(password, salt, 64).toString('hex');
@@ -790,6 +829,41 @@ export function createAuthRouter(): Router {
       console.error('[auth/admin/set-user-password] Error:', err);
       return res.status(500).json({ success: false, error: 'Gagal mengatur password pengguna.' });
     }
+  });
+
+  // ANDROID APK OAUTH HANDOFF: Chrome Custom Tabs creates 90s one-time code -> APK WebView redeems into httpOnly cookie
+  router.post('/mobile-handoff/create', (req: Request, res: Response) => {
+    const session = getSessionUser(req);
+    if (!session) {
+      return res.status(401).json({
+        success: false,
+        error: 'Sesi login Google belum aktif. Silakan masuk terlebih dahulu.',
+      });
+    }
+    const nextPath = sanitizeMobileNextPath(req.body?.nextPath, '/login');
+    const code = createMobileHandoffToken(session, nextPath);
+    return res.json({
+      success: true,
+      code,
+      nextPath,
+      expiresInSeconds: Math.round(MOBILE_HANDOFF_TTL_MS / 1000),
+    });
+  });
+
+  router.get('/mobile-handoff/redeem', (req: Request, res: Response) => {
+    const code = String(req.query.code || '').trim();
+    const overrideNext = typeof req.query.next === 'string' ? req.query.next : '';
+    const consumed = consumeMobileHandoffToken(code);
+    if (!consumed) {
+      const fallbackPath = sanitizeMobileNextPath(overrideNext, '/login');
+      const sep = fallbackPath.includes('?') ? '&' : '?';
+      return res.redirect(302, `${fallbackPath}${sep}handoffError=expired`);
+    }
+    setSessionCookie(res, consumed.user);
+    const target = overrideNext
+      ? sanitizeMobileNextPath(overrideNext, consumed.nextPath)
+      : consumed.nextPath;
+    return res.redirect(302, target);
   });
 
   return router;
