@@ -488,12 +488,97 @@ async function checkAiModuleGuard(
   return { ok: true };
 }
 
+export type AiKeySource = 'personal' | 'school' | 'school_fallback';
+
+export interface ByokKeyCandidate {
+  apiKey: string;
+  model: string;
+  source: 'personal' | 'school';
+}
+
+export interface ByokKeyPlan {
+  primary: ByokKeyCandidate | null;
+  fallback: ByokKeyCandidate | null;
+}
+
+/**
+ * Pure 2-tier BYOK resolver:
+ * - Priority 1: Personal user Gemini API Key (if configured)
+ * - Priority 2: School tenant Gemini API Key (primary if no personal key, or automatic fallback on personal quota/429)
+ */
+export function resolveByokKeyPlan(params: {
+  personalKey?: string | null;
+  personalModel?: string | null;
+  schoolKey?: string | null;
+  schoolModel?: string | null;
+}): ByokKeyPlan {
+  const cleanPersonal = (params.personalKey || '').trim();
+  const cleanSchool = (params.schoolKey || '').trim();
+  const personalCandidate: ByokKeyCandidate | null = cleanPersonal
+    ? {
+        apiKey: cleanPersonal,
+        model: (params.personalModel || 'auto').trim() || 'auto',
+        source: 'personal',
+      }
+    : null;
+  const schoolCandidate: ByokKeyCandidate | null = cleanSchool
+    ? {
+        apiKey: cleanSchool,
+        model: (params.schoolModel || 'auto').trim() || 'auto',
+        source: 'school',
+      }
+    : null;
+
+  if (personalCandidate) {
+    return {
+      primary: personalCandidate,
+      fallback: schoolCandidate,
+    };
+  }
+  return {
+    primary: schoolCandidate,
+    fallback: null,
+  };
+}
+
+export function isQuotaOrBusyAiError(err: any): boolean {
+  const msg = String(err?.message || err || '').toLowerCase();
+  const status = Number(err?.status || err?.code || 0);
+  return (
+    status === 429 ||
+    status === 503 ||
+    msg.includes('429') ||
+    msg.includes('503') ||
+    msg.includes('quota') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('rate limit') ||
+    msg.includes('unavailable') ||
+    msg.includes('overloaded') ||
+    msg.includes('high demand')
+  );
+}
+
+export function isInvalidAiKeyError(err: any): boolean {
+  const msg = String(err?.message || err || '').toLowerCase();
+  const status = Number(err?.status || err?.code || 0);
+  return (
+    status === 401 ||
+    status === 403 ||
+    msg.includes('api_key_invalid') ||
+    msg.includes('api key not valid') ||
+    msg.includes('invalid api key') ||
+    msg.includes('permission_denied') ||
+    msg.includes('api key expired')
+  );
+}
+
 async function recordAiUsage(params: {
   tenantId: string;
   userUid: string;
   userEmail: string;
   feature: string;
   modelUsed?: string;
+  keySource?: AiKeySource;
   status: 'success' | 'error';
 }) {
   try {
@@ -501,14 +586,15 @@ async function recordAiUsage(params: {
     const now = Date.now();
     const monthKey = new Date(now).toISOString().slice(0, 7);
     await pool.query(
-      `INSERT INTO tenant_ai_usage (tenant_id, user_uid, user_email, feature, model_used, status, month_key, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO tenant_ai_usage (tenant_id, user_uid, user_email, feature, model_used, key_source, status, month_key, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         params.tenantId,
         params.userUid,
         params.userEmail,
         params.feature.slice(0, 80),
         params.modelUsed ? params.modelUsed.slice(0, 100) : null,
+        params.keySource || 'school',
         params.status,
         monthKey,
         now,
@@ -526,10 +612,12 @@ export interface CallTenantAIResult {
   error?: string;
   response?: any;
   model?: string;
+  keySource?: AiKeySource;
 }
 
 /**
  * Single centralized Pure-BYOK entry point for ALL AI features across every module.
+ * Supports 2-tier BYOK: Priority 1 = Personal Teacher/User API Key, Priority 2 = School API Key.
  */
 export async function callTenantAI(
   req: Request,
@@ -551,8 +639,42 @@ export async function callTenantAI(
     return { ok: false, status: modCheck.status, code: modCheck.code, error: modCheck.error };
   }
 
-  // Per-user rate limit (30 requests / 10 minutes) to safeguard the school's BYOK quota
-  if (isUserRateLimited(`ai:${ctx.tenantId}:${ctx.user.uid}`, 30, 10 * 60 * 1000)) {
+  const pool = getDbPool();
+  const [[userKeyRows], [tenantKeyRows]] = await Promise.all([
+    pool.query<RowDataPacket[]>(
+      `SELECT ai_model, gemini_api_key_enc FROM user_ai_integrations WHERE tenant_id = ? AND user_uid = ? LIMIT 1`,
+      [ctx.tenantId, ctx.user.uid]
+    ),
+    pool.query<RowDataPacket[]>(
+      `SELECT ai_model, gemini_api_key_enc FROM tenant_integrations WHERE tenant_id = ? LIMIT 1`,
+      [ctx.tenantId]
+    ),
+  ]);
+
+  const personalKey = userKeyRows.length > 0 ? decryptSecret(userKeyRows[0].gemini_api_key_enc) : null;
+  const personalModel = userKeyRows.length > 0 && userKeyRows[0].ai_model ? String(userKeyRows[0].ai_model) : 'auto';
+  const schoolKey = tenantKeyRows.length > 0 ? decryptSecret(tenantKeyRows[0].gemini_api_key_enc) : null;
+  const schoolModel = tenantKeyRows.length > 0 && tenantKeyRows[0].ai_model ? String(tenantKeyRows[0].ai_model) : 'auto';
+
+  const plan = resolveByokKeyPlan({ personalKey, personalModel, schoolKey, schoolModel });
+
+  if (!plan.primary) {
+    return {
+      ok: false,
+      status: 422,
+      code: 'AI_KEY_NOT_CONFIGURED',
+      error:
+        'Fitur AI belum terhubung. Anda dapat memasang Gemini API Key pribadi langsung dari Dashboard Guru (tombol AI di kanan atas) atau meminta Admin Sekolah mengisi API Key sekolah.',
+    };
+  }
+
+  // Per-user rate limit: more generous (60/10m) when using personal key; 30/10m when using shared school key
+  const rateLimitMax = plan.primary.source === 'personal' ? 60 : 30;
+  const rateBucketKey =
+    plan.primary.source === 'personal'
+      ? `ai:personal:${ctx.tenantId}:${ctx.user.uid}`
+      : `ai:school:${ctx.tenantId}:${ctx.user.uid}`;
+  if (isUserRateLimited(rateBucketKey, rateLimitMax, 10 * 60 * 1000)) {
     return {
       ok: false,
       status: 429,
@@ -561,27 +683,8 @@ export async function callTenantAI(
     };
   }
 
-  const pool = getDbPool();
-  const [rows] = await pool.query<RowDataPacket[]>(
-    `SELECT ai_model, gemini_api_key_enc FROM tenant_integrations WHERE tenant_id = ? LIMIT 1`,
-    [ctx.tenantId]
-  );
-
-  const apiKey = rows.length > 0 ? decryptSecret(rows[0].gemini_api_key_enc) : null;
-  const preferredModel = rows.length > 0 && rows[0].ai_model ? String(rows[0].ai_model) : 'auto';
-
-  if (!apiKey) {
-    return {
-      ok: false,
-      status: 422,
-      code: 'AI_KEY_NOT_CONFIGURED',
-      error:
-        'Fitur AI belum dihubungkan untuk sekolah ini. Minta Admin Sekolah mengisi Gemini API Key sekolah (gratis di Google AI Studio) melalui menu Pengaturan → Integrasi AI & WhatsApp.',
-    };
-  }
-
   try {
-    const { response, model } = await generateWithGeminiKey(apiKey, preferredModel, {
+    const { response, model } = await generateWithGeminiKey(plan.primary.apiKey, plan.primary.model, {
       contents: options.contents,
       config: options.config,
     });
@@ -592,19 +695,77 @@ export async function callTenantAI(
       userEmail: ctx.user.email,
       feature: options.feature,
       modelUsed: model,
+      keySource: plan.primary.source,
       status: 'success',
     });
 
-    return { ok: true, response, model };
+    return { ok: true, response, model, keySource: plan.primary.source };
   } catch (err: any) {
-    console.error(`[aiGateway:${options.feature}] Gemini error:`, err);
+    // Automatic graceful fallback: if personal key hits quota/busy (429/503) and school key exists, seamlessly retry with school key
+    if (
+      plan.primary.source === 'personal' &&
+      plan.fallback &&
+      isQuotaOrBusyAiError(err) &&
+      !isUserRateLimited(`ai:school:${ctx.tenantId}:${ctx.user.uid}`, 30, 10 * 60 * 1000)
+    ) {
+      console.warn(
+        `[aiGateway:${options.feature}] Personal key quota/busy for ${ctx.user.email}, falling back to school key.`
+      );
+      try {
+        const { response, model } = await generateWithGeminiKey(plan.fallback.apiKey, plan.fallback.model, {
+          contents: options.contents,
+          config: options.config,
+        });
+
+        await recordAiUsage({
+          tenantId: ctx.tenantId,
+          userUid: ctx.user.uid,
+          userEmail: ctx.user.email,
+          feature: options.feature,
+          modelUsed: model,
+          keySource: 'school_fallback',
+          status: 'success',
+        });
+
+        return { ok: true, response, model, keySource: 'school_fallback' };
+      } catch (fallbackErr: any) {
+        console.error(`[aiGateway:${options.feature}] School fallback Gemini error:`, fallbackErr);
+        await recordAiUsage({
+          tenantId: ctx.tenantId,
+          userUid: ctx.user.uid,
+          userEmail: ctx.user.email,
+          feature: options.feature,
+          keySource: 'school_fallback',
+          status: 'error',
+        });
+        return {
+          ok: false,
+          status: 500,
+          code: 'AI_PROVIDER_ERROR',
+          error: formatGeminiError(fallbackErr, options.fallbackErrorMessage || 'Gagal memproses permintaan AI.'),
+        };
+      }
+    }
+
+    console.error(`[aiGateway:${options.feature}] Gemini error (${plan.primary.source}):`, err);
     await recordAiUsage({
       tenantId: ctx.tenantId,
       userUid: ctx.user.uid,
       userEmail: ctx.user.email,
       feature: options.feature,
+      keySource: plan.primary.source,
       status: 'error',
     });
+
+    if (plan.primary.source === 'personal' && isInvalidAiKeyError(err)) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'PERSONAL_AI_KEY_INVALID',
+        error:
+          'API Key AI pribadi Anda tidak valid atau dinonaktifkan di Google AI Studio. Perbarui key Anda di menu API Key AI Pribadi, atau hapus untuk kembali memakai API Key sekolah.',
+      };
+    }
 
     return {
       ok: false,

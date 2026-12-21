@@ -20,6 +20,7 @@ import TeacherJournalHistoryPanel from './TeacherJournalHistoryPanel';
 import TeacherLmsPanel from './TeacherLmsPanel';
 import TeacherLegalDocsPanel from './TeacherLegalDocsPanel';
 import TeacherStudentEngagementPanel from '../../components/teacher/TeacherStudentEngagementPanel';
+import TeacherPersonalAiButton from '../../components/teacher/TeacherPersonalAiModal';
 import { exportToCSV } from '../../lib/exportUtils';
 import {
   groupConsecutiveScheduleSessions,
@@ -95,9 +96,12 @@ export default function TeacherDashboard() {
 
   return (
     <div className="space-y-6">
-      <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
-        <h2 className="text-2xl font-bold text-gray-900 mb-2">Dashboard Guru</h2>
-        <p className="text-gray-500">Kelola kelas, absensi, materi, dan nilai siswa.</p>
+      <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+          <h2 className="text-2xl font-bold text-gray-900 mb-1">Dashboard Guru</h2>
+          <p className="text-gray-500">Kelola kelas, absensi, materi, dan nilai siswa.</p>
+        </div>
+        <TeacherPersonalAiButton />
       </div>
 
       <SchoolNotReadyBanner roleLabel="Guru" />

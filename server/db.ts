@@ -120,11 +120,37 @@ export async function initDatabase(): Promise<void> {
       user_email VARCHAR(255) NULL,
       feature VARCHAR(80) NOT NULL,
       model_used VARCHAR(100) NULL,
+      key_source VARCHAR(24) NOT NULL DEFAULT 'school',
       status VARCHAR(20) NOT NULL DEFAULT 'success',
       month_key VARCHAR(7) NOT NULL,
       created_at BIGINT NOT NULL,
       INDEX idx_ai_usage_tenant_month (tenant_id, month_key),
       INDEX idx_ai_usage_created (created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  // Safe idempotent column upgrade for existing tenant_ai_usage tables (BYOK Tier-2 source tracking)
+  const [usageKeySourceCol] = await db.query<mysql.RowDataPacket[]>(
+    `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tenant_ai_usage' AND COLUMN_NAME = 'key_source'`
+  );
+  if (usageKeySourceCol.length === 0) {
+    await db.query(`ALTER TABLE tenant_ai_usage ADD COLUMN key_source VARCHAR(24) NOT NULL DEFAULT 'school'`);
+  }
+
+  // BYOK Tier-2: Per-User (Teacher / Staff) Personal Encrypted Gemini API Key Vault
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS user_ai_integrations (
+      tenant_id VARCHAR(191) NOT NULL,
+      user_uid VARCHAR(191) NOT NULL,
+      user_email VARCHAR(255) NULL,
+      ai_provider VARCHAR(50) NOT NULL DEFAULT 'gemini',
+      ai_model VARCHAR(100) NOT NULL DEFAULT 'auto',
+      gemini_api_key_enc TEXT NULL,
+      gemini_key_mask VARCHAR(64) NULL,
+      updated_at BIGINT NOT NULL,
+      PRIMARY KEY (tenant_id(100), user_uid(100)),
+      INDEX idx_user_ai_tenant (tenant_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 

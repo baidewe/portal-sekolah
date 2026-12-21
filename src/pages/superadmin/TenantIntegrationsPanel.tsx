@@ -52,6 +52,8 @@ interface IntegrationState {
     totalRequests: number;
     successRequests: number;
     byFeature: Record<string, number>;
+    byKeySource?: Record<string, number>;
+    personalKeyUsersCount?: number;
   };
 }
 
@@ -594,6 +596,25 @@ export default function TenantIntegrationsPanel() {
                     </div>
                   ) : (
                     <p className="text-[11px] text-slate-500">Belum ada permintaan AI pada bulan ini.</p>
+                  )}
+                  {(Number(integration.usageThisMonth.personalKeyUsersCount || 0) > 0 ||
+                    Number(integration.usageThisMonth.byKeySource?.personal || 0) > 0) && (
+                    <div className="pt-1.5 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                      <span>
+                        Key Pribadi Guru aktif:{' '}
+                        <strong className="text-emerald-700">
+                          {integration.usageThisMonth.personalKeyUsersCount || 0} guru
+                        </strong>
+                      </span>
+                      <span>
+                        Kuota Pribadi: <strong>{integration.usageThisMonth.byKeySource?.personal || 0}</strong> ·
+                        Kuota Sekolah:{' '}
+                        <strong>
+                          {(integration.usageThisMonth.byKeySource?.school || 0) +
+                            (integration.usageThisMonth.byKeySource?.school_fallback || 0)}
+                        </strong>
+                      </span>
+                    </div>
                   )}
                 </div>
               )}
