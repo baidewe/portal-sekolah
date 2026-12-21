@@ -1,8 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { Navigate, useNavigate, useLocation, Link } from 'react-router-dom';
-import { ArrowLeft, ShieldCheck, Eye, EyeOff, Lock, User as UserIcon } from 'lucide-react';
+import { ArrowLeft, ShieldCheck, Eye, EyeOff, Lock, User as UserIcon, Building2, ExternalLink } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { loginWithGoogle, loginWithPassword, logout } from '../lib/firebase';
+import {
+  isEduOSAndroidApp,
+  launchMobileGoogleAuth,
+  openNativeSchoolSwitcher,
+} from '../lib/mobileBridge';
 
 import { TenantPublicProfile } from '../domains/website/types';
 import SponsoredAdSlot from '../components/ads/SponsoredAdSlot';
@@ -18,6 +23,14 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showPasswordFormInInvite, setShowPasswordFormInInvite] = useState(false);
+  const [mobileHandoffUrl, setMobileHandoffUrl] = useState('');
+  const [handoffBusy, setHandoffBusy] = useState(false);
+
+  const searchParams = new URLSearchParams(location.search);
+  const isMobileHandoffMode = searchParams.get('mobileHandoff') === '1';
+  const mobileNextPath = searchParams.get('mobileNext') || location.pathname;
+  const handoffErrorParam = searchParams.get('handoffError');
+  const runningInAndroidApk = isEduOSAndroidApp();
 
   const pendingParentLinkCode = (() => {
     try {
@@ -52,7 +65,49 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
         // ignore
       }
     }
-  }, [schoolDisplayName, tenantProfile?.tenantId, pendingParentLinkCode]);
+    if (handoffErrorParam === 'expired') {
+      setError('Sesi perpindahan login Google telah kedaluwarsa. Silakan klik tombol Masuk dengan Google sekali lagi.');
+    }
+  }, [schoolDisplayName, tenantProfile?.tenantId, pendingParentLinkCode, handoffErrorParam]);
+
+  // Complete Chrome Custom Tab -> Android APK handoff once Google session is active
+  const completeMobileAppHandoff = async () => {
+    setHandoffBusy(true);
+    setError('');
+    try {
+      const cleanParams = new URLSearchParams(location.search);
+      cleanParams.delete('mobileHandoff');
+      cleanParams.delete('mobileNext');
+      cleanParams.delete('handoffError');
+      const qs = cleanParams.toString();
+      const targetNext = `${mobileNextPath.startsWith('/') ? mobileNextPath : location.pathname}${qs ? `?${qs}` : ''}`;
+
+      const res = await fetch('/api/auth/mobile-handoff/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ nextPath: targetNext }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success || !json?.code) {
+        throw new Error(json?.error || 'Gagal menyiapkan sesi untuk aplikasi Android.');
+      }
+
+      const deepLink = `eduos://auth-callback?code=${encodeURIComponent(json.code)}&origin=${encodeURIComponent(window.location.origin)}&next=${encodeURIComponent(json.nextPath || targetNext)}`;
+      setMobileHandoffUrl(deepLink);
+      window.location.href = deepLink;
+    } catch (err: any) {
+      setError(err?.message || 'Gagal menghubungkan sesi ke aplikasi Android.');
+    } finally {
+      setHandoffBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isMobileHandoffMode && !runningInAndroidApk && user && !loading && !mobileHandoffUrl && !handoffBusy) {
+      completeMobileAppHandoff();
+    }
+  }, [isMobileHandoffMode, runningInAndroidApk, user, loading]);
 
   // If user is logged in to global SaaS login but is not a platform admin, sign them out.
   useEffect(() => {
@@ -76,7 +131,7 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
     return <div className="min-h-screen flex items-center justify-center bg-gray-50"><div className="animate-spin h-8 w-8 border-4 border-blue-500 rounded-full border-t-transparent"></div></div>;
   }
 
-  if (user && profile) {
+  if (user && profile && !isMobileHandoffMode) {
     const allRoles = [profile.role, ...(profile.additionalRoles || [])];
     const isPlatformUser = allRoles.some((r) => ['platform_admin', 'platform_support', 'platform_engineer'].includes(r || ''));
     const hasSchoolRole = allRoles.some((r) =>
@@ -102,7 +157,7 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
   }
 
   // Handle users who haven't set up profile yet
-  if (user && !profile && !error) {
+  if (user && !profile && !error && !isMobileHandoffMode) {
     if (!tenantProfile) {
       // It's a SaaS login. We don't redirect to setup-profile because they shouldn't be here.
       // The useEffect will log them out and show the error.
@@ -120,12 +175,22 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
   }
 
   const handleLogin = async () => {
-    setIsLoggingIn(true);
     setError('');
     setErrorCode('');
+    // Inside Android APK WebView, Google blocks OAuth web popups (403 disallowed_useragent).
+    // Hand off seamlessly to Chrome Custom Tabs, then bounce back to the APK with a 90s one-time code.
+    if (runningInAndroidApk && !isMobileHandoffMode) {
+      const launched = launchMobileGoogleAuth(location.pathname);
+      if (launched) return;
+    }
+
+    setIsLoggingIn(true);
     try {
       await loginWithGoogle();
-      // On success, auth context will update and redirect
+      if (isMobileHandoffMode && !runningInAndroidApk) {
+        await completeMobileAppHandoff();
+      }
+      // On normal web, auth context will update and redirect
     } catch (err: any) {
       setError(err.message || 'Gagal login dengan Google');
       setIsLoggingIn(false);
@@ -190,6 +255,29 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
           <div className="h-1.5 w-full" style={{ backgroundColor: brandColor }} />
 
           <div className="p-7 sm:p-8 space-y-5">
+            {isMobileHandoffMode && !runningInAndroidApk && (
+              <div className="rounded-xl bg-blue-50 border border-blue-200 p-3.5 text-center space-y-2">
+                <p className="text-xs font-bold text-blue-900">
+                  {mobileHandoffUrl
+                    ? 'Login Google Berhasil — Mengembalikan ke Aplikasi EduOS'
+                    : 'Login Google untuk Aplikasi EduOS Android'}
+                </p>
+                {mobileHandoffUrl ? (
+                  <a
+                    href={mobileHandoffUrl}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Buka Kembali Aplikasi EduOS</span>
+                  </a>
+                ) : (
+                  <p className="text-[11px] text-blue-700">
+                    Pilih akun Google Anda di bawah ini. Setelah selesai, Anda otomatis kembali ke aplikasi.
+                  </p>
+                )}
+              </div>
+            )}
+
             {isParentInviteMode ? (
               <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-4 text-center space-y-1.5">
                 <p className="text-xs font-extrabold uppercase tracking-wider text-emerald-700">
@@ -349,18 +437,18 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
                   d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
                 />
               </svg>
-              <span>Masuk dengan Google</span>
+              <span>{tenantProfile ? 'Masuk / Daftar dengan Google' : 'Masuk dengan Google'}</span>
             </button>
             </>
             )}
 
             {tenantProfile && (
               <p className="text-[11px] text-center text-slate-400">
-                Akun <strong>Alumni</strong> wajib menggunakan tombol <em>Masuk dengan Google</em>.
+                Akun <strong>Alumni</strong> wajib menggunakan tombol <em>Masuk / Daftar dengan Google</em>.
               </p>
             )}
 
-            <div className="pt-3 border-t border-slate-100 text-center">
+            <div className="pt-3 border-t border-slate-100 flex flex-col items-center gap-2 text-center">
               <Link
                 to={location.pathname.startsWith('/s/') ? location.pathname.replace(/\/login.*$/, '') : '/'}
                 className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-slate-500 hover:text-slate-900 transition-colors"
@@ -368,6 +456,16 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
                 <ArrowLeft className="w-3.5 h-3.5" />
                 Kembali ke Beranda
               </Link>
+              {runningInAndroidApk && (
+                <button
+                  type="button"
+                  onClick={() => openNativeSchoolSwitcher()}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:text-blue-800 transition-colors cursor-pointer"
+                >
+                  <Building2 className="w-3.5 h-3.5" />
+                  Ganti Alamat Portal Sekolah
+                </button>
+              )}
             </div>
           </div>
         </div>
