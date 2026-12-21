@@ -218,17 +218,35 @@ class MainActivity : AppCompatActivity() {
 
     fun launchCustomTab(url: String) {
         val normalized = SchoolStorage.normalizeSchoolUrl(url) ?: return
+        // Use full Chrome browser (NOT Chrome Custom Tabs) for Google OAuth handoff.
+        // Chrome Custom Tabs isolates window.opener, which causes Google GSI's
+        // accounts.google.com/gsi/transform popup bridge to hang on a blank white screen.
         try {
-            val colorParams = CustomTabColorSchemeParams.Builder()
-                .setToolbarColor(ContextCompat.getColor(this, R.color.eduos_primary))
-                .build()
-            val customTabsIntent = CustomTabsIntent.Builder()
-                .setShowTitle(true)
-                .setDefaultColorSchemeParams(colorParams)
-                .build()
-            customTabsIntent.launchUrl(this, Uri.parse(normalized))
+            val chromeIntent = Intent(Intent.ACTION_VIEW, Uri.parse(normalized)).apply {
+                setPackage("com.android.chrome")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(chromeIntent)
         } catch (_: Exception) {
-            openExternalApp(normalized)
+            try {
+                val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(normalized)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(browserIntent)
+            } catch (_: Exception) {
+                try {
+                    val colorParams = CustomTabColorSchemeParams.Builder()
+                        .setToolbarColor(ContextCompat.getColor(this, R.color.eduos_primary))
+                        .build()
+                    val customTabsIntent = CustomTabsIntent.Builder()
+                        .setShowTitle(true)
+                        .setDefaultColorSchemeParams(colorParams)
+                        .build()
+                    customTabsIntent.launchUrl(this, Uri.parse(normalized))
+                } catch (_: Exception) {
+                    openExternalApp(normalized)
+                }
+            }
         }
     }
 
@@ -299,7 +317,8 @@ class MainActivity : AppCompatActivity() {
             databaseEnabled = true
             allowFileAccess = false
             allowContentAccess = true
-            javaScriptCanOpenWindowsAutomatically = true
+            setSupportMultipleWindows(false)
+            javaScriptCanOpenWindowsAutomatically = false
             mediaPlaybackRequiresUserGesture = false
             useWideViewPort = true
             loadWithOverviewMode = true
@@ -355,6 +374,23 @@ class MainActivity : AppCompatActivity() {
 
                 if (scheme == "eduos") {
                     handleIncomingIntent(Intent(Intent.ACTION_VIEW, uri))
+                    return true
+                }
+
+                // Never pass raw accounts.google.com popup URLs out of WebView (causes blank gsi/transform).
+                // Redirect cleanly to the school's mobileHandoff login page in full Chrome instead.
+                if (host == "accounts.google.com") {
+                    val currentUrl = view?.url ?: activeSchoolUrl
+                    val safeOrigin = SchoolStorage.extractOrigin(currentUrl)
+                        ?: SchoolStorage.extractOrigin(activeSchoolUrl)
+                    if (!safeOrigin.isNullOrEmpty()) {
+                        val currentPath = try {
+                            Uri.parse(currentUrl).encodedPath?.takeIf { it.contains("/login") } ?: "/login"
+                        } catch (_: Exception) {
+                            "/login"
+                        }
+                        launchCustomTab("$safeOrigin$currentPath?mobileHandoff=1")
+                    }
                     return true
                 }
 

@@ -130,12 +130,22 @@ async function requestGoogleAccessToken(): Promise<string> {
 
   return new Promise<string>((resolve, reject) => {
     let settled = false;
+    const cleanup = () => {
+      window.clearTimeout(timeoutId);
+    };
+    const timeoutId = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error('Waktu login Google habis. Pastikan popup tidak diblokir browser lalu coba lagi.'));
+    }, 60_000);
+
     const tokenClient = google.accounts.oauth2.initTokenClient({
       client_id: clientId,
       scope: 'openid email profile',
       callback: (response: any) => {
         if (settled) return;
         settled = true;
+        cleanup();
         if (response?.error) {
           reject(new Error(response.error_description || response.error || 'Login Google dibatalkan'));
           return;
@@ -149,6 +159,7 @@ async function requestGoogleAccessToken(): Promise<string> {
       error_callback: (err: any) => {
         if (settled) return;
         settled = true;
+        cleanup();
         reject(new Error(err?.message || 'Popup login Google ditutup atau diblokir browser'));
       },
     });
