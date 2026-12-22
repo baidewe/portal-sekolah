@@ -151,3 +151,78 @@ export function getNativeExambroStatus(): ExambroNativeStatus {
     appVersion: getEduOSAppVersion(),
   };
 }
+
+export type MobileHandoffUiState =
+  | 'inactive'
+  | 'fresh_google_login'
+  | 'existing_session_choice'
+  | 'handoff_ready';
+
+export function resolveMobileHandoffUiState(params: {
+  isMobileHandoffMode: boolean;
+  runningInAndroidApk: boolean;
+  hasUser: boolean;
+  hasHandoffUrl: boolean;
+}): MobileHandoffUiState {
+  if (!params.isMobileHandoffMode || params.runningInAndroidApk) {
+    return 'inactive';
+  }
+  if (params.hasHandoffUrl) {
+    return 'handoff_ready';
+  }
+  if (params.hasUser) {
+    return 'existing_session_choice';
+  }
+  return 'fresh_google_login';
+}
+
+function isSafeRelativePath(path: string | null | undefined): path is string {
+  if (!path) return false;
+  const trimmed = path.trim();
+  return (
+    trimmed.startsWith('/') &&
+    !trimmed.startsWith('//') &&
+    !trimmed.includes('\r') &&
+    !trimmed.includes('\n')
+  );
+}
+
+export function buildMobileHandoffTargetNext(params: {
+  mobileNextPath?: string | null;
+  fallbackPath: string;
+  locationSearch: string;
+}): string {
+  const safeBase = isSafeRelativePath(params.mobileNextPath)
+    ? params.mobileNextPath.trim()
+    : isSafeRelativePath(params.fallbackPath)
+      ? params.fallbackPath.trim()
+      : '/login';
+
+  const cleanParams = new URLSearchParams(params.locationSearch || '');
+  cleanParams.delete('mobileHandoff');
+  cleanParams.delete('mobileNext');
+  cleanParams.delete('handoffError');
+  const qs = cleanParams.toString();
+  return qs ? `${safeBase}?${qs}` : safeBase;
+}
+
+export function resolvePostLogoutLoginPath(params: {
+  routingMode?: string | null;
+  lastSubdomain?: string | null;
+  linkParentCode?: string | null;
+}): string {
+  const cleanSubdomain = String(params.lastSubdomain || '').trim();
+  const isValidSubdomain = /^[a-z0-9-]+$/i.test(cleanSubdomain);
+  const basePath =
+    params.routingMode === 'saas' && isValidSubdomain
+      ? `/s/${cleanSubdomain}/login`
+      : '/login';
+
+  const cleanParentCode = String(params.linkParentCode || '')
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .toUpperCase();
+  if (cleanParentCode.length >= 6) {
+    return `${basePath}?linkParent=${encodeURIComponent(cleanParentCode)}`;
+  }
+  return basePath;
+}
