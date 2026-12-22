@@ -1,37 +1,75 @@
 import React, { useState, useEffect } from 'react';
 import { admissionWaveService } from '../../../domains/admission/services/AdmissionWaveService';
 import { admissionSelectionService } from '../../../domains/admission/services/AdmissionSelectionService';
+import { ppdbSettingsService } from '../../../domains/admission/services/PpdbSettingsService';
+import { computeNextPpdbAcademicYear } from '../../../domains/admission/ppdbUtils';
 import { AdmissionWave, WaveStatus } from '../../../domains/admission/entities/AdmissionWave';
 import { useAuth } from '../../../contexts/AuthContext';
 import { useTenant } from '../../../foundation/tenant/TenantContext';
-import { Settings, Play, CheckCircle2, Plus } from 'lucide-react';
+import { usePeriod } from '../../../contexts/PeriodContext';
+import { Settings, Play, CheckCircle2, Plus, MessageCircle, Ticket, CalendarClock, Save } from 'lucide-react';
 
 export default function SelectionConfigTab() {
   const { user } = useAuth();
   const { activeTenant } = useTenant();
+  const { activeYear } = usePeriod();
+  const nextPpdbAcademicYear = computeNextPpdbAcademicYear(activeYear?.name);
+
   const [waves, setWaves] = useState<AdmissionWave[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedWaveId, setSelectedWaveId] = useState('');
+  const [waveName, setWaveName] = useState('');
+  const [waveAcademicYear, setWaveAcademicYear] = useState(nextPpdbAcademicYear);
   const [quota, setQuota] = useState('');
   const [method, setMethod] = useState<'MANUAL' | 'RULE_BASED'>('MANUAL');
   const [running, setRunning] = useState(false);
   const [message, setMessage] = useState('');
 
+  // Tenant-level PPDB WA & Benefit Voucher settings
+  const [committeeWaPhone, setCommitteeWaPhone] = useState('');
+  const [committeeName, setCommitteeName] = useState('');
+  const [defaultVoucherTitle, setDefaultVoucherTitle] = useState('');
+  const [defaultAcceptanceMessage, setDefaultAcceptanceMessage] = useState('');
+  const [defaultVoucherValidityDays, setDefaultVoucherValidityDays] = useState('');
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [settingsMessage, setSettingsMessage] = useState('');
+
   useEffect(() => {
-    if (activeTenant?.id) fetchWaves();
+    if (activeTenant?.id) {
+      fetchWaves();
+      fetchPpdbSettings();
+    }
   }, [activeTenant?.id]);
+
+  const fetchPpdbSettings = async () => {
+    if (!activeTenant?.id) return;
+    const res = await ppdbSettingsService.getByTenant(activeTenant.id);
+    if (res.isSuccess && res.getValue()) {
+      const s = res.getValue()!;
+      setCommitteeWaPhone(s.committeeWaPhone || '');
+      setCommitteeName(s.committeeName || '');
+      setDefaultVoucherTitle(s.defaultVoucherTitle || '');
+      setDefaultAcceptanceMessage(s.defaultAcceptanceMessage || '');
+      setDefaultVoucherValidityDays(
+        s.defaultVoucherValidityDays ? String(s.defaultVoucherValidityDays) : ''
+      );
+    }
+  };
 
   const fetchWaves = async () => {
     if (!activeTenant?.id) return;
     setLoading(true);
     const res = await admissionWaveService.getAllByTenantResult(activeTenant.id);
     if (res.isSuccess) {
-      setWaves(res.getValue()!);
-      if (res.getValue()!.length > 0) {
-         const w = res.getValue()![0];
-         setSelectedWaveId(w.id!);
-         setQuota(w.quota.toString());
-         setMethod(w.selectionConfig?.method || 'MANUAL');
+      const list = res.getValue()!;
+      setWaves(list);
+      if (list.length > 0) {
+        const w = list.find((item) => item.id === selectedWaveId) || list[0];
+        setSelectedWaveId(w.id!);
+        setWaveName(w.name || '');
+        setWaveAcademicYear(w.academicYear || nextPpdbAcademicYear);
+        setQuota(w.quota.toString());
+        setMethod(w.selectionConfig?.method || 'MANUAL');
       }
     }
     setLoading(false);
@@ -40,11 +78,10 @@ export default function SelectionConfigTab() {
   const handleCreateDefaultWave = async () => {
     if (!activeTenant?.id) return;
     const now = Date.now();
-    const year = new Date().getFullYear();
     const res = await admissionWaveService.createResult({
       tenantId: activeTenant.id,
-      name: `Gelombang 1 PPDB ${year}/${year + 1}`,
-      academicYear: `${year}/${year + 1}`,
+      name: `Gelombang 1 PPDB ${nextPpdbAcademicYear}`,
+      academicYear: nextPpdbAcademicYear,
       startDate: now,
       endDate: now + 90 * 24 * 60 * 60 * 1000,
       quota: 150,
@@ -55,7 +92,7 @@ export default function SelectionConfigTab() {
       updatedAt: now,
     });
     if (res.isSuccess) {
-      setMessage('Gelombang PPDB baru berhasil dibuat dan dibuka.');
+      setMessage(`Gelombang PPDB baru untuk TA ${nextPpdbAcademicYear} berhasil dibuat dan dibuka.`);
       fetchWaves();
     }
   };
@@ -64,29 +101,78 @@ export default function SelectionConfigTab() {
     setSelectedWaveId(id);
     const w = waves.find(w => w.id === id);
     if (w) {
+      setWaveName(w.name || '');
+      setWaveAcademicYear(w.academicYear || nextPpdbAcademicYear);
       setQuota(w.quota.toString());
       setMethod(w.selectionConfig?.method || 'MANUAL');
     }
   };
 
-  const handleSaveConfig = async () => {
+  const handleSyncWaveToNextAcademicYear = async () => {
+    if (!selectedWaveId) return;
+    const updatedName = /\d{4}\/\d{4}/.test(waveName)
+      ? waveName.replace(/\d{4}\/\d{4}/g, nextPpdbAcademicYear)
+      : `${waveName.trim() || 'Gelombang 1 PPDB'} ${nextPpdbAcademicYear}`;
+    setWaveName(updatedName);
+    setWaveAcademicYear(nextPpdbAcademicYear);
     const res = await admissionWaveService.updateResult(selectedWaveId, {
+      name: updatedName,
+      academicYear: nextPpdbAcademicYear,
+    });
+    if (res.isSuccess) {
+      setMessage(`Tahun ajaran gelombang disesuaikan otomatis ke ${nextPpdbAcademicYear}.`);
+      setTimeout(() => setMessage(''), 4000);
+      fetchWaves();
+    }
+  };
+
+  const handleSaveConfig = async () => {
+    if (!selectedWaveId) return;
+    const res = await admissionWaveService.updateResult(selectedWaveId, {
+      name: waveName.trim() || `Gelombang PPDB ${nextPpdbAcademicYear}`,
+      academicYear: waveAcademicYear.trim() || nextPpdbAcademicYear,
       quota: parseInt(quota) || 0,
       selectionConfig: {
         method,
       }
     });
     if (res.isSuccess) {
-       setMessage('Konfigurasi berhasil disimpan');
+       setMessage('Konfigurasi gelombang berhasil disimpan.');
        setTimeout(() => setMessage(''), 3000);
        fetchWaves();
+    }
+  };
+
+  const handleSavePpdbSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeTenant?.id) return;
+    setSavingSettings(true);
+    setSettingsMessage('');
+    const parsedDays = parseInt(defaultVoucherValidityDays, 10);
+    const res = await ppdbSettingsService.saveForTenant(
+      activeTenant.id,
+      {
+        committeeWaPhone,
+        committeeName,
+        defaultVoucherTitle,
+        defaultAcceptanceMessage,
+        defaultVoucherValidityDays: Number.isFinite(parsedDays) && parsedDays > 0 ? parsedDays : null,
+      },
+      user?.uid
+    );
+    setSavingSettings(false);
+    if (res.isSuccess) {
+      setSettingsMessage('Pengaturan WA Panitia & template kupon diterima berhasil disimpan.');
+      setTimeout(() => setSettingsMessage(''), 4000);
+    } else if (res.isFailure) {
+      setSettingsMessage(`Gagal menyimpan: ${res.getError()}`);
     }
   };
 
   const handleRunSelection = async () => {
     if (!user) return;
     if (method !== 'RULE_BASED') {
-       setMessage('Metode seleksi saat ini MANUAL. Anda harus memilih pendaftar secara manual melalui tab Daftar Calon Siswa (akan datang).');
+       setMessage('Metode seleksi saat ini MANUAL. Anda dapat memilih pendaftar secara manual melalui tab Daftar Calon Siswa.');
        return;
     }
     setRunning(true);
@@ -103,87 +189,252 @@ export default function SelectionConfigTab() {
   if (loading) return <div className="p-6">Memuat konfigurasi...</div>;
 
   return (
-    <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 max-w-4xl">
-      <div className="flex items-center justify-between mb-6">
-        <div className="flex items-center space-x-2">
-          <Settings className="w-6 h-6 text-gray-700" />
-          <h3 className="text-lg font-bold text-gray-900">Konfigurasi Gelombang & Seleksi</h3>
-        </div>
-        <button
-          type="button"
-          onClick={handleCreateDefaultWave}
-          className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5"
-        >
-          <Plus className="w-4 h-4" /> Tambah Gelombang Baru
-        </button>
-      </div>
-
-      {message && (
-        <div className="mb-6 p-4 bg-blue-50 text-blue-700 rounded-lg flex items-center">
-          <CheckCircle2 className="w-5 h-5 mr-2" />
-          {message}
-        </div>
-      )}
-
-      <div className="space-y-6">
-        <div>
-          <label className="block text-sm font-medium text-gray-700 mb-2">Pilih Gelombang</label>
-          <select 
-            value={selectedWaveId} 
-            onChange={e => handleWaveChange(e.target.value)}
-            className="w-full md:w-1/2 border border-gray-300 rounded-lg p-2.5 outline-none focus:border-blue-500"
-          >
-            {waves.map(w => (
-              <option key={w.id} value={w.id}>{w.name} ({w.academicYear})</option>
-            ))}
-          </select>
+    <div className="space-y-6 max-w-4xl">
+      {/* Card 1: Pengaturan WA Panitia PPDB & Template Kupon Diterima */}
+      <form
+        onSubmit={handleSavePpdbSettings}
+        className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 space-y-5"
+      >
+        <div className="flex items-center justify-between border-b border-gray-100 pb-4">
+          <div className="flex items-center gap-2.5">
+            <MessageCircle className="w-5 h-5 text-emerald-600" />
+            <div>
+              <h3 className="text-base font-bold text-gray-900">
+                WhatsApp Panitia PPDB &amp; Kupon Manfaat Diterima
+              </h3>
+              <p className="text-xs text-gray-500">
+                Notifikasi pendaftar baru &amp; revisi berkas dikirim ke WA personal panitia. Template kupon bersifat opsional dan dapat diubah per siswa saat meluluskan.
+              </p>
+            </div>
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        {settingsMessage && (
+          <div className="p-3.5 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-lg text-sm flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{settingsMessage}</span>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-2">Kuota Penerimaan</label>
-            <input 
-              type="number" 
-              value={quota} 
-              onChange={e => setQuota(e.target.value)}
-              className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-blue-500"
+            <label className="block text-sm font-medium text-gray-700 mb-1.5">
+              Nomor WA Personal Panitia PPDB
+            </label>
+            <input
+              type="tel"
+              value={committeeWaPhone}
+              onChange={(e) => setCommitteeWaPhone(e.target.value)}
+              placeholder="Contoh: 081234567890"
+              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+            />
+            <p className="text-[11px] text-gray-500 mt-1">
+              Otomatis dikirimi via Fonnte bila aktif, atau jadi tujuan tombol WA 1-klik di bukti pendaftaran siswa.
+            </p>
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1.5">
+              Nama / Kontak Panitia (Opsional)
+            </label>
+            <input
+              type="text"
+              value={committeeName}
+              onChange={(e) => setCommitteeName(e.target.value)}
+              placeholder="Contoh: Ibu Rina — Panitia PPDB"
+              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
             />
           </div>
+        </div>
+
+        <div className="pt-2 border-t border-gray-100 space-y-4">
+          <div className="flex items-center gap-2 text-sm font-semibold text-gray-800">
+            <Ticket className="w-4 h-4 text-indigo-600" />
+            <span>Template Pesan Khusus &amp; Kupon Diterima (Opsional — 1 Kupon/Siswa)</span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="md:col-span-2">
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                Judul Kupon Manfaat Default
+              </label>
+              <input
+                type="text"
+                value={defaultVoucherTitle}
+                onChange={(e) => setDefaultVoucherTitle(e.target.value)}
+                placeholder="Contoh: Gratis 1 Stel Seragam Sekolah"
+                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-gray-700 mb-1">
+                Masa Berlaku (Hari)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={365}
+                value={defaultVoucherValidityDays}
+                onChange={(e) => setDefaultVoucherValidityDays(e.target.value)}
+                placeholder="Contoh: 14"
+                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+              />
+            </div>
+          </div>
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-2">Metode Seleksi</label>
-            <select 
-              value={method} 
-              onChange={e => setMethod(e.target.value as any)}
-              className="w-full border border-gray-300 rounded-lg p-2.5 outline-none focus:border-blue-500"
-            >
-              <option value="MANUAL">Manual (Satu per satu)</option>
-              <option value="RULE_BASED">Rule-Based (Otomatis berdasarkan kriteria)</option>
-            </select>
+            <label className="block text-xs font-semibold text-gray-700 mb-1">
+              Pesan Khusus Diterima Default
+            </label>
+            <textarea
+              rows={3}
+              value={defaultAcceptanceMessage}
+              onChange={(e) => setDefaultAcceptanceMessage(e.target.value)}
+              placeholder="Contoh: Selamat! Anda berhak mendapatkan GRATIS 1 Stel Seragam. Tunjukkan kupon digital ini ke ruang TU saat daftar ulang."
+              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+            />
           </div>
         </div>
 
-        <div className="pt-4 flex justify-start space-x-4">
-          <button 
-            onClick={handleSaveConfig}
-            className="px-6 py-2 bg-gray-800 text-white rounded-lg font-medium hover:bg-gray-900 transition-colors"
+        <div className="flex justify-end">
+          <button
+            type="submit"
+            disabled={savingSettings}
+            className="inline-flex items-center gap-2 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-sm font-semibold disabled:opacity-50 transition-colors cursor-pointer"
           >
-            Simpan Konfigurasi
+            <Save className="w-4 h-4" />
+            <span>{savingSettings ? 'Menyimpan...' : 'Simpan Pengaturan WA & Kupon'}</span>
           </button>
         </div>
-      </div>
+      </form>
 
-      <div className="mt-12 pt-8 border-t border-gray-200">
-        <h3 className="text-lg font-bold text-gray-900 mb-2">Jalankan Proses Seleksi</h3>
-        <p className="text-sm text-gray-500 mb-6">Proses ini akan menyeleksi semua pendaftar berstatus VERIFIED pada gelombang ini sesuai dengan metode seleksi yang dipilih.</p>
-        
-        <button 
-          onClick={handleRunSelection}
-          disabled={running}
-          className="px-6 py-3 bg-blue-600 text-white rounded-lg font-medium hover:bg-blue-700 transition-colors flex items-center disabled:opacity-50"
-        >
-          <Play className="w-5 h-5 mr-2" />
-          {running ? 'Memproses...' : 'Mulai Seleksi Otomatis'}
-        </button>
+      {/* Card 2: Konfigurasi Gelombang & Tahun Ajaran PPDB Berikutnya */}
+      <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+          <div className="flex items-center space-x-2">
+            <Settings className="w-6 h-6 text-gray-700" />
+            <div>
+              <h3 className="text-lg font-bold text-gray-900">Konfigurasi Gelombang &amp; Seleksi</h3>
+              <p className="text-xs text-gray-500">
+                Tahun Ajaran tujuan PPDB otomatis: <strong className="text-indigo-700">{nextPpdbAcademicYear}</strong>
+                {activeYear?.name ? ` (mengikuti TA berjalan ${activeYear.name})` : ''}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleCreateDefaultWave}
+            className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" /> Tambah Gelombang TA {nextPpdbAcademicYear}
+          </button>
+        </div>
+
+        {message && (
+          <div className="mb-6 p-4 bg-blue-50 text-blue-700 rounded-lg flex items-center text-sm">
+            <CheckCircle2 className="w-5 h-5 mr-2 shrink-0" />
+            <span>{message}</span>
+          </div>
+        )}
+
+        {waves.length > 0 && (
+          <div className="space-y-5">
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">Pilih Gelombang</label>
+              <select
+                value={selectedWaveId}
+                onChange={e => handleWaveChange(e.target.value)}
+                className="w-full md:w-2/3 border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-blue-500"
+              >
+                {waves.map(w => (
+                  <option key={w.id} value={w.id}>{w.name} ({w.academicYear})</option>
+                ))}
+              </select>
+            </div>
+
+            {waveAcademicYear && waveAcademicYear !== nextPpdbAcademicYear && (
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-xs text-amber-900">
+                  <CalendarClock className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>
+                    Gelombang ini masih tercatat untuk TA <strong>{waveAcademicYear}</strong>, sedangkan PPDB periode ini seharusnya untuk TA berikutnya <strong>{nextPpdbAcademicYear}</strong>.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleSyncWaveToNextAcademicYear}
+                  className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shrink-0 cursor-pointer"
+                >
+                  Sesuaikan ke {nextPpdbAcademicYear}
+                </button>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1.5">Nama Gelombang</label>
+                <input
+                  type="text"
+                  value={waveName}
+                  onChange={e => setWaveName(e.target.value)}
+                  className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-blue-500"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1.5">Tahun Ajaran Tujuan</label>
+                <input
+                  type="text"
+                  value={waveAcademicYear}
+                  onChange={e => setWaveAcademicYear(e.target.value)}
+                  placeholder={nextPpdbAcademicYear}
+                  className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-blue-500"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1.5">Kuota Penerimaan</label>
+                <input
+                  type="number"
+                  value={quota}
+                  onChange={e => setQuota(e.target.value)}
+                  className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-blue-500"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1.5">Metode Seleksi</label>
+                <select
+                  value={method}
+                  onChange={e => setMethod(e.target.value as any)}
+                  className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-blue-500"
+                >
+                  <option value="MANUAL">Manual (Satu per satu)</option>
+                  <option value="RULE_BASED">Rule-Based (Otomatis berdasarkan kriteria)</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="pt-2 flex justify-start space-x-4">
+              <button
+                type="button"
+                onClick={handleSaveConfig}
+                className="px-6 py-2 bg-gray-800 text-white rounded-lg text-sm font-medium hover:bg-gray-900 transition-colors cursor-pointer"
+              >
+                Simpan Konfigurasi Gelombang
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="mt-10 pt-6 border-t border-gray-200">
+          <h3 className="text-base font-bold text-gray-900 mb-1.5">Jalankan Proses Seleksi</h3>
+          <p className="text-xs text-gray-500 mb-4">Proses ini akan menyeleksi semua pendaftar berstatus VERIFIED pada gelombang ini sesuai dengan metode seleksi yang dipilih.</p>
+
+          <button
+            type="button"
+            onClick={handleRunSelection}
+            disabled={running || !selectedWaveId}
+            className="px-5 py-2.5 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 transition-colors flex items-center disabled:opacity-50 cursor-pointer"
+          >
+            <Play className="w-4 h-4 mr-2" />
+            {running ? 'Memproses...' : 'Mulai Seleksi Otomatis'}
+          </button>
+        </div>
       </div>
     </div>
   );
