@@ -105,3 +105,30 @@ test('resolvePostLogoutLoginPath preserves SaaS subdomain and linkParent code sa
     '/login'
   );
 });
+
+test('buildMobileHandoffTargetNext blocks backslash/control-char open redirects and preserves query/hash without handoff loops', () => {
+  assert.equal(
+    buildMobileHandoffTargetNext({
+      mobileNextPath: '/\\evil.com',
+      fallbackPath: '/login',
+      locationSearch: '?mobileHandoff=1',
+    }),
+    '/login'
+  );
+  assert.equal(
+    buildMobileHandoffTargetNext({
+      mobileNextPath: '/\t/evil.com',
+      fallbackPath: '/login',
+      locationSearch: '?mobileHandoff=1',
+    }),
+    '/login'
+  );
+  assert.equal(
+    buildMobileHandoffTargetNext({
+      mobileNextPath: '/s/dipowagir/login?mobileHandoff=1&tab=sso#top',
+      fallbackPath: '/login',
+      locationSearch: '?mobileHandoff=1&linkParent=AB12CD',
+    }),
+    '/s/dipowagir/login?tab=sso&linkParent=AB12CD#top'
+  );
+});

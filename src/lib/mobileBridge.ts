@@ -179,12 +179,20 @@ export function resolveMobileHandoffUiState(params: {
 function isSafeRelativePath(path: string | null | undefined): path is string {
   if (!path) return false;
   const trimmed = path.trim();
-  return (
-    trimmed.startsWith('/') &&
-    !trimmed.startsWith('//') &&
-    !trimmed.includes('\r') &&
-    !trimmed.includes('\n')
-  );
+  if (
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
+    trimmed.includes('\\') ||
+    /[\u0000-\u001f\u007f]/.test(trimmed)
+  ) {
+    return false;
+  }
+  try {
+    const parsed = new URL(trimmed, 'https://placeholder.local');
+    return parsed.origin === 'https://placeholder.local' && !parsed.pathname.startsWith('//');
+  } catch {
+    return false;
+  }
 }
 
 export function buildMobileHandoffTargetNext(params: {
@@ -198,12 +206,23 @@ export function buildMobileHandoffTargetNext(params: {
       ? params.fallbackPath.trim()
       : '/login';
 
-  const cleanParams = new URLSearchParams(params.locationSearch || '');
-  cleanParams.delete('mobileHandoff');
-  cleanParams.delete('mobileNext');
-  cleanParams.delete('handoffError');
-  const qs = cleanParams.toString();
-  return qs ? `${safeBase}?${qs}` : safeBase;
+  const parsed = new URL(safeBase, 'https://placeholder.local');
+  const handoffKeys = ['mobileHandoff', 'mobileNext', 'handoffError'];
+  for (const key of handoffKeys) {
+    parsed.searchParams.delete(key);
+  }
+
+  const incomingParams = new URLSearchParams(params.locationSearch || '');
+  for (const key of handoffKeys) {
+    incomingParams.delete(key);
+  }
+  incomingParams.forEach((value, key) => {
+    if (!parsed.searchParams.has(key)) {
+      parsed.searchParams.set(key, value);
+    }
+  });
+
+  return `${parsed.pathname}${parsed.search}${parsed.hash}`;
 }
 
 export function resolvePostLogoutLoginPath(params: {

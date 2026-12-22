@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getSessionCookieBaseOptions, clearSessionCookie } from './auth';
+import { getSessionCookieBaseOptions, clearSessionCookie, sanitizeMobileNextPath } from './auth';
 
 test('getSessionCookieBaseOptions returns secure=true in production unless COOKIE_SECURE=false', () => {
   assert.deepEqual(
@@ -37,4 +37,11 @@ test('clearSessionCookie passes matching cookie attributes without maxAge', () =
     path: '/',
   });
   assert.equal('maxAge' in calls[0].options, false);
+});
+
+test('sanitizeMobileNextPath blocks backslash and ASCII control-char open redirects', () => {
+  assert.equal(sanitizeMobileNextPath('/s/dipowagir/login', '/login'), '/s/dipowagir/login');
+  assert.equal(sanitizeMobileNextPath('/\\evil.com', '/login'), '/login');
+  assert.equal(sanitizeMobileNextPath('/\t/evil.com', '/login'), '/login');
+  assert.equal(sanitizeMobileNextPath('//evil.com', '/login'), '/login');
 });

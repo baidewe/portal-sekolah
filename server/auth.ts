@@ -27,7 +27,21 @@ const mobileHandoffStore = new Map<string, { user: SessionUser; nextPath: string
 
 export function sanitizeMobileNextPath(raw: unknown, fallback = '/login'): string {
   const s = typeof raw === 'string' ? raw.trim() : '';
-  if (!s || !s.startsWith('/') || s.startsWith('//') || s.includes('\r') || s.includes('\n')) {
+  if (
+    !s ||
+    !s.startsWith('/') ||
+    s.startsWith('//') ||
+    s.includes('\\') ||
+    /[\u0000-\u001f\u007f]/.test(s)
+  ) {
+    return fallback;
+  }
+  try {
+    const parsed = new URL(s, 'https://placeholder.local');
+    if (parsed.origin !== 'https://placeholder.local' || parsed.pathname.startsWith('//')) {
+      return fallback;
+    }
+  } catch {
     return fallback;
   }
   return s.slice(0, 300);
