@@ -870,3 +870,84 @@ export async function sendTenantWhatsApp(
     };
   }
 }
+
+/**
+ * Server-side non-blocking WhatsApp dispatch for public/system workflows (e.g. PPDB submit & status updates).
+ * Uses the tenant's own encrypted Fonnte token stored in `tenant_integrations`. Never throws.
+ */
+export async function sendTenantWhatsAppSystem(
+  rawTenantId: unknown,
+  target: string,
+  message: string
+): Promise<{ ok: boolean; code?: string; error?: string; data?: any }> {
+  const tenantId = sanitizeTenantId(rawTenantId);
+  const cleanMsg = String(message || '').trim();
+  if (!tenantId || !cleanMsg) {
+    return { ok: false, code: 'INVALID_INPUT', error: 'Tenant atau pesan WhatsApp tidak valid.' };
+  }
+
+  try {
+    const pool = getDbPool();
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT fonnte_token_enc, fonnte_group_id FROM tenant_integrations WHERE tenant_id = ? LIMIT 1`,
+      [tenantId]
+    );
+
+    const token = rows.length > 0 ? decryptSecret(rows[0].fonnte_token_enc) : null;
+    const defaultGroup = rows.length > 0 && rows[0].fonnte_group_id ? String(rows[0].fonnte_group_id) : '';
+    const actualTarget = String(target || defaultGroup || '').trim();
+
+    if (!token) {
+      return {
+        ok: false,
+        code: 'WA_TOKEN_NOT_CONFIGURED',
+        error: 'Token Fonnte sekolah belum diatur.',
+      };
+    }
+
+    if (!actualTarget) {
+      return {
+        ok: false,
+        code: 'WA_TARGET_REQUIRED',
+        error: 'Nomor tujuan WhatsApp belum diatur.',
+      };
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 10_000);
+    try {
+      const response = await fetch('https://api.fonnte.com/send', {
+        method: 'POST',
+        headers: {
+          Authorization: token,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          target: actualTarget,
+          message: cleanMsg,
+          delay: '1',
+        }),
+        signal: controller.signal,
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data?.status === false) {
+        return {
+          ok: false,
+          code: 'WA_PROVIDER_ERROR',
+          error: data?.reason || 'Gagal mengirim pesan melalui Fonnte.',
+        };
+      }
+      return { ok: true, data };
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  } catch (err: any) {
+    console.error('[aiGateway:send-wa-system] Error:', err?.message || err);
+    return {
+      ok: false,
+      code: 'WA_NETWORK_ERROR',
+      error: 'Gagal menghubungi server Fonnte WhatsApp Gateway.',
+    };
+  }
+}
