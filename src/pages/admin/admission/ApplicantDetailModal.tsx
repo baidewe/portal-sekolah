@@ -93,14 +93,10 @@ export default function ApplicantDetailModal({ applicantId, onClose, onUpdate }:
   };
 
 
-  const notifyApplicantStatusViaApi = async (status: string, extra?: { adminNotes?: string }) => {
+  const notifyApplicantStatusViaApi = async () => {
     const tenantId = applicant?.tenantId || activeTenant?.id || '';
     if (!tenantId) return;
     try {
-      const routingMode = localStorage.getItem('tenantRoutingMode');
-      const lastSubdomain = localStorage.getItem('lastTenantSubdomain');
-      const basePath = routingMode === 'saas' && lastSubdomain ? `/s/${lastSubdomain}` : '';
-
       const resp = await fetch('/api/ppdb/notify-status', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -108,9 +104,6 @@ export default function ApplicantDetailModal({ applicantId, onClose, onUpdate }:
         body: JSON.stringify({
           tenantId,
           applicantId,
-          status,
-          basePath,
-          adminNotes: extra?.adminNotes,
         }),
       });
       const json = await resp.json().catch(() => null);
@@ -146,7 +139,7 @@ export default function ApplicantDetailModal({ applicantId, onClose, onUpdate }:
     } else {
       onUpdate();
       await fetchDetail();
-      await notifyApplicantStatusViaApi(ApplicantStatus.VERIFIED, { adminNotes: notes });
+      await notifyApplicantStatusViaApi();
     }
   };
 
@@ -166,7 +159,7 @@ export default function ApplicantDetailModal({ applicantId, onClose, onUpdate }:
     } else {
       onUpdate();
       await fetchDetail();
-      await notifyApplicantStatusViaApi(ApplicantStatus.DOCUMENT_REVISION, { adminNotes: notes });
+      await notifyApplicantStatusViaApi();
     }
   };
 
@@ -199,7 +192,7 @@ export default function ApplicantDetailModal({ applicantId, onClose, onUpdate }:
     } else {
       onUpdate();
       await fetchDetail();
-      await notifyApplicantStatusViaApi(targetStatus, { adminNotes: notes });
+      await notifyApplicantStatusViaApi();
     }
   };
 
@@ -211,7 +204,12 @@ export default function ApplicantDetailModal({ applicantId, onClose, onUpdate }:
     setRedeemingVoucher(true);
     setErrorMsg('');
     const actorName = profile?.name || user.displayName || user.email || 'Petugas TU';
-    const res = await admissionSelectionService.redeemAcceptanceVoucher(applicantId, user.uid, actorName);
+    const res = await admissionSelectionService.redeemAcceptanceVoucher(
+      applicantId,
+      user.uid,
+      actorName,
+      applicant.tenantId || activeTenant?.id
+    );
     setRedeemingVoucher(false);
     if (res.isFailure) {
       setErrorMsg(res.getError()!);

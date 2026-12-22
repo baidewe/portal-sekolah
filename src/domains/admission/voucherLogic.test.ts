@@ -80,3 +80,15 @@ test('buildVoucherRedemptionPatch enforces single-use redemption and rejects mis
   });
   assert.equal(duplicate.ok, false);
 });
+
+test('buildVoucherRedemptionPatch rejects expired vouchers', () => {
+  const expired = buildVoucherRedemptionPatch({
+    voucherCode: 'KPN-27-EXP001',
+    voucherRedeemedAt: null,
+    voucherExpiresAt: 1700000000000,
+    actorName: 'Bu Ani (TU)',
+    now: 1800000000000,
+  });
+  assert.equal(expired.ok, false);
+  assert.match(String(expired.error), /kedaluwarsa/i);
+});

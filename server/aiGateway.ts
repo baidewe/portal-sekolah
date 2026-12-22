@@ -882,34 +882,28 @@ export async function sendTenantWhatsAppSystem(
 ): Promise<{ ok: boolean; code?: string; error?: string; data?: any }> {
   const tenantId = sanitizeTenantId(rawTenantId);
   const cleanMsg = String(message || '').trim();
+  const actualTarget = String(target || '').trim();
   if (!tenantId || !cleanMsg) {
     return { ok: false, code: 'INVALID_INPUT', error: 'Tenant atau pesan WhatsApp tidak valid.' };
+  }
+  if (!actualTarget) {
+    return { ok: false, code: 'WA_TARGET_REQUIRED', error: 'Nomor tujuan WhatsApp belum diatur.' };
   }
 
   try {
     const pool = getDbPool();
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT fonnte_token_enc, fonnte_group_id FROM tenant_integrations WHERE tenant_id = ? LIMIT 1`,
+      `SELECT fonnte_token_enc FROM tenant_integrations WHERE tenant_id = ? LIMIT 1`,
       [tenantId]
     );
 
     const token = rows.length > 0 ? decryptSecret(rows[0].fonnte_token_enc) : null;
-    const defaultGroup = rows.length > 0 && rows[0].fonnte_group_id ? String(rows[0].fonnte_group_id) : '';
-    const actualTarget = String(target || defaultGroup || '').trim();
 
     if (!token) {
       return {
         ok: false,
         code: 'WA_TOKEN_NOT_CONFIGURED',
         error: 'Token Fonnte sekolah belum diatur.',
-      };
-    }
-
-    if (!actualTarget) {
-      return {
-        ok: false,
-        code: 'WA_TARGET_REQUIRED',
-        error: 'Nomor tujuan WhatsApp belum diatur.',
       };
     }
 

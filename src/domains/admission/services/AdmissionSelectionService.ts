@@ -8,6 +8,7 @@ import { ErrorCodes } from '../../../foundation/shared/ErrorCatalog';
 import { ApplicantStatus, Applicant } from '../entities/Applicant';
 import { SelectApplicantDTO } from '../dto';
 import { generatePpdbVoucherCode } from '../ppdbUtils';
+import { virtualDatabase } from '../../../foundation/sandbox/VirtualDatabase';
 
 export interface AcceptanceBenefitOptions {
   acceptanceMessage?: string;
@@ -74,6 +75,7 @@ export function buildAcceptanceBenefitPatch(input: {
 export function buildVoucherRedemptionPatch(input: {
   voucherCode?: string | null;
   voucherRedeemedAt?: number | null;
+  voucherExpiresAt?: number | null;
   actorName: string;
   now?: number;
 }): { ok: boolean; error?: string; patch?: { voucherRedeemedAt: number; voucherRedeemedBy: string } } {
@@ -83,10 +85,14 @@ export function buildVoucherRedemptionPatch(input: {
   if (input.voucherRedeemedAt) {
     return { ok: false, error: 'Kupon manfaat ini sudah pernah diambil sebelumnya.' };
   }
+  const now = input.now ?? Date.now();
+  if (input.voucherExpiresAt && now > input.voucherExpiresAt) {
+    return { ok: false, error: 'Kupon manfaat sudah melewati masa berlaku (kedaluwarsa).' };
+  }
   return {
     ok: true,
     patch: {
-      voucherRedeemedAt: input.now ?? Date.now(),
+      voucherRedeemedAt: now,
       voucherRedeemedBy: String(input.actorName || 'Petugas TU').trim(),
     },
   };
@@ -185,23 +191,42 @@ class AdmissionSelectionService {
   async redeemAcceptanceVoucher(
     applicantId: string,
     actorId: string,
-    actorName: string
+    actorName: string,
+    tenantId?: string
   ): Promise<Result<{ voucherRedeemedAt: number; voucherRedeemedBy: string }>> {
-    const permissions = await getAllUserPermissions(actorId);
-    if (!permissions.includes('admission:select') && !permissions.includes('admission:verify') && actorId !== 'super_admin') {
-      const adminUserRes = await usersService.getByIdResult(actorId);
-      const role = adminUserRes.isSuccess ? adminUserRes.getValue()?.role : null;
-      if (!['super_admin', 'admin', 'tu', 'admission_staff', 'platform_admin'].includes(String(role || ''))) {
-        return fail('Akses ditolak: Hanya Panitia PPDB / TU yang dapat menandai pengambilan kupon.');
+    // In Live MySQL mode, delegate to atomic server-side transaction (SELECT ... FOR UPDATE)
+    if (!virtualDatabase.isActive() && typeof fetch === 'function') {
+      const appRes = await applicantService.getById(applicantId);
+      const resolvedTenantId = tenantId || appRes?.tenantId || '';
+      if (!resolvedTenantId) return fail('Identitas sekolah tidak ditemukan.');
+      try {
+        const resp = await fetch('/api/ppdb/redeem-voucher', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ tenantId: resolvedTenantId, applicantId, actorName }),
+        });
+        const json = await resp.json().catch(() => null);
+        if (!resp.ok || !json?.success) {
+          return fail(json?.error || 'Gagal menandai pengambilan kupon.');
+        }
+        return ok({
+          voucherRedeemedAt: json.voucherRedeemedAt,
+          voucherRedeemedBy: json.voucherRedeemedBy,
+        });
+      } catch (err: any) {
+        return fail(err?.message || 'Gagal menghubungi server untuk pengambilan kupon.');
       }
     }
 
+    // Virtual Sandbox mode fallback
     const appRes = await applicantService.getById(applicantId);
     if (!appRes) return fail(ErrorCodes.NOT_FOUND);
 
     const check = buildVoucherRedemptionPatch({
       voucherCode: appRes.voucherCode,
       voucherRedeemedAt: appRes.voucherRedeemedAt,
+      voucherExpiresAt: appRes.voucherExpiresAt,
       actorName,
     });
     if (!check.ok || !check.patch) {

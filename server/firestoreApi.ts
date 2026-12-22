@@ -737,6 +737,70 @@ async function enforceCollectionWriteRBAC(
     };
   }
 
+  // 2e. PPDB Tenant Settings Governance (ppdb_settings)
+  // Strictly scoped to active PPDB/Admin/TU staff of the matching tenantId (docId) or Platform Staff.
+  if (collectionPath === 'ppdb_settings') {
+    if (eff.isPlatformStaff) {
+      return { allowed: true };
+    }
+    const targetTenantId = String(docId || incomingData?.tenantId || existingObj?.tenantId || '').trim();
+    if (!targetTenantId) {
+      return { allowed: false, status: 400, error: 'Identitas sekolah (tenantId) wajib disertakan untuk pengaturan PPDB.' };
+    }
+    const allowedPpdbRoles = new Set(['super_admin', 'school_admin', 'admin', 'tu', 'admission_staff']);
+    let authorizedForTenant = false;
+
+    const [uRows] = await poolOrConn.query(
+      `SELECT data FROM app_documents WHERE collection_path = 'users' AND doc_id = ? LIMIT 1`,
+      [user.uid]
+    );
+    if (Array.isArray(uRows) && uRows.length > 0) {
+      try {
+        const u = JSON.parse(uRows[0].data);
+        const uStatus = String(u?.status || 'ACTIVE').toUpperCase();
+        if (String(u?.tenantId || '') === targetTenantId && uStatus !== 'SUSPENDED' && uStatus !== 'BLOCKED') {
+          const uRoles = [u.role, ...(Array.isArray(u.additionalRoles) ? u.additionalRoles : [])].map((r) => String(r || ''));
+          if (uRoles.some((r) => allowedPpdbRoles.has(r))) {
+            authorizedForTenant = true;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    if (!authorizedForTenant) {
+      const [mRows] = await poolOrConn.query(
+        `SELECT data FROM app_documents WHERE collection_path = 'tenant_memberships' AND tenant_id = ?`,
+        [targetTenantId]
+      );
+      for (const row of Array.isArray(mRows) ? mRows : []) {
+        try {
+          const m = JSON.parse(row.data);
+          const isMatch = m.userId === user.uid || String(m.email || '').toLowerCase() === user.email.toLowerCase();
+          if (isMatch && String(m.status || '').toUpperCase() === 'ACTIVE') {
+            const mRoles = [m.role, ...(Array.isArray(m.roles) ? m.roles : [])].map((r) => String(r || ''));
+            if (mRoles.some((r) => allowedPpdbRoles.has(r))) {
+              authorizedForTenant = true;
+              break;
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    if (!authorizedForTenant) {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'Akses ditolak (RBAC): Hanya Panitia PPDB / TU / Admin sekolah terkait yang dapat mengubah pengaturan PPDB.',
+      };
+    }
+    return { allowed: true };
+  }
+
   // 3. Users collection anti-privilege-escalation guard
   if (collectionPath === 'users') {
     const patch = incomingData || {};

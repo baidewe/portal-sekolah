@@ -1,20 +1,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validatePpdbRevisionInput, resolvePpdbPublicOrigin } from './ppdbApi';
+import {
+  validatePpdbRevisionInput,
+  resolvePpdbPublicOrigin,
+  evaluatePpdbCallerAccess,
+  resolveTenantPpdbBasePath,
+} from './ppdbApi';
 
-test('validatePpdbRevisionInput rejects empty docs, path traversal, and cross-tenant uploads', () => {
+test('validatePpdbRevisionInput rejects empty docs, path traversal, URL-encoded traversal, and cross-tenant uploads', () => {
   assert.equal(validatePpdbRevisionInput({ tenantId: 'school-a' }).ok, false);
   assert.equal(
     validatePpdbRevisionInput({
       tenantId: 'school-a',
-      kkUrl: '/uploads/ppdb/school-a/../school-b/kk.jpg',
+      kkUrl: '/uploads/ppdb/school-a/../school-b/kk_123.jpg',
     }).ok,
     false
   );
   assert.equal(
     validatePpdbRevisionInput({
       tenantId: 'school-a',
-      kkUrl: '/uploads/ppdb/school-b/kk.jpg',
+      kkUrl: '/uploads/ppdb/school-a/%2e%2e/school-b/kk_123.jpg',
+    }).ok,
+    false
+  );
+  assert.equal(
+    validatePpdbRevisionInput({
+      tenantId: 'school-a',
+      kkUrl: '/uploads/ppdb/school-b/kk_123.jpg',
     }).ok,
     false
   );
@@ -53,4 +65,87 @@ test('resolvePpdbPublicOrigin prefers configured portal base URL and falls back 
     'https://custom.dipowagir.sch.id'
   );
   assert.equal(resolvePpdbPublicOrigin(fakeReq, ''), 'https://dipowagir.sch.id');
+});
+
+test('evaluatePpdbCallerAccess blocks cross-tenant mixed roles, students, and SUSPENDED/REVOKED memberships', () => {
+  // Student in school-a who is admin in school-b MUST be denied on school-a
+  const crossTenantMixed = evaluatePpdbCallerAccess({
+    targetTenantId: 'school-a',
+    userUid: 'u1',
+    userEmail: 'u1@example.com',
+    userDoc: { role: 'student', tenantId: 'school-a' },
+    memberships: [
+      { userId: 'u1', tenantId: 'school-a', roles: ['student'], status: 'ACTIVE' },
+      { userId: 'u1', tenantId: 'school-b', roles: ['admin'], status: 'ACTIVE' },
+    ],
+  });
+  assert.equal(crossTenantMixed.ok, false);
+
+  // Suspended / Revoked staff in school-a MUST be denied
+  const suspendedStaff = evaluatePpdbCallerAccess({
+    targetTenantId: 'school-a',
+    userUid: 'u2',
+    userEmail: 'u2@example.com',
+    userDoc: { role: 'tu', tenantId: 'school-a', status: 'SUSPENDED' },
+    memberships: [
+      { userId: 'u2', tenantId: 'school-a', roles: ['tu'], status: 'SUSPENDED' },
+    ],
+  });
+  assert.equal(suspendedStaff.ok, false);
+
+  const revokedStaff = evaluatePpdbCallerAccess({
+    targetTenantId: 'school-a',
+    userUid: 'u3',
+    userEmail: 'u3@example.com',
+    userDoc: { role: 'student', tenantId: 'school-b' },
+    memberships: [
+      { userId: 'u3', tenantId: 'school-a', roles: ['admin'], status: 'REVOKED' },
+    ],
+  });
+  assert.equal(revokedStaff.ok, false);
+
+  // Active TU / admission_staff in target tenant ALLOWED
+  const activeTu = evaluatePpdbCallerAccess({
+    targetTenantId: 'school-a',
+    userUid: 'u4',
+    userEmail: 'u4@example.com',
+    userDoc: { role: 'tu', tenantId: 'school-a' },
+    memberships: [
+      { userId: 'u4', tenantId: 'school-a', roles: ['tu'], status: 'ACTIVE' },
+    ],
+  });
+  assert.equal(activeTu.ok, true);
+
+  // Platform admin ALLOWED across tenants
+  const platformAdmin = evaluatePpdbCallerAccess({
+    targetTenantId: 'school-a',
+    userUid: 'u5',
+    userEmail: 'root@eduos.id',
+    userDoc: { role: 'platform_admin' },
+    memberships: [],
+  });
+  assert.equal(platformAdmin.ok, true);
+});
+
+test('resolveTenantPpdbBasePath uses tenant subdomain or custom domain and ignores stale cross-tenant basePath', () => {
+  assert.equal(
+    resolveTenantPpdbBasePath({
+      origin: 'https://dipowagir.sch.id',
+      configuredBaseUrl: 'https://dipowagir.sch.id',
+      subdomain: 'dipowagir',
+      customDomain: 'dipowagir.sch.id',
+      requestedBasePath: '/s/other-school',
+    }),
+    ''
+  );
+  assert.equal(
+    resolveTenantPpdbBasePath({
+      origin: 'https://eduos.id',
+      configuredBaseUrl: '',
+      subdomain: 'school-b',
+      customDomain: '',
+      requestedBasePath: '/s/school-a',
+    }),
+    '/s/school-b'
+  );
 });
