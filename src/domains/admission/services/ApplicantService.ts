@@ -113,7 +113,11 @@ class ApplicantService extends GenericAdmissionService<Applicant> {
   async verifyApplicant(id: string, dto: VerifyApplicantDTO): Promise<Result<Applicant>> {
      const applicantRes = await this.getById(id);
      if (!applicantRes) return fail(ErrorCodes.NOT_FOUND);
-     if (applicantRes.status !== ApplicantStatus.SUBMITTED && applicantRes.status !== ApplicantStatus.DOCUMENT_REVIEW) {
+     if (
+       applicantRes.status !== ApplicantStatus.SUBMITTED &&
+       applicantRes.status !== ApplicantStatus.DOCUMENT_REVIEW &&
+       applicantRes.status !== ApplicantStatus.DOCUMENT_REVISION
+     ) {
        return fail(ErrorCodes.VALIDATION_ERROR);
      }
 
@@ -126,7 +130,14 @@ class ApplicantService extends GenericAdmissionService<Applicant> {
   async selectApplicant(id: string, dto: SelectApplicantDTO): Promise<Result<Applicant>> {
      const applicantRes = await this.getById(id);
      if (!applicantRes) return fail(ErrorCodes.NOT_FOUND);
-     if (applicantRes.status !== ApplicantStatus.VERIFIED) {
+     if (
+       ![
+         ApplicantStatus.VERIFIED,
+         ApplicantStatus.WAITLISTED,
+         ApplicantStatus.SELECTED,
+         ApplicantStatus.NOT_SELECTED,
+       ].includes(applicantRes.status)
+     ) {
        return fail(ErrorCodes.VALIDATION_ERROR);
      }
 
