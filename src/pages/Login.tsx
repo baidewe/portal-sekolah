@@ -1,12 +1,14 @@
 import React, { useState, useEffect } from 'react';
 import { Navigate, useNavigate, useLocation, Link } from 'react-router-dom';
-import { ArrowLeft, ShieldCheck, Eye, EyeOff, Lock, User as UserIcon, Building2, ExternalLink } from 'lucide-react';
+import { ArrowLeft, ShieldCheck, Eye, EyeOff, Lock, User as UserIcon, Building2, ExternalLink, LogOut } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { loginWithGoogle, loginWithPassword, logout } from '../lib/firebase';
 import {
   isEduOSAndroidApp,
   launchMobileGoogleAuth,
   openNativeSchoolSwitcher,
+  resolveMobileHandoffUiState,
+  buildMobileHandoffTargetNext,
 } from '../lib/mobileBridge';
 
 import { TenantPublicProfile } from '../domains/website/types';
@@ -31,6 +33,12 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
   const mobileNextPath = searchParams.get('mobileNext') || location.pathname;
   const handoffErrorParam = searchParams.get('handoffError');
   const runningInAndroidApk = isEduOSAndroidApp();
+  const handoffUiState = resolveMobileHandoffUiState({
+    isMobileHandoffMode,
+    runningInAndroidApk,
+    hasUser: Boolean(user),
+    hasHandoffUrl: Boolean(mobileHandoffUrl),
+  });
 
   const pendingParentLinkCode = (() => {
     try {
@@ -70,17 +78,16 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
     }
   }, [schoolDisplayName, tenantProfile?.tenantId, pendingParentLinkCode, handoffErrorParam]);
 
-  // Complete Chrome Custom Tab -> Android APK handoff once Google session is active
+  // Complete Chrome -> Android APK handoff once user explicitly confirms or finishes Google sign-in
   const completeMobileAppHandoff = async () => {
     setHandoffBusy(true);
     setError('');
     try {
-      const cleanParams = new URLSearchParams(location.search);
-      cleanParams.delete('mobileHandoff');
-      cleanParams.delete('mobileNext');
-      cleanParams.delete('handoffError');
-      const qs = cleanParams.toString();
-      const targetNext = `${mobileNextPath.startsWith('/') ? mobileNextPath : location.pathname}${qs ? `?${qs}` : ''}`;
+      const targetNext = buildMobileHandoffTargetNext({
+        mobileNextPath,
+        fallbackPath: location.pathname,
+        locationSearch: location.search,
+      });
 
       const res = await fetch('/api/auth/mobile-handoff/create', {
         method: 'POST',
@@ -103,11 +110,21 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
     }
   };
 
-  useEffect(() => {
-    if (isMobileHandoffMode && !runningInAndroidApk && user && !loading && !mobileHandoffUrl && !handoffBusy) {
-      completeMobileAppHandoff();
+  const handleSwitchGoogleAccountInHandoff = async () => {
+    setError('');
+    setErrorCode('');
+    setMobileHandoffUrl('');
+    setIsLoggingIn(true);
+    try {
+      await logout();
+      await loginWithGoogle();
+      await completeMobileAppHandoff();
+    } catch (err: any) {
+      setError(err?.message || 'Gagal mengganti akun Google.');
+    } finally {
+      setIsLoggingIn(false);
     }
-  }, [isMobileHandoffMode, runningInAndroidApk, user, loading]);
+  };
 
   // If user is logged in to global SaaS login but is not a platform admin, sign them out.
   useEffect(() => {
@@ -189,6 +206,7 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
       await loginWithGoogle();
       if (isMobileHandoffMode && !runningInAndroidApk) {
         await completeMobileAppHandoff();
+        setIsLoggingIn(false);
       }
       // On normal web, auth context will update and redirect
     } catch (err: any) {
@@ -255,22 +273,66 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
           <div className="h-1.5 w-full" style={{ backgroundColor: brandColor }} />
 
           <div className="p-7 sm:p-8 space-y-5">
-            {isMobileHandoffMode && !runningInAndroidApk && (
-              <div className="rounded-xl bg-blue-50 border border-blue-200 p-4 text-center space-y-2.5">
+            {handoffUiState !== 'inactive' && (
+              <div className="rounded-xl bg-blue-50 border border-blue-200 p-4 text-center space-y-3">
                 <p className="text-xs font-bold text-blue-900">
-                  {mobileHandoffUrl
+                  {handoffUiState === 'handoff_ready'
                     ? 'Login Google Berhasil — Kembali ke Aplikasi EduOS'
-                    : 'Login Google untuk Aplikasi EduOS Android'}
+                    : handoffUiState === 'existing_session_choice'
+                      ? 'Sesi Google Aktif di Chrome'
+                      : 'Login Google untuk Aplikasi EduOS Android'}
                 </p>
-                {mobileHandoffUrl ? (
-                  <a
-                    href={mobileHandoffUrl}
-                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 shadow-sm"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    <span>Buka Kembali Aplikasi EduOS</span>
-                  </a>
-                ) : (
+
+                {handoffUiState === 'handoff_ready' && (
+                  <div className="space-y-2">
+                    <a
+                      href={mobileHandoffUrl}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 shadow-sm"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Buka Kembali Aplikasi EduOS</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={handleSwitchGoogleAccountInHandoff}
+                      disabled={isLoggingIn || handoffBusy}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-white border border-blue-200 text-blue-700 text-xs font-semibold hover:bg-blue-100/60 disabled:opacity-50 cursor-pointer"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>{isLoggingIn ? 'Memproses...' : 'Ganti Akun Google Lain'}</span>
+                    </button>
+                  </div>
+                )}
+
+                {handoffUiState === 'existing_session_choice' && (
+                  <div className="space-y-2.5">
+                    <p className="text-[11px] text-blue-800 leading-relaxed break-words">
+                      Saat ini Chrome masuk sebagai <strong>{user?.email}</strong>. Lanjutkan ke Aplikasi EduOS atau pilih akun Google lain.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={completeMobileAppHandoff}
+                      disabled={handoffBusy || isLoggingIn}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 shadow-sm disabled:opacity-50 cursor-pointer"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">
+                        {handoffBusy ? 'Menyiapkan sesi...' : `Lanjutkan sebagai ${user?.email || 'akun ini'}`}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSwitchGoogleAccountInHandoff}
+                      disabled={handoffBusy || isLoggingIn}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-white border border-blue-200 text-blue-700 text-xs font-semibold hover:bg-blue-100/60 disabled:opacity-50 cursor-pointer"
+                    >
+                      <LogOut className="w-3.5 h-3.5 shrink-0" />
+                      <span>{isLoggingIn ? 'Memproses...' : 'Ganti Akun Google Lain'}</span>
+                    </button>
+                  </div>
+                )}
+
+                {handoffUiState === 'fresh_google_login' && (
                   <p className="text-[11px] text-blue-700 leading-relaxed">
                     Tekan tombol <strong>Masuk / Daftar dengan Google</strong> di bawah ini di browser Chrome Anda. Setelah memilih akun Google, Anda akan otomatis kembali ke aplikasi EduOS.
                   </p>
@@ -313,7 +375,7 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
               </div>
             )}
 
-            {isParentInviteMode && (
+            {isParentInviteMode && handoffUiState !== 'existing_session_choice' && handoffUiState !== 'handoff_ready' && (
               <div className="space-y-3">
                 <button
                   type="button"
@@ -399,7 +461,7 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
             </form>
             )}
 
-            {!isParentInviteMode && (
+            {!isParentInviteMode && handoffUiState !== 'existing_session_choice' && handoffUiState !== 'handoff_ready' && (
             <>
             {!(isMobileHandoffMode && !runningInAndroidApk) && (
             <div className="relative flex items-center py-1">

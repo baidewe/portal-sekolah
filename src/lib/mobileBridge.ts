@@ -151,3 +151,97 @@ export function getNativeExambroStatus(): ExambroNativeStatus {
     appVersion: getEduOSAppVersion(),
   };
 }
+
+export type MobileHandoffUiState =
+  | 'inactive'
+  | 'fresh_google_login'
+  | 'existing_session_choice'
+  | 'handoff_ready';
+
+export function resolveMobileHandoffUiState(params: {
+  isMobileHandoffMode: boolean;
+  runningInAndroidApk: boolean;
+  hasUser: boolean;
+  hasHandoffUrl: boolean;
+}): MobileHandoffUiState {
+  if (!params.isMobileHandoffMode || params.runningInAndroidApk) {
+    return 'inactive';
+  }
+  if (params.hasHandoffUrl) {
+    return 'handoff_ready';
+  }
+  if (params.hasUser) {
+    return 'existing_session_choice';
+  }
+  return 'fresh_google_login';
+}
+
+function isSafeRelativePath(path: string | null | undefined): path is string {
+  if (!path) return false;
+  const trimmed = path.trim();
+  if (
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
+    trimmed.includes('\\') ||
+    /[\u0000-\u001f\u007f]/.test(trimmed)
+  ) {
+    return false;
+  }
+  try {
+    const parsed = new URL(trimmed, 'https://placeholder.local');
+    return parsed.origin === 'https://placeholder.local' && !parsed.pathname.startsWith('//');
+  } catch {
+    return false;
+  }
+}
+
+export function buildMobileHandoffTargetNext(params: {
+  mobileNextPath?: string | null;
+  fallbackPath: string;
+  locationSearch: string;
+}): string {
+  const safeBase = isSafeRelativePath(params.mobileNextPath)
+    ? params.mobileNextPath.trim()
+    : isSafeRelativePath(params.fallbackPath)
+      ? params.fallbackPath.trim()
+      : '/login';
+
+  const parsed = new URL(safeBase, 'https://placeholder.local');
+  const handoffKeys = ['mobileHandoff', 'mobileNext', 'handoffError'];
+  for (const key of handoffKeys) {
+    parsed.searchParams.delete(key);
+  }
+
+  const incomingParams = new URLSearchParams(params.locationSearch || '');
+  for (const key of handoffKeys) {
+    incomingParams.delete(key);
+  }
+  incomingParams.forEach((value, key) => {
+    if (!parsed.searchParams.has(key)) {
+      parsed.searchParams.set(key, value);
+    }
+  });
+
+  return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+}
+
+export function resolvePostLogoutLoginPath(params: {
+  routingMode?: string | null;
+  lastSubdomain?: string | null;
+  linkParentCode?: string | null;
+}): string {
+  const cleanSubdomain = String(params.lastSubdomain || '').trim();
+  const isValidSubdomain = /^[a-z0-9-]+$/i.test(cleanSubdomain);
+  const basePath =
+    params.routingMode === 'saas' && isValidSubdomain
+      ? `/s/${cleanSubdomain}/login`
+      : '/login';
+
+  const cleanParentCode = String(params.linkParentCode || '')
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .toUpperCase();
+  if (cleanParentCode.length >= 6) {
+    return `${basePath}?linkParent=${encodeURIComponent(cleanParentCode)}`;
+  }
+  return basePath;
+}

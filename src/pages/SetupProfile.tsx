@@ -3,8 +3,9 @@ import { Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { doc, setDoc, getDoc, collection, query, where, getDocs, updateDoc } from 'firebase/firestore';
 import { useAuth, UserRole } from '../contexts/AuthContext';
 import { useTenant } from '../foundation/tenant/TenantContext';
-import { db } from '../lib/firebase';
-import { GraduationCap, UserCircle, BookOpen, UserCog, Upload, Shield, Briefcase } from 'lucide-react';
+import { db, logout } from '../lib/firebase';
+import { resolvePostLogoutLoginPath } from '../lib/mobileBridge';
+import { GraduationCap, UserCircle, BookOpen, UserCog, Upload, Shield, Briefcase, LogOut } from 'lucide-react';
 
 export default function SetupProfile() {
   const { user, profile, loading, refreshProfile } = useAuth();
@@ -21,21 +22,23 @@ export default function SetupProfile() {
   const resolvedSchoolName =
     activeTenant?.name || localStorage.getItem('pendingLoginSchoolName') || '';
   
-  const hasPendingParentInvite = (() => {
+  const pendingParentLinkCode = (() => {
     try {
       const fromUrl = queryParams.get('linkParent');
-      if (fromUrl && fromUrl.replace(/[^a-zA-Z0-9]/g, '').length >= 6) {
-        sessionStorage.setItem(
-          'pendingParentLinkCode',
-          fromUrl.replace(/[^a-zA-Z0-9]/g, '').toUpperCase()
-        );
-        return true;
+      if (fromUrl) {
+        const cleaned = fromUrl.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+        if (cleaned.length >= 6) {
+          sessionStorage.setItem('pendingParentLinkCode', cleaned);
+          return cleaned;
+        }
       }
-      return Boolean(sessionStorage.getItem('pendingParentLinkCode'));
+      const fromStorage = (sessionStorage.getItem('pendingParentLinkCode') || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+      return fromStorage.length >= 6 ? fromStorage : '';
     } catch {
-      return false;
+      return '';
     }
   })();
+  const hasPendingParentInvite = Boolean(pendingParentLinkCode);
 
   const [role, setRole] = useState<UserRole>(
     hasPendingParentInvite
@@ -49,6 +52,7 @@ export default function SetupProfile() {
   const [photoUrl, setPhotoUrl] = useState('');
   const [pin, setPin] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [error, setError] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
   
@@ -60,16 +64,14 @@ export default function SetupProfile() {
     return <div className="min-h-screen flex items-center justify-center bg-gray-50"><div className="animate-spin h-8 w-8 border-4 border-blue-500 rounded-full border-t-transparent"></div></div>;
   }
 
+  const loginRedirectPath = resolvePostLogoutLoginPath({
+    routingMode: localStorage.getItem('tenantRoutingMode'),
+    lastSubdomain: localStorage.getItem('lastTenantSubdomain'),
+    linkParentCode: pendingParentLinkCode,
+  });
+
   if (!user) {
-    const routingMode = localStorage.getItem('tenantRoutingMode');
-    const lastSubdomain = localStorage.getItem('lastTenantSubdomain');
-    
-    let redirectPath = "/login";
-    if (routingMode === 'saas' && lastSubdomain) {
-      redirectPath = `/s/${lastSubdomain}/login`;
-    }
-    
-    return <Navigate to={redirectPath} replace />;
+    return <Navigate to={loginRedirectPath} replace />;
   }
 
   if (profile) {
@@ -355,16 +357,39 @@ export default function SetupProfile() {
     }
   };
 
+  const handleSwitchAccount = async () => {
+    setIsLoggingOut(true);
+    setError('');
+    try {
+      await logout();
+      navigate(loginRedirectPath, { replace: true });
+    } catch (err: any) {
+      setError(err?.message || 'Gagal keluar dari akun saat ini.');
+      setIsLoggingOut(false);
+    }
+  };
+
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col justify-center py-12 sm:px-6 lg:px-8">
+    <div className="min-h-screen bg-slate-50 flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-8">
       <div className="sm:mx-auto sm:w-full sm:max-w-md">
         <h2 className="mt-6 text-center text-3xl font-bold tracking-tight text-gray-900">
           Lengkapi Profil Anda
         </h2>
-        <p className="mt-2 text-center text-sm text-gray-600">
-          Pendaftaran awal akun untuk {user.email}
+        <p className="mt-2 text-center text-sm text-gray-600 break-words">
+          Pendaftaran awal akun untuk <span className="font-medium text-gray-800">{user.email}</span>
           {resolvedSchoolName ? ` • ${resolvedSchoolName}` : ''}
         </p>
+        <div className="mt-3 flex justify-center">
+          <button
+            type="button"
+            onClick={handleSwitchAccount}
+            disabled={isLoggingOut || isSubmitting}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-600 bg-white border border-slate-200 hover:text-red-600 hover:border-red-200 hover:bg-red-50/50 disabled:opacity-50 transition-colors cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>{isLoggingOut ? 'Mengeluarkan akun...' : 'Keluar & Ganti Akun Google'}</span>
+          </button>
+        </div>
       </div>
 
       <div className="mt-8 sm:mx-auto sm:w-full sm:max-w-md">

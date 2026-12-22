@@ -27,7 +27,21 @@ const mobileHandoffStore = new Map<string, { user: SessionUser; nextPath: string
 
 export function sanitizeMobileNextPath(raw: unknown, fallback = '/login'): string {
   const s = typeof raw === 'string' ? raw.trim() : '';
-  if (!s || !s.startsWith('/') || s.startsWith('//') || s.includes('\r') || s.includes('\n')) {
+  if (
+    !s ||
+    !s.startsWith('/') ||
+    s.startsWith('//') ||
+    s.includes('\\') ||
+    /[\u0000-\u001f\u007f]/.test(s)
+  ) {
+    return fallback;
+  }
+  try {
+    const parsed = new URL(s, 'https://placeholder.local');
+    if (parsed.origin !== 'https://placeholder.local' || parsed.pathname.startsWith('//')) {
+      return fallback;
+    }
+  } catch {
     return fallback;
   }
   return s.slice(0, 300);
@@ -195,14 +209,29 @@ export function getSessionUser(req: Request): SessionUser | null {
   }
 }
 
+export function getSessionCookieBaseOptions(env: NodeJS.ProcessEnv = process.env): {
+  httpOnly: true;
+  sameSite: 'lax';
+  secure: boolean;
+  path: '/';
+} {
+  return {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: env.NODE_ENV === 'production' && env.COOKIE_SECURE !== 'false',
+    path: '/',
+  };
+}
+
+export function clearSessionCookie(res: Response, env: NodeJS.ProcessEnv = process.env): void {
+  res.clearCookie(SESSION_COOKIE_NAME, getSessionCookieBaseOptions(env));
+}
+
 function setSessionCookie(res: Response, user: SessionUser) {
   const token = jwt.sign(user, getJwtSecret(), { expiresIn: SESSION_TTL_SECONDS });
   res.cookie(SESSION_COOKIE_NAME, token, {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production' && process.env.COOKIE_SECURE !== 'false',
+    ...getSessionCookieBaseOptions(),
     maxAge: SESSION_TTL_SECONDS * 1000,
-    path: '/',
   });
 }
 
@@ -446,7 +475,7 @@ export function createAuthRouter(): Router {
   });
 
   router.post('/logout', (_req: Request, res: Response) => {
-    res.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
+    clearSessionCookie(res);
     res.json({ success: true });
   });
 
