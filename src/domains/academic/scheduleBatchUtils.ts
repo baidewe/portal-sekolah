@@ -28,26 +28,34 @@ export function buildReplaceSchedulesPlan(input: ReplaceSchedulesPlanInput): Rep
     if (!doc || typeof doc !== 'object') continue;
     const id = String(doc.id || '').trim();
     if (!id || seenDeleteIds.has(id)) continue;
-    const tenantMatch = !targetTenantId || !doc.tenantId || doc.tenantId === targetTenantId;
-    const yearMatch = !targetYearId || !doc.academicYearId || doc.academicYearId === targetYearId;
+    const tenantMatch = targetTenantId
+      ? !doc.tenantId || doc.tenantId === targetTenantId
+      : !doc.tenantId;
+    const yearMatch = targetYearId
+      ? !doc.academicYearId || doc.academicYearId === targetYearId
+      : !doc.academicYearId;
     if (tenantMatch && yearMatch) {
       seenDeleteIds.add(id);
       deleteIds.push(id);
     }
   }
 
-  const createPayloads: Array<Record<string, any>> = (input.newSchedules || []).map((s: any) => {
-    const { source: _ignoredSource, id: _ignoredId, ...rest } = s || {};
-    return {
-      ...rest,
-      duration: Number(rest.duration || 1),
-      ...(targetTenantId ? { tenantId: targetTenantId } : {}),
-      ...(targetYearId ? { academicYearId: targetYearId } : {}),
-      ...(targetSemesterId ? { semesterId: targetSemesterId } : {}),
-      createdAt: rest.createdAt || now,
-      updatedAt: now,
-    };
-  });
+  const createPayloads: Array<Record<string, any>> = (input.newSchedules || [])
+    .filter((s): s is Record<string, any> => Boolean(s) && typeof s === 'object')
+    .map((s) => {
+      const { source: _ignoredSource, id: _ignoredId, ...rest } = s;
+      const parsedDuration = Number(rest.duration);
+      const duration = Number.isFinite(parsedDuration) && parsedDuration > 0 ? parsedDuration : 1;
+      return {
+        ...rest,
+        duration,
+        ...(targetTenantId ? { tenantId: targetTenantId } : {}),
+        ...(targetYearId ? { academicYearId: targetYearId } : {}),
+        ...(targetSemesterId ? { semesterId: targetSemesterId } : {}),
+        createdAt: rest.createdAt || now,
+        updatedAt: now,
+      };
+    });
 
   return { deleteIds, createPayloads };
 }

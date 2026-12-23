@@ -79,3 +79,23 @@ test('buildBulkClassNameTargets deduplicates and filters invalid student UIDs', 
     ['u1', 'u2', 'u3']
   );
 });
+
+test('buildReplaceSchedulesPlan never wipes tenant- or year-scoped schedules when target scope is empty, and sanitizes invalid new entries', () => {
+  const plan = buildReplaceSchedulesPlan({
+    existingSchedules: [
+      { id: 'scoped-a', tenantId: 'school-a', academicYearId: 'ay-2026' },
+      { id: 'scoped-b', tenantId: 'school-b', academicYearId: 'ay-2026' },
+      { id: 'legacy-unscoped' },
+    ],
+    newSchedules: [
+      null as any,
+      { className: 'X-1', subject: 'MTK', duration: 'abc' },
+    ],
+    targetTenantId: '',
+    targetYearId: '',
+  });
+
+  assert.deepEqual(plan.deleteIds, ['legacy-unscoped']);
+  assert.equal(plan.createPayloads.length, 1);
+  assert.equal(plan.createPayloads[0].duration, 1);
+});

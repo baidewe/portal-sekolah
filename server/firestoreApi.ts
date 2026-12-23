@@ -1247,13 +1247,16 @@ export function createFirestoreRouter(): Router {
     if (!Array.isArray(operations)) {
       return res.status(400).json({ success: false, error: 'Invalid operations array' });
     }
-    if (operations.length > 2500) {
-      return res.status(400).json({ success: false, error: 'Jumlah operasi batch melebihi batas maksimum (2500).' });
+    if (operations.length > 5000) {
+      return res.status(400).json({ success: false, error: 'Jumlah operasi batch melebihi batas maksimum (5000).' });
     }
 
     const user = getSessionUser(req);
     if (!user) {
       return res.status(401).json({ success: false, error: 'Autentikasi diperlukan untuk batch write.' });
+    }
+    if (operations.length === 0) {
+      return res.json({ success: true, count: 0 });
     }
 
     const pool = getDbPool();
@@ -1263,8 +1266,8 @@ export function createFirestoreRouter(): Router {
       conn = await pool.getConnection();
       await conn.beginTransaction();
       const now = Date.now();
-      // Resolve caller roles ONCE per atomic batch to avoid N*full-table membership scans on cPanel
-      const cachedRoles = await getUserEffectiveRoles(conn, user);
+      // Cache caller roles across ops in the same atomic batch, invalidating if a role-bearing doc is mutated
+      let cachedRoles: EffectiveUserRoles | null = null;
 
       for (const op of operations) {
         const { type, collectionPath, docId, data, merge = false } = op || {};
@@ -1281,7 +1284,12 @@ export function createFirestoreRouter(): Router {
           throw err;
         }
 
+        if (!cachedRoles) {
+          cachedRoles = await getUserEffectiveRoles(conn, user);
+        }
+
         let existingForRbac: Record<string, any> | null = null;
+        let fetchedExisting = false;
         // Skip redundant existing-row SELECT for pure curriculum-role collections (schedules, exam_schedules, etc.)
         if (!CURRICULUM_ADMIN_WRITE_COLLECTIONS.has(collectionPath)) {
           const [existingCheck] = await conn.query<RowDataPacket[]>(
@@ -1289,6 +1297,7 @@ export function createFirestoreRouter(): Router {
             [collectionPath, docId]
           );
           existingForRbac = existingCheck.length > 0 ? JSON.parse(existingCheck[0].data) : null;
+          fetchedExisting = true;
         }
 
         const rbac = await enforceCollectionWriteRBAC(
@@ -1310,11 +1319,14 @@ export function createFirestoreRouter(): Router {
         if (type === 'set') {
           let finalData: Record<string, any>;
           if (merge) {
-            const [existing] = await conn.query<RowDataPacket[]>(
-              'SELECT data FROM app_documents WHERE collection_path = ? AND doc_id = ? LIMIT 1',
-              [collectionPath, docId]
-            );
-            const existingObj = existing.length > 0 ? JSON.parse(existing[0].data) : {};
+            let existingObj = existingForRbac || {};
+            if (!fetchedExisting) {
+              const [existing] = await conn.query<RowDataPacket[]>(
+                'SELECT data FROM app_documents WHERE collection_path = ? AND doc_id = ? LIMIT 1',
+                [collectionPath, docId]
+              );
+              existingObj = existing.length > 0 ? JSON.parse(existing[0].data) : {};
+            }
             finalData = applyMergeOrUpdate(existingObj, data || {}, false);
           } else {
             finalData = resolveSentinelsForCreate(data || {});
@@ -1330,11 +1342,14 @@ export function createFirestoreRouter(): Router {
             [collectionPath, docId, tenantId, JSON.stringify(finalData), now, now]
           );
         } else if (type === 'update') {
-          const [existing] = await conn.query<RowDataPacket[]>(
-            'SELECT data FROM app_documents WHERE collection_path = ? AND doc_id = ? LIMIT 1',
-            [collectionPath, docId]
-          );
-          const existingObj = existing.length > 0 ? JSON.parse(existing[0].data) : {};
+          let existingObj = existingForRbac || {};
+          if (!fetchedExisting) {
+            const [existing] = await conn.query<RowDataPacket[]>(
+              'SELECT data FROM app_documents WHERE collection_path = ? AND doc_id = ? LIMIT 1',
+              [collectionPath, docId]
+            );
+            existingObj = existing.length > 0 ? JSON.parse(existing[0].data) : {};
+          }
           const finalData = applyMergeOrUpdate(existingObj, data || {}, true);
           const tenantId = extractTenantId(finalData);
           await conn.query(
@@ -1351,6 +1366,10 @@ export function createFirestoreRouter(): Router {
             'DELETE FROM app_documents WHERE collection_path = ? AND doc_id = ?',
             [collectionPath, docId]
           );
+        }
+
+        if (collectionPath === 'tenant_memberships' || (collectionPath === 'users' && docId === user.uid)) {
+          cachedRoles = null;
         }
       }
 
