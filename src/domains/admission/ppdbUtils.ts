@@ -299,3 +299,164 @@ export function formatPpdbStatusUpdateWa(input: {
   lines.push(input.statusCheckUrl);
   return lines.join('\n');
 }
+
+export interface AdmissionStaffWaRecipient {
+  uid: string;
+  name: string;
+  email: string;
+  waNumber: string;
+  normalizedWa: string;
+  hasValidWa: boolean;
+}
+
+function isActiveStaffUserStatus(status: unknown): boolean {
+  const st = String(status || 'ACTIVE').trim().toUpperCase();
+  return st !== 'SUSPENDED' && st !== 'BLOCKED' && st !== 'REVOKED' && st !== 'GRADUATED';
+}
+
+function isBlockedMembershipStatus(status: unknown): boolean {
+  const st = String(status || '').trim().toUpperCase();
+  return st === 'SUSPENDED' || st === 'BLOCKED' || st === 'REVOKED';
+}
+
+function hasAdmissionStaffRole(roles: unknown[]): boolean {
+  return roles.some((r) => String(r || '').trim() === 'admission_staff');
+}
+
+function isValidIntlWa(intl: string): boolean {
+  return intl.length >= 10 && intl.length <= 16;
+}
+
+/**
+ * Resolves all active `admission_staff` (Panitia PPDB) members for a specific tenant
+ * from `users` and `tenant_memberships`, strictly enforcing tenant isolation and
+ * excluding suspended/revoked/graduated accounts.
+ */
+export function collectAdmissionStaffWaRecipients(input: {
+  targetTenantId: string;
+  users: Array<Record<string, any>>;
+  memberships?: Array<Record<string, any>>;
+}): AdmissionStaffWaRecipient[] {
+  const targetTenant = String(input.targetTenantId || '').trim().toLowerCase();
+  if (!targetTenant) return [];
+
+  const usersById = new Map<string, Record<string, any>>();
+  const usersByEmail = new Map<string, Record<string, any>>();
+  for (const u of input.users || []) {
+    if (!u || typeof u !== 'object') continue;
+    const uid = String(u.uid || u.id || '').trim();
+    const email = String(u.email || '').trim().toLowerCase();
+    if (uid) usersById.set(uid, u);
+    if (email) usersByEmail.set(email, u);
+  }
+
+  const blockedUserIds = new Set<string>();
+  const blockedEmails = new Set<string>();
+  const tenantMemberships: Array<Record<string, any>> = [];
+  for (const m of input.memberships || []) {
+    if (!m || typeof m !== 'object') continue;
+    if (String(m.tenantId || '').trim().toLowerCase() !== targetTenant) continue;
+    tenantMemberships.push(m);
+    if (isBlockedMembershipStatus(m.status)) {
+      const mUid = String(m.userId || '').trim();
+      const mEmail = String(m.email || '').trim().toLowerCase();
+      if (mUid) blockedUserIds.add(mUid);
+      if (mEmail) blockedEmails.add(mEmail);
+    }
+  }
+
+  const collected = new Map<string, AdmissionStaffWaRecipient>();
+
+  const registerRecipient = (u: Record<string, any> | null, fallback?: Record<string, any>) => {
+    const uid = String(u?.uid || u?.id || fallback?.userId || '').trim();
+    const email = String(u?.email || fallback?.email || '').trim().toLowerCase();
+    const dedupKey = uid || email;
+    if (!dedupKey || collected.has(dedupKey)) return;
+    if ((uid && blockedUserIds.has(uid)) || (email && blockedEmails.has(email))) return;
+    if (u && !isActiveStaffUserStatus(u.status)) return;
+
+    const rawWa = String(u?.waNumber || u?.phone || fallback?.waNumber || fallback?.phone || '').trim();
+    const intl = normalizeWaPhoneToIntl(rawWa);
+    const valid = isValidIntlWa(intl);
+    const name = String(u?.name || u?.displayName || fallback?.name || email || uid || 'Panitia PPDB').trim();
+
+    collected.set(dedupKey, {
+      uid: uid || dedupKey,
+      name,
+      email,
+      waNumber: rawWa,
+      normalizedWa: valid ? intl : '',
+      hasValidWa: valid,
+    });
+  };
+
+  for (const u of input.users || []) {
+    if (!u || typeof u !== 'object') continue;
+    if (String(u.tenantId || '').trim().toLowerCase() !== targetTenant) continue;
+    if (!isActiveStaffUserStatus(u.status)) continue;
+    const roles = [u.role, ...(Array.isArray(u.additionalRoles) ? u.additionalRoles : [])];
+    if (hasAdmissionStaffRole(roles)) {
+      registerRecipient(u);
+    }
+  }
+
+  for (const m of tenantMemberships) {
+    if (String(m.status || '').trim().toUpperCase() !== 'ACTIVE') continue;
+    const roles = [m.role, ...(Array.isArray(m.roles) ? m.roles : [])];
+    if (!hasAdmissionStaffRole(roles)) continue;
+
+    const mUid = String(m.userId || '').trim();
+    const mEmail = String(m.email || '').trim().toLowerCase();
+    const matchedUser = (mUid ? usersById.get(mUid) : undefined) || (mEmail ? usersByEmail.get(mEmail) : undefined) || null;
+    registerRecipient(matchedUser, m);
+  }
+
+  return Array.from(collected.values()).sort((a, b) =>
+    a.name.localeCompare(b.name, 'id', { sensitivity: 'base' })
+  );
+}
+
+/**
+ * Builds deduplicated WA targets for all active `admission_staff` plus optional
+ * hotline number (bounded to maxRecipients), falling back to `defaultGroupId`
+ * only when no personal or hotline WA number is available.
+ */
+export function buildPpdbCommitteeWaTargets(input: {
+  recipients: AdmissionStaffWaRecipient[];
+  hotlineWaPhone?: string | null;
+  defaultGroupId?: string | null;
+  maxRecipients?: number;
+}): { targets: string[]; primaryFallbackPhone: string } {
+  const max = Math.max(1, Math.min(50, Number(input.maxRecipients || 10)));
+  const uniqueTargets: string[] = [];
+  const seen = new Set<string>();
+
+  for (const r of input.recipients || []) {
+    if (!r.hasValidWa || !isValidIntlWa(r.normalizedWa)) continue;
+    if (seen.has(r.normalizedWa)) continue;
+    seen.add(r.normalizedWa);
+    uniqueTargets.push(r.normalizedWa);
+    if (uniqueTargets.length >= max) break;
+  }
+
+  const rawHotline = String(input.hotlineWaPhone || '').trim();
+  const intlHotline = normalizeWaPhoneToIntl(rawHotline);
+  const hasValidHotline = isValidIntlWa(intlHotline);
+
+  if (hasValidHotline && !seen.has(intlHotline) && uniqueTargets.length < max) {
+    seen.add(intlHotline);
+    uniqueTargets.push(intlHotline);
+  }
+
+  const cleanGroup = String(input.defaultGroupId || '').trim();
+  const targets = uniqueTargets.length > 0 ? uniqueTargets : cleanGroup ? [cleanGroup] : [];
+
+  const firstStaffWithWa = (input.recipients || []).find((r) => r.hasValidWa);
+  const primaryFallbackPhone = hasValidHotline
+    ? rawHotline
+    : firstStaffWithWa
+      ? firstStaffWithWa.waNumber || firstStaffWithWa.normalizedWa
+      : '';
+
+  return { targets, primaryFallbackPhone };
+}
