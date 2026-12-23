@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Calendar, Save, X, Clock, BookOpen, Settings, Plus, FileText, Trash2, CheckCircle2, AlertCircle, CalendarDays, RefreshCw, Edit, Edit2, UserCircle, Upload, Image as ImageIcon, FileDown, Sparkles, Search, Lock, ClipboardCheck, Moon } from 'lucide-react';
 import { collection, addDoc, doc, getDoc, deleteDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
@@ -12,6 +12,11 @@ import { useVirtualMode } from '../../contexts/VirtualModeContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { usePeriod } from '../../contexts/PeriodContext';
 import { getCurriculumConfig, updateCurriculumConfig } from '../../domains/academic/services';
+import {
+  reconcileRestAreaItems,
+  sanitizeRestAreaItems,
+  ScheduleRestAreaItem,
+} from '../../domains/academic/scheduleBatchUtils';
 import { generateSchedule } from '../../lib/scheduleGenerator';
 import ExamManagementPanel from './ExamManagementPanel';
 import ScheduleRolloverPanel from './ScheduleRolloverPanel';
@@ -103,6 +108,7 @@ export default function CurriculumDashboard() {
 
   // States Beban Mengajar
   const [teachingLoads, setTeachingLoads] = useState<TeachingLoad[]>([]);
+  const [scheduleRestArea, setScheduleRestArea] = useState<ScheduleRestAreaItem[]>([]);
   const [loadingData, setLoadingData] = useState(true);
 
   // Normalize legacy 1..6 piket dayIndex to canonical 0..5 (0=Senin .. 5=Sabtu)
@@ -193,6 +199,9 @@ export default function CurriculumDashboard() {
           if (data.fridayBreak2AfterPeriod !== undefined) setFridayBreak2AfterPeriod(data.fridayBreak2AfterPeriod);
           if (data.specialTimeMode !== undefined) setSpecialTimeMode(data.specialTimeMode || null);
           if (data.isTimeOffSubmissionOpen !== undefined) setIsTimeOffSubmissionOpen(data.isTimeOffSubmissionOpen);
+          setScheduleRestArea(Array.isArray(data.scheduleRestArea) ? sanitizeRestAreaItems(data.scheduleRestArea) : []);
+        } else {
+          setScheduleRestArea([]);
         }
       } catch (error) {
         console.error("Error fetching master data", error);
@@ -261,6 +270,7 @@ export default function CurriculumDashboard() {
     if (updates.fridayBreak2AfterPeriod !== undefined) setFridayBreak2AfterPeriod(updates.fridayBreak2AfterPeriod);
     if (updates.specialTimeMode !== undefined) setSpecialTimeMode(updates.specialTimeMode || null);
     if (updates.isTimeOffSubmissionOpen !== undefined) setIsTimeOffSubmissionOpen(updates.isTimeOffSubmissionOpen);
+    if (updates.scheduleRestArea !== undefined) setScheduleRestArea(sanitizeRestAreaItems(updates.scheduleRestArea));
 
     if (isTestingMode) {
       if (setVMaster) {
@@ -416,6 +426,10 @@ export default function CurriculumDashboard() {
               viewingYear={viewingYear}
               viewingSemester={viewingSemester}
               schoolProfile={schoolProfile}
+              loadingMasterData={loadingData}
+              savedRestArea={scheduleRestArea}
+              onScheduleRestAreaSaved={setScheduleRestArea}
+              updateMasterData={updateMasterData}
               break1AfterPeriod={break1AfterPeriod}
               break2AfterPeriod={break2AfterPeriod}
               breakCount={breakCount}
@@ -1925,16 +1939,18 @@ function BebanMengajarPanel({ classes, teachers, loads, updateMasterData, daysPe
 }
 
 // 4. PANEL OTOMATISASI JADWAL
-function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay, isTestingMode, isReadOnly, tenantId, activeYearId, viewingYear, viewingSemester, schoolProfile, break1AfterPeriod, break2AfterPeriod, breakCount, fridayBreak1AfterPeriod, fridayBreak2AfterPeriod, fridayBreakCount, startTime, periodDuration, breakDuration, fridayStartTime, fridayPeriodDuration, fridayBreakDuration, specialTimeMode }: any) {
+function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay, isTestingMode, isReadOnly, tenantId, activeYearId, viewingYear, viewingSemester, schoolProfile, loadingMasterData, savedRestArea, onScheduleRestAreaSaved, updateMasterData, break1AfterPeriod, break2AfterPeriod, breakCount, fridayBreak1AfterPeriod, fridayBreak2AfterPeriod, fridayBreakCount, startTime, periodDuration, breakDuration, fridayStartTime, fridayPeriodDuration, fridayBreakDuration, specialTimeMode }: any) {
   const { vSchedules, setVSchedules } = useVirtualMode();
   const [status, setStatus] = useState<'idle' | 'loading' | 'success'>('idle');
   const [schedule, setSchedule] = useState<any[]>([]);
+  const [scheduleLoaded, setScheduleLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [restAreaItems, setRestAreaItems] = useState<any[]>([]);
   const [draggedItem, setDraggedItem] = useState<any>(null);
-  const [unplacedCount, setUnplacedCount] = useState(0);
   const [dragWarning, setDragWarning] = useState<string>('');
   const [printTimeMode, setPrintTimeMode] = useState<'auto' | 'normal' | 'special'>('auto');
+  const hasUserEditedRef = useRef(false);
+  const unplacedCount = restAreaItems.length;
 
   const resolvedPrintSchedule = resolveEffectiveBellConfig(
     {
@@ -1949,35 +1965,59 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
   const fridayPrintTimeline = buildDayBellTimeline(printBell, { isFriday: true, periodsPerDay, separator: '.' });
 
   useEffect(() => {
+    let cancelled = false;
+    hasUserEditedRef.current = false;
+    setScheduleLoaded(false);
+
     const fetchInitialData = async () => {
       if (isTestingMode) {
-        if (vSchedules && vSchedules.length > 0) {
-          setSchedule(vSchedules);
-          setStatus('success');
-        } else {
-          setSchedule([]);
-          setStatus('idle');
+        if (!cancelled) {
+          setSchedule(Array.isArray(vSchedules) ? vSchedules : []);
+          setScheduleLoaded(true);
         }
-      } else {
-        try {
-          const res = await getSchedules(tenantId || undefined, activeYearId && activeYearId !== 'master' ? activeYearId : undefined);
+        return;
+      }
+      try {
+        const res = await getSchedules(tenantId || undefined, activeYearId && activeYearId !== 'master' ? activeYearId : undefined);
+        if (!cancelled) {
           if (res.isSuccess) {
             const data = res.getValue();
-            if (data && data.length > 0) {
-              setSchedule(data);
-              setStatus('success');
-            } else {
-              setSchedule([]);
-              setStatus('idle');
-            }
+            setSchedule(Array.isArray(data) ? data : []);
+          } else {
+            setSchedule([]);
           }
-        } catch (error) {
-          console.error("Error loading schedules", error);
+          setScheduleLoaded(true);
+        }
+      } catch (error) {
+        console.error("Error loading schedules", error);
+        if (!cancelled) {
+          setSchedule([]);
+          setScheduleLoaded(true);
         }
       }
     };
     fetchInitialData();
+    return () => {
+      cancelled = true;
+    };
   }, [isTestingMode, tenantId, activeYearId]);
+
+  useEffect(() => {
+    if (!scheduleLoaded || loadingMasterData || hasUserEditedRef.current) return;
+    const cleanSaved = sanitizeRestAreaItems(savedRestArea);
+    if (schedule.length > 0 || cleanSaved.length > 0) {
+      const reconciled = reconcileRestAreaItems({
+        loads,
+        schedule,
+        savedRestArea: cleanSaved,
+      });
+      setRestAreaItems(reconciled);
+      setStatus('success');
+    } else {
+      setRestAreaItems([]);
+      setStatus('idle');
+    }
+  }, [scheduleLoaded, loadingMasterData, schedule, loads, savedRestArea]);
 
   const handleDragStart = (e: any, item: any, source: string) => {
     setDraggedItem({ ...item, source });
@@ -1985,10 +2025,13 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
 
   const handleDropToRestArea = (e: any) => {
     e.preventDefault();
+    if (isReadOnly) return;
     if (draggedItem && draggedItem.source !== 'restArea') {
+      hasUserEditedRef.current = true;
       setSchedule(schedule.filter((s: any) => s.id !== draggedItem.id));
       if (!restAreaItems.find(r => r.id === draggedItem.id)) {
-        setRestAreaItems([...restAreaItems, draggedItem]);
+        const { source: _ignoredSource, dayIndex: _ignoredDay, periodIndex: _ignoredPeriod, ...cleanDragged } = draggedItem;
+        setRestAreaItems([...restAreaItems, cleanDragged]);
       }
       setDraggedItem(null);
     }
@@ -2053,14 +2096,17 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
       setDragWarning(`Catatan: ${draggedTeacher.name} ditempatkan di slot Time-Off (${dayLabels[d]} Jam ${p + 1}).`);
     }
 
+    hasUserEditedRef.current = true;
     if (draggedItem.source === 'restArea') {
       let newSchedule = [...schedule];
       let newRestArea = restAreaItems.filter(r => r.id !== draggedItem.id);
       if (existingItem) {
         newSchedule = newSchedule.filter(s => s.id !== existingItem.id);
-        newRestArea.push(existingItem);
+        const { source: _es, dayIndex: _ed, periodIndex: _ep, ...cleanExisting } = existingItem;
+        newRestArea.push(cleanExisting);
       }
-      newSchedule.push({ ...draggedItem, dayIndex: d, periodIndex: p, className: cls });
+      const { source: _ds, ...cleanDragged } = draggedItem;
+      newSchedule.push({ ...cleanDragged, dayIndex: d, periodIndex: p, className: cls });
       setSchedule(newSchedule);
       setRestAreaItems(newRestArea);
     } else {
@@ -2111,8 +2157,8 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
   });
 
   const handleGenerate = () => {
+    hasUserEditedRef.current = true;
     setStatus('loading');
-    setUnplacedCount(0);
     setTimeout(() => {
       try {
         const generated = generateSchedule(loads, teachers, daysPerWeek, periodsPerDay);
@@ -2124,30 +2170,12 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
         console.log("Output Schedule Length:", generated.length);
         console.log("Output Schedule:", generated);
 
-        
-        const unplaced: any[] = [];
-        loads.forEach((load: any) => {
-          const placedCount = generated.filter((s: any) => s.subject === load.subject && s.teacherId === load.teacherId && s.className === load.className).length;
-          const missingCount = load.hours - placedCount;
-          for (let i = 0; i < missingCount; i++) {
-            unplaced.push({
-              id: `unplaced-${load.id}-${i}-${Date.now()}`,
-              subject: load.subject,
-              teacherId: load.teacherId,
-              className: load.className,
-              source: 'restArea'
-            });
-          }
+        const unplaced = reconcileRestAreaItems({
+          loads,
+          schedule: generated,
+          savedRestArea: [],
         });
-        
-        if (unplaced.length > 0) {
-          setUnplacedCount(unplaced.length);
-          setRestAreaItems(unplaced);
-        } else {
-          setUnplacedCount(0);
-          setRestAreaItems([]);
-        }
-        
+        setRestAreaItems(unplaced);
         setStatus('success');
       } catch (err: any) {
         console.error(err);
@@ -2162,9 +2190,12 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
       alert('Mode Read-Only / Arsip: jadwal tidak dapat diubah.');
       return;
     }
+    const cleanRestArea = sanitizeRestAreaItems(restAreaItems);
     if (isTestingMode) {
       if (setVSchedules) setVSchedules(schedule);
-      alert('Jadwal disimpan di Mode Virtual (Database Live tetap aman).');
+      if (updateMasterData) await updateMasterData({ scheduleRestArea: cleanRestArea });
+      else if (onScheduleRestAreaSaved) onScheduleRestAreaSaved(cleanRestArea);
+      alert('Jadwal & Rest Area disimpan di Mode Virtual (Database Live tetap aman).');
       return;
     }
     setSaving(true);
@@ -2173,9 +2204,15 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
         tenantId: tenantId || undefined,
         academicYearId: activeYearId && activeYearId !== 'master' ? activeYearId : undefined,
         semesterId: viewingSemester?.id || undefined,
+        restAreaItems: cleanRestArea,
       });
       if (res.isFailure) throw new Error(res.getError());
-      alert("Jadwal berhasil disimpan & dipublikasikan ke Role Guru!");
+      if (onScheduleRestAreaSaved) onScheduleRestAreaSaved(cleanRestArea);
+      alert(
+        cleanRestArea.length > 0
+          ? `Jadwal berhasil disimpan! (${cleanRestArea.length} mata pelajaran belum terdistribusi di Rest Area juga tersimpan dan dapat dilanjutkan kapan saja.)`
+          : "Jadwal berhasil disimpan & dipublikasikan ke Role Guru!"
+      );
     } catch (e: any) {
       console.error(e);
       alert("Gagal menyimpan jadwal: " + (e?.message || ''));
@@ -2202,7 +2239,14 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
         </div>
       </div>
 
-      {!isReady && status === 'idle' && (
+      {(!scheduleLoaded || loadingMasterData) && status === 'idle' && (
+        <div className="bg-gray-50 p-10 rounded-xl border border-gray-200 text-center">
+          <div className="animate-spin w-10 h-10 border-4 border-blue-500 border-t-transparent rounded-full mx-auto mb-3"></div>
+          <p className="text-gray-500 font-medium text-sm">Memuat jadwal dan data Rest Area dari database...</p>
+        </div>
+      )}
+
+      {scheduleLoaded && !loadingMasterData && !isReady && status === 'idle' && (
         <div className="bg-red-50 p-4 rounded-xl border border-red-200 flex items-start space-x-3 text-red-700">
           <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
           <div>
@@ -2212,7 +2256,7 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
         </div>
       )}
 
-      {status === 'idle' && isReady && (
+      {scheduleLoaded && !loadingMasterData && status === 'idle' && isReady && (
         <div className="bg-blue-50 p-8 rounded-xl border border-blue-200 text-center">
           <Settings className="w-12 h-12 text-blue-500 mx-auto mb-3 animate-spin-slow" />
           <h4 className="text-blue-900 font-bold mb-2">Engine Penjadwalan Siap Dijalankan</h4>
@@ -2297,11 +2341,14 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
               disabled={saving || isReadOnly}
               onClick={async () => {
                 if (window.confirm("Apakah Anda yakin ingin menghapus jadwal periode ini dari database?")) {
+                  hasUserEditedRef.current = true;
                   if (isTestingMode) {
                     setSchedule([]);
                     setRestAreaItems([]);
                     setStatus('idle');
                     if (setVSchedules) setVSchedules([]);
+                    if (updateMasterData) await updateMasterData({ scheduleRestArea: [] });
+                    else if (onScheduleRestAreaSaved) onScheduleRestAreaSaved([]);
                     alert("Jadwal Mode Virtual berhasil dihapus!");
                     return;
                   }
@@ -2311,8 +2358,10 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                       tenantId: tenantId || undefined,
                       academicYearId: activeYearId && activeYearId !== 'master' ? activeYearId : undefined,
                       semesterId: viewingSemester?.id || undefined,
+                      restAreaItems: [],
                     });
                     if (res.isFailure) throw new Error(res.getError());
+                    if (onScheduleRestAreaSaved) onScheduleRestAreaSaved([]);
                     
                     setSchedule([]);
                     setRestAreaItems([]);
@@ -2331,7 +2380,7 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
               Hapus Jadwal
             </button>
             <button 
-              onClick={() => { setStatus('idle'); setSchedule([]); setRestAreaItems([]); }}
+              onClick={() => { hasUserEditedRef.current = true; setStatus('idle'); setSchedule([]); setRestAreaItems([]); }}
               className="bg-gray-100 text-gray-700 border-2 border-gray-200 px-6 py-2.5 rounded-lg font-bold hover:bg-gray-200 transition-colors"
             >
               Generate Ulang (Tanpa Simpan)
@@ -2357,22 +2406,35 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
 
             
             <div className="bg-blue-50 p-4 border-2 border-dashed border-blue-300 rounded-xl mb-8">
-              <h6 className="font-bold text-blue-900 mb-2 flex items-center"><Settings className="w-4 h-4 mr-2" /> Rest Area (Drag jadwal ke sini untuk mengosongkan slot sementara)</h6>
+              <h6 className="font-bold text-blue-900 mb-2 flex items-center flex-wrap gap-2">
+                <span className="inline-flex items-center">
+                  <Settings className="w-4 h-4 mr-2" /> Rest Area (Drag jadwal ke sini untuk mengosongkan slot sementara)
+                </span>
+                {restAreaItems.length > 0 && (
+                  <span className="px-2.5 py-0.5 text-xs rounded-full bg-amber-100 text-amber-800 border border-amber-300 font-bold">
+                    {restAreaItems.length} JP belum terdistribusi
+                  </span>
+                )}
+              </h6>
               <div 
                 className="flex flex-wrap items-start content-start gap-2 min-h-[120px] max-h-[300px] overflow-y-auto bg-white p-3 rounded-lg border border-blue-100"
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={handleDropToRestArea}
               >
-                {restAreaItems.map(item => (
+                {restAreaItems.map(item => {
+                   const teacherName = teachers.find((t: any) => t.uid === item.teacherId)?.name || 'Guru';
+                   return (
                    <div 
                      key={item.id} 
-                     draggable 
+                     draggable={!isReadOnly}
+                     title={`${item.className} — ${item.subject} (${teacherName})`}
                      onDragStart={(e) => handleDragStart(e, item, 'restArea')} 
                      className="bg-white border-2 border-blue-500 text-blue-800 px-3 py-1.5 rounded cursor-move text-xs font-bold shadow-sm"
                    >
-                     {item.className} | {teacherCodes[item.teacherId]}{subjectCodes[item.subject]}
+                     {item.className} | {teacherCodes[item.teacherId] || '?'}{subjectCodes[item.subject] || '?'}
                    </div>
-                ))}
+                   );
+                })}
                 {restAreaItems.length === 0 && <span className="text-gray-400 text-sm italic w-full flex items-center justify-center">Kosong. Tarik blok jadwal ke area ini...</span>}
               </div>
             </div>

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   buildReplaceSchedulesPlan,
   buildBulkClassNameTargets,
+  sanitizeRestAreaItems,
+  reconcileRestAreaItems,
 } from './scheduleBatchUtils';
 
 test('buildReplaceSchedulesPlan deletes only matching tenant+year schedules and prepares sanitized new records', () => {
@@ -98,4 +100,89 @@ test('buildReplaceSchedulesPlan never wipes tenant- or year-scoped schedules whe
   assert.deepEqual(plan.deleteIds, ['legacy-unscoped']);
   assert.equal(plan.createPayloads.length, 1);
   assert.equal(plan.createPayloads[0].duration, 1);
+});
+
+test('sanitizeRestAreaItems strips transient drag/slot fields, trims values, drops invalid items, and deduplicates IDs', () => {
+  const result = sanitizeRestAreaItems([
+    null as any,
+    { id: 'r1', className: ' XI-IPA ', subject: ' Fisika ', teacherId: ' t1 ', source: 'restArea', dayIndex: 2, periodIndex: 3 },
+    { id: 'r1', className: 'XI-IPA', subject: 'Fisika', teacherId: 't1' }, // duplicate id
+    { className: 'X', subject: 'Biologi', teacherId: 't2' }, // missing id
+    { id: 'bad', className: '', subject: 'Kimia', teacherId: 't3' }, // invalid missing className
+  ]);
+
+  assert.equal(result.length, 3);
+  assert.deepEqual(result[0], { id: 'r1', className: 'XI-IPA', subject: 'Fisika', teacherId: 't1' });
+  assert.notEqual(result[1].id, 'r1');
+  assert.equal(result[1].className, 'XI-IPA');
+  assert.ok(result[2].id.length > 0);
+  assert.equal((result[0] as any).source, undefined);
+  assert.equal((result[0] as any).dayIndex, undefined);
+});
+
+test('reconcileRestAreaItems recovers unplaced subjects for already-saved schedules when savedRestArea is missing', () => {
+  const loads = [
+    { id: 'l1', className: 'XI-IPA', subject: 'Matematika', teacherId: 't1', hours: 4 },
+    { id: 'l2', className: 'XII-IPS', subject: 'Ekonomi', teacherId: 't2', hours: 2 },
+  ];
+  const schedule = [
+    { id: 's1', className: 'XI-IPA', subject: 'Matematika', teacherId: 't1', dayIndex: 0, periodIndex: 0 },
+    { id: 's2', className: 'XI-IPA', subject: 'Matematika', teacherId: 't1', dayIndex: 0, periodIndex: 1 },
+    { id: 's3', className: 'XII-IPS', subject: 'Ekonomi', teacherId: 't2', dayIndex: 1, periodIndex: 0 },
+    { id: 's4', className: 'XII-IPS', subject: 'Ekonomi', teacherId: 't2', dayIndex: 1, periodIndex: 1 },
+  ];
+
+  const restArea = reconcileRestAreaItems({ loads, schedule, savedRestArea: undefined });
+  assert.equal(restArea.length, 2);
+  assert.equal(restArea[0].className, 'XI-IPA');
+  assert.equal(restArea[0].subject, 'Matematika');
+  assert.equal(restArea[0].teacherId, 't1');
+  assert.notEqual(restArea[0].id, restArea[1].id);
+});
+
+test('reconcileRestAreaItems preserves savedRestArea items, avoids ID collisions with schedule, and prunes items once placed or reduced', () => {
+  const loads = [
+    { id: 'l1', className: 'X', subject: 'PAI', teacherId: 't1', hours: 3 },
+    { id: 'l2', className: 'X', subject: 'PKN', teacherId: 't2', hours: 2 },
+  ];
+  const schedule = [
+    { id: 'collide-id', className: 'X', subject: 'PAI', teacherId: 't1', dayIndex: 0, periodIndex: 0 },
+    { id: 's2', className: 'X', subject: 'PKN', teacherId: 't2', dayIndex: 0, periodIndex: 1 },
+    { id: 's3', className: 'X', subject: 'PKN', teacherId: 't2', dayIndex: 0, periodIndex: 2 },
+  ];
+  const savedRestArea = [
+    { id: 'collide-id', className: 'X', subject: 'PAI', teacherId: 't1' },
+    { id: 'saved-2', className: 'X', subject: 'PAI', teacherId: 't1' },
+    { id: 'stale-pkn', className: 'X', subject: 'PKN', teacherId: 't2' }, // already fully placed
+    { id: 'deleted-load', className: 'X', subject: 'Sejarah', teacherId: 't9' }, // load removed
+  ];
+
+  const restArea = reconcileRestAreaItems({ loads, schedule, savedRestArea });
+  assert.equal(restArea.length, 2);
+  assert.ok(restArea.every((r) => r.subject === 'PAI' && r.className === 'X' && r.teacherId === 't1'));
+  assert.ok(restArea.every((r) => r.id !== 'collide-id'));
+  assert.ok(restArea.some((r) => r.id === 'saved-2'));
+});
+
+test('reconcileRestAreaItems aggregates duplicate teachingLoad entries without double-counting placed slots', () => {
+  const loads = [
+    { id: 'l1', className: 'XI-IPA', subject: 'Bahasa Indonesia', teacherId: 't1', hours: 2 },
+    { id: 'l2', className: 'XI-IPA', subject: ' bahasa indonesia ', teacherId: 't1', hours: 2 },
+  ];
+  const schedule = [
+    { id: 's1', className: 'XI-IPA', subject: 'Bahasa Indonesia', teacherId: 't1', dayIndex: 0, periodIndex: 0 },
+    { id: 's2', className: 'XI-IPA', subject: 'Bahasa Indonesia', teacherId: 't1', dayIndex: 0, periodIndex: 1 },
+  ];
+
+  const restArea = reconcileRestAreaItems({ loads, schedule, savedRestArea: [] });
+  assert.equal(restArea.length, 2);
+});
+
+test('reconcileRestAreaItems returns sanitized savedRestArea when loads is empty', () => {
+  const restArea = reconcileRestAreaItems({
+    loads: [],
+    schedule: [],
+    savedRestArea: [{ id: 'keep-1', className: 'X', subject: 'IPA', teacherId: 't1' }],
+  });
+  assert.deepEqual(restArea, [{ id: 'keep-1', className: 'X', subject: 'IPA', teacherId: 't1' }]);
 });

@@ -101,6 +101,7 @@ export interface AcademicConfig {
   homeroomTeachers?: { className: string; teacherId: string; teacherName: string; }[];
   piketTeachers?: { dayIndex: number; teacherId: string; teacherName: string; }[];
   teachingLoads?: { subject: string; class: string; load: number }[];
+  scheduleRestArea?: { id: string; className: string; subject: string; teacherId: string }[];
   startTime?: string;
   periodDuration?: number;
   breakCount?: number;
