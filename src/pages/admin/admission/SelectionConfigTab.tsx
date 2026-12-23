@@ -1,13 +1,20 @@
 import React, { useState, useEffect } from 'react';
+import { collection, query, where, getDocs, doc, getDoc } from 'firebase/firestore';
+import { db } from '../../../lib/firebase';
+import { virtualDatabase } from '../../../foundation/sandbox/VirtualDatabase';
 import { admissionWaveService } from '../../../domains/admission/services/AdmissionWaveService';
 import { admissionSelectionService } from '../../../domains/admission/services/AdmissionSelectionService';
 import { ppdbSettingsService } from '../../../domains/admission/services/PpdbSettingsService';
-import { computeNextPpdbAcademicYear } from '../../../domains/admission/ppdbUtils';
+import {
+  computeNextPpdbAcademicYear,
+  collectAdmissionStaffWaRecipients,
+  type AdmissionStaffWaRecipient,
+} from '../../../domains/admission/ppdbUtils';
 import { AdmissionWave, WaveStatus } from '../../../domains/admission/entities/AdmissionWave';
 import { useAuth } from '../../../contexts/AuthContext';
 import { useTenant } from '../../../foundation/tenant/TenantContext';
 import { usePeriod } from '../../../contexts/PeriodContext';
-import { Settings, Play, CheckCircle2, Plus, MessageCircle, Ticket, CalendarClock, Save } from 'lucide-react';
+import { Settings, Play, CheckCircle2, Plus, MessageCircle, Ticket, CalendarClock, Save, Users, AlertTriangle, Phone } from 'lucide-react';
 
 export default function SelectionConfigTab() {
   const { user } = useAuth();
@@ -33,13 +40,85 @@ export default function SelectionConfigTab() {
   const [defaultVoucherValidityDays, setDefaultVoucherValidityDays] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
   const [settingsMessage, setSettingsMessage] = useState('');
+  const [staffRecipients, setStaffRecipients] = useState<AdmissionStaffWaRecipient[]>([]);
+  const [loadingStaff, setLoadingStaff] = useState(false);
 
   useEffect(() => {
     if (activeTenant?.id) {
       fetchWaves();
       fetchPpdbSettings();
+      fetchAdmissionStaff();
     }
   }, [activeTenant?.id]);
+
+  const fetchAdmissionStaff = async () => {
+    if (!activeTenant?.id) return;
+    setLoadingStaff(true);
+    try {
+      let usersList: Array<Record<string, any>> = [];
+      let membershipsList: Array<Record<string, any>> = [];
+
+      if (virtualDatabase.isActive()) {
+        usersList = await virtualDatabase.getDocs('users');
+        membershipsList = await virtualDatabase.getDocs(
+          'tenant_memberships',
+          (m: any) => m.tenantId === activeTenant.id
+        );
+      } else {
+        const [usersSnap, memSnap] = await Promise.all([
+          getDocs(query(collection(db, 'users'), where('tenantId', '==', activeTenant.id))).catch(() => null),
+          getDocs(query(collection(db, 'tenant_memberships'), where('tenantId', '==', activeTenant.id))).catch(() => null),
+        ]);
+        const loadedUserIds = new Set<string>();
+        if (usersSnap) {
+          usersSnap.docs.forEach((d) => {
+            const data = d.data() as Record<string, any>;
+            const uid = String(data.uid || d.id);
+            loadedUserIds.add(uid);
+            usersList.push({ ...data, uid });
+          });
+        }
+        const extraUserIds = new Set<string>();
+        if (memSnap) {
+          memSnap.docs.forEach((d) => {
+            const m = d.data() as Record<string, any>;
+            membershipsList.push(m);
+            const mRoles = [m.role, ...(Array.isArray(m.roles) ? m.roles : [])];
+            if (
+              String(m.status || '').toUpperCase() === 'ACTIVE' &&
+              mRoles.includes('admission_staff') &&
+              m.userId &&
+              !loadedUserIds.has(String(m.userId))
+            ) {
+              extraUserIds.add(String(m.userId));
+            }
+          });
+        }
+        if (extraUserIds.size > 0) {
+          const extraSnaps = await Promise.all(
+            Array.from(extraUserIds).map((uid) => getDoc(doc(db, 'users', uid)).catch(() => null))
+          );
+          extraSnaps.forEach((snap) => {
+            if (snap && snap.exists()) {
+              const data = snap.data() as Record<string, any>;
+              usersList.push({ ...data, uid: String(data.uid || snap.id) });
+            }
+          });
+        }
+      }
+
+      const resolved = collectAdmissionStaffWaRecipients({
+        targetTenantId: activeTenant.id,
+        users: usersList,
+        memberships: membershipsList,
+      });
+      setStaffRecipients(resolved);
+    } catch {
+      setStaffRecipients([]);
+    } finally {
+      setLoadingStaff(false);
+    }
+  };
 
   const fetchPpdbSettings = async () => {
     if (!activeTenant?.id) return;
@@ -203,10 +282,63 @@ export default function SelectionConfigTab() {
                 WhatsApp Panitia PPDB &amp; Kupon Manfaat Diterima
               </h3>
               <p className="text-xs text-gray-500">
-                Notifikasi pendaftar baru &amp; revisi berkas dikirim ke WA personal panitia. Template kupon bersifat opsional dan dapat diubah per siswa saat meluluskan.
+                Notifikasi pendaftar baru &amp; revisi berkas otomatis dikirim ke semua Panitia PPDB aktif dari menu Kelola Peran. Template kupon bersifat opsional dan dapat diubah per siswa saat meluluskan.
               </p>
             </div>
           </div>
+        </div>
+
+        {/* Auto-resolved Panitia PPDB from Kelola Peran */}
+        <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Users className="w-4 h-4 text-emerald-700" />
+              <span className="text-sm font-semibold text-gray-900">
+                Panitia PPDB Aktif (Otomatis dari Kelola Peran)
+              </span>
+            </div>
+            {!loadingStaff && (
+              <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                {staffRecipients.filter((r) => r.hasValidWa).length} siap WA / {staffRecipients.length} panitia
+              </span>
+            )}
+          </div>
+
+          {loadingStaff ? (
+            <p className="text-xs text-gray-500">Memuat daftar Panitia PPDB...</p>
+          ) : staffRecipients.length === 0 ? (
+            <div className="flex items-start gap-2 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-3">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+              <span>
+                Belum ada guru/pegawai yang diberi peran <strong>Panitia PPDB</strong> di menu <em>Kelola Peran</em>. Notifikasi WA saat ini hanya mengandalkan Nomor Hotline Tambahan di bawah (jika diisi).
+              </span>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {staffRecipients.map((staff) => (
+                <div
+                  key={staff.uid}
+                  className="flex items-center justify-between gap-2 bg-white border border-gray-200 rounded-lg px-3 py-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <p className="font-semibold text-gray-900 truncate">{staff.name}</p>
+                    {staff.email && <p className="text-[11px] text-gray-500 truncate">{staff.email}</p>}
+                  </div>
+                  {staff.hasValidWa ? (
+                    <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium shrink-0">
+                      <Phone className="w-3 h-3" />
+                      {staff.waNumber}
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-50 text-amber-700 border border-amber-200 font-medium shrink-0">
+                      <AlertTriangle className="w-3 h-3" />
+                      Belum isi No. WA
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         {settingsMessage && (
@@ -219,28 +351,28 @@ export default function SelectionConfigTab() {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1.5">
-              Nomor WA Personal Panitia PPDB
+              Nomor WA Hotline Tambahan (Opsional)
             </label>
             <input
               type="tel"
               value={committeeWaPhone}
               onChange={(e) => setCommitteeWaPhone(e.target.value)}
-              placeholder="Contoh: 081234567890"
+              placeholder="Contoh: 081234567890 (kosongkan jika cukup WA Panitia di atas)"
               className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
             />
             <p className="text-[11px] text-gray-500 mt-1">
-              Otomatis dikirimi via Fonnte bila aktif, atau jadi tujuan tombol WA 1-klik di bukti pendaftaran siswa.
+              Notifikasi pendaftar baru &amp; revisi otomatis terkirim ke semua Panitia PPDB di atas. Isi kolom ini jika ingin menambahkan nomor hotline resmi atau menjadikannya tujuan utama tombol WA di bukti pendaftaran siswa.
             </p>
           </div>
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1.5">
-              Nama / Kontak Panitia (Opsional)
+              Nama / Label Hotline (Opsional)
             </label>
             <input
               type="text"
               value={committeeName}
               onChange={(e) => setCommitteeName(e.target.value)}
-              placeholder="Contoh: Ibu Rina — Panitia PPDB"
+              placeholder="Contoh: Sekretariat PPDB / Hotline TU"
               className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
             />
           </div>

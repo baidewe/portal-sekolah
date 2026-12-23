@@ -18,6 +18,8 @@ import {
   formatPpdbCommitteeNewApplicantWa,
   formatPpdbCommitteeRevisionWa,
   formatPpdbStatusUpdateWa,
+  collectAdmissionStaffWaRecipients,
+  buildPpdbCommitteeWaTargets,
 } from '../src/domains/admission/ppdbUtils';
 
 const MAX_PPDB_FILE_BYTES = 5 * 1024 * 1024; // 5 MB strict limit for KK & KTP
@@ -328,8 +330,32 @@ export function evaluatePpdbCallerAccess(input: {
   };
 }
 
+export async function dispatchCommitteeWaNotifications(
+  targets: string[],
+  sendFn: (target: string) => Promise<{ ok?: boolean }>
+): Promise<{ attemptedCount: number; sentCount: number; anySent: boolean }> {
+  const validTargets = (targets || []).map((t) => String(t || '').trim()).filter(Boolean);
+  if (validTargets.length === 0) {
+    return { attemptedCount: 0, sentCount: 0, anySent: false };
+  }
+  const results = await Promise.allSettled(validTargets.map((target) => sendFn(target)));
+  let sentCount = 0;
+  for (const r of results) {
+    if (r.status === 'fulfilled' && Boolean(r.value?.ok)) {
+      sentCount += 1;
+    }
+  }
+  return {
+    attemptedCount: validTargets.length,
+    sentCount,
+    anySent: sentCount > 0,
+  };
+}
+
 async function loadPpdbTenantContext(tenantId: string): Promise<{
   committeeWaPhone: string;
+  hotlineWaPhone: string;
+  committeeWaTargets: string[];
   defaultGroupId: string;
   portalBaseUrl: string;
   subdomain: string;
@@ -337,12 +363,14 @@ async function loadPpdbTenantContext(tenantId: string): Promise<{
   activeAcademicYear: string | null;
 }> {
   const pool = getDbPool();
-  let committeeWaPhone = '';
+  let hotlineWaPhone = '';
   let defaultGroupId = '';
   let portalBaseUrl = '';
   let subdomain = '';
   let customDomain = '';
   let activeAcademicYear: string | null = null;
+  const tenantUsers: Array<Record<string, any>> = [];
+  const tenantMemberships: Array<Record<string, any>> = [];
 
   try {
     const [settingsRows] = await pool.query<RowDataPacket[]>(
@@ -351,7 +379,7 @@ async function loadPpdbTenantContext(tenantId: string): Promise<{
     );
     if (settingsRows.length > 0) {
       const parsed = JSON.parse(settingsRows[0].data);
-      committeeWaPhone = String(parsed?.committeeWaPhone || '').trim();
+      hotlineWaPhone = String(parsed?.committeeWaPhone || '').trim();
     }
   } catch {
     // ignore
@@ -407,7 +435,87 @@ async function loadPpdbTenantContext(tenantId: string): Promise<{
     // ignore
   }
 
-  return { committeeWaPhone, defaultGroupId, portalBaseUrl, subdomain, customDomain, activeAcademicYear };
+  try {
+    const [memRows] = await pool.query<RowDataPacket[]>(
+      `SELECT data FROM app_documents WHERE collection_path = 'tenant_memberships' AND (tenant_id = ? OR tenant_id IS NULL)`,
+      [tenantId]
+    );
+    const extraUserIds = new Set<string>();
+    for (const row of memRows) {
+      try {
+        const m = JSON.parse(row.data);
+        if (sanitizeTenantId(m?.tenantId) !== tenantId) continue;
+        tenantMemberships.push(m);
+        const mRoles = [m.role, ...(Array.isArray(m.roles) ? m.roles : [])];
+        if (
+          String(m.status || '').toUpperCase() === 'ACTIVE' &&
+          mRoles.some((r) => String(r || '').trim() === 'admission_staff') &&
+          m.userId
+        ) {
+          extraUserIds.add(String(m.userId));
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    const [userRows] = await pool.query<RowDataPacket[]>(
+      `SELECT doc_id, data FROM app_documents WHERE collection_path = 'users' AND (tenant_id = ? OR tenant_id IS NULL)`,
+      [tenantId]
+    );
+    const loadedUserIds = new Set<string>();
+    for (const row of userRows) {
+      try {
+        const u = JSON.parse(row.data);
+        const uid = String(u?.uid || row.doc_id || '');
+        if (uid) loadedUserIds.add(uid);
+        tenantUsers.push({ ...u, uid });
+      } catch {
+        // ignore
+      }
+    }
+
+    const missingIds = Array.from(extraUserIds).filter((id) => id && !loadedUserIds.has(id));
+    if (missingIds.length > 0) {
+      const placeholders = missingIds.map(() => '?').join(', ');
+      const [extraUserRows] = await pool.query<RowDataPacket[]>(
+        `SELECT doc_id, data FROM app_documents WHERE collection_path = 'users' AND doc_id IN (${placeholders})`,
+        missingIds
+      );
+      for (const row of extraUserRows) {
+        try {
+          const u = JSON.parse(row.data);
+          tenantUsers.push({ ...u, uid: String(u?.uid || row.doc_id || '') });
+        } catch {
+          // ignore
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  const staffRecipients = collectAdmissionStaffWaRecipients({
+    targetTenantId: tenantId,
+    users: tenantUsers,
+    memberships: tenantMemberships,
+  });
+  const { targets: committeeWaTargets, primaryFallbackPhone } = buildPpdbCommitteeWaTargets({
+    recipients: staffRecipients,
+    hotlineWaPhone,
+    defaultGroupId,
+  });
+
+  return {
+    committeeWaPhone: primaryFallbackPhone,
+    hotlineWaPhone,
+    committeeWaTargets,
+    defaultGroupId,
+    portalBaseUrl,
+    subdomain,
+    customDomain,
+    activeAcademicYear,
+  };
 }
 
 async function resolveCallerPpdbAccess(
@@ -644,12 +752,9 @@ export function createPpdbRouter(): Router {
         [auditId, tenantId, JSON.stringify(auditDoc), now, now]
       );
 
-      // Non-blocking WhatsApp notifications (1: Student with unique RegNo + status link, 2: Personal PPDB committee WA)
+      // Non-blocking WhatsApp notifications (1: Student with unique RegNo + status link, 2: All active admission_staff + optional hotline)
       const schoolName = check.schoolName || tenantId;
       const studentWaTarget = normalizeWaPhoneToIntl(phoneRaw);
-      const committeePhoneIntl = normalizeWaPhoneToIntl(tenantCtx.committeeWaPhone);
-      const committeeWaTarget =
-        (committeePhoneIntl.length >= 10 ? committeePhoneIntl : '') || tenantCtx.defaultGroupId;
 
       const studentMsg = formatPpdbStudentRegistrationWa({
         schoolName,
@@ -668,17 +773,20 @@ export function createPpdbRouter(): Router {
         academicYear,
       });
 
-      const [studentWaRes, committeeWaRes] = await Promise.allSettled([
+      const [studentWaRes, committeeDispatchRes] = await Promise.allSettled([
         studentWaTarget
           ? sendTenantWhatsAppSystem(tenantId, studentWaTarget, studentMsg)
           : Promise.resolve({ ok: false, code: 'WA_TARGET_REQUIRED' }),
-        committeeWaTarget
-          ? sendTenantWhatsAppSystem(tenantId, committeeWaTarget, committeeMsg)
-          : Promise.resolve({ ok: false, code: 'WA_TARGET_REQUIRED' }),
+        dispatchCommitteeWaNotifications(tenantCtx.committeeWaTargets, (target) =>
+          sendTenantWhatsAppSystem(tenantId, target, committeeMsg)
+        ),
       ]);
 
       const studentWaSent = studentWaRes.status === 'fulfilled' && Boolean(studentWaRes.value?.ok);
-      const committeeWaSent = committeeWaRes.status === 'fulfilled' && Boolean(committeeWaRes.value?.ok);
+      const committeeDispatch =
+        committeeDispatchRes.status === 'fulfilled'
+          ? committeeDispatchRes.value
+          : { attemptedCount: 0, sentCount: 0, anySent: false };
 
       return res.json({
         success: true,
@@ -693,7 +801,8 @@ export function createPpdbRouter(): Router {
         statusCheckUrl,
         committeeWaPhone: tenantCtx.committeeWaPhone || '',
         studentWaSent,
-        committeeWaSent,
+        committeeWaSent: committeeDispatch.anySent,
+        committeeWaSentCount: committeeDispatch.sentCount,
       });
     } catch (err: any) {
       console.error('[ppdb/register] Error:', err);
@@ -877,29 +986,23 @@ export function createPpdbRouter(): Router {
       );
 
       const tenantCtx = await loadPpdbTenantContext(tenantId);
-      const committeePhoneIntl = normalizeWaPhoneToIntl(tenantCtx.committeeWaPhone);
-      const committeeTarget =
-        (committeePhoneIntl.length >= 10 ? committeePhoneIntl : '') || tenantCtx.defaultGroupId;
-      let committeeWaSent = false;
-      if (committeeTarget) {
-        const waRes = await sendTenantWhatsAppSystem(
-          tenantId,
-          committeeTarget,
-          formatPpdbCommitteeRevisionWa({
-            schoolName: check.schoolName || tenantId,
-            fullName: matchedRow.data.fullName,
-            registrationNumber: regNo,
-            updatedDocs,
-          })
-        );
-        committeeWaSent = Boolean(waRes.ok);
-      }
+      const revisionMsg = formatPpdbCommitteeRevisionWa({
+        schoolName: check.schoolName || tenantId,
+        fullName: matchedRow.data.fullName,
+        registrationNumber: regNo,
+        updatedDocs,
+      });
+      const committeeDispatch = await dispatchCommitteeWaNotifications(
+        tenantCtx.committeeWaTargets,
+        (target) => sendTenantWhatsAppSystem(tenantId, target, revisionMsg)
+      );
 
       return res.json({
         success: true,
         status: 'SUBMITTED',
         updatedDocs,
-        committeeWaSent,
+        committeeWaSent: committeeDispatch.anySent,
+        committeeWaSentCount: committeeDispatch.sentCount,
       });
     } catch (err: any) {
       console.error('[ppdb/revise-documents] Error:', err);

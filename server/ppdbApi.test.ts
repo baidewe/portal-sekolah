@@ -5,6 +5,7 @@ import {
   resolvePpdbPublicOrigin,
   evaluatePpdbCallerAccess,
   resolveTenantPpdbBasePath,
+  dispatchCommitteeWaNotifications,
 } from './ppdbApi';
 
 test('validatePpdbRevisionInput rejects empty docs, path traversal, URL-encoded traversal, and cross-tenant uploads', () => {
@@ -148,4 +149,31 @@ test('resolveTenantPpdbBasePath uses tenant subdomain or custom domain and ignor
     }),
     '/s/school-b'
   );
+});
+
+test('dispatchCommitteeWaNotifications sends to all committee WA targets in parallel and stays non-blocking on partial failures', async () => {
+  const called: string[] = [];
+  const res = await dispatchCommitteeWaNotifications(
+    ['6281234567890', '6281399998888', '6285500001111'],
+    async (target) => {
+      called.push(target);
+      if (target === '6281399998888') {
+        throw new Error('Transient network error');
+      }
+      if (target === '6285500001111') {
+        return { ok: false, error: 'Invalid target' };
+      }
+      return { ok: true };
+    }
+  );
+
+  assert.deepEqual(called, ['6281234567890', '6281399998888', '6285500001111']);
+  assert.equal(res.attemptedCount, 3);
+  assert.equal(res.sentCount, 1);
+  assert.equal(res.anySent, true);
+
+  const emptyRes = await dispatchCommitteeWaNotifications([], async () => ({ ok: true }));
+  assert.equal(emptyRes.attemptedCount, 0);
+  assert.equal(emptyRes.sentCount, 0);
+  assert.equal(emptyRes.anySent, false);
 });
