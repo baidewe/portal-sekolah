@@ -9,6 +9,7 @@ import {
   X,
   FileText,
   ArrowRight,
+  Moon,
 } from 'lucide-react';
 import { collection, query, where, getDocs, addDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
@@ -37,6 +38,11 @@ import {
   computeTeacherSopAudit,
   MissedSopSession,
 } from '../../domains/academic/teacherComplianceUtils';
+import {
+  resolveEffectiveBellConfig,
+  getPeriodClockRange,
+  type MasterBellConfigInput,
+} from '../../lib/bellScheduleUtils';
 
 interface TeacherTodaySummaryProps {
   profile: any;
@@ -59,6 +65,7 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
   const [openAbsencesCount, setOpenAbsencesCount] = useState(0);
   const [latestAnnouncement, setLatestAnnouncement] = useState<{ title: string; content: string; date?: string } | null>(null);
   const [schoolClasses, setSchoolClasses] = useState<string[]>([]);
+  const [masterBellConfig, setMasterBellConfig] = useState<MasterBellConfigInput | null>(null);
   const [teacherDocs, setTeacherDocs] = useState<any[]>([]);
   const [missedSopSessions, setMissedSopSessions] = useState<MissedSopSession[]>([]);
   const [showAllMissedSop, setShowAllMissedSop] = useState(false);
@@ -168,6 +175,7 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
 
       if (masterRes.isSuccess && masterRes.getValue()) {
         const master = masterRes.getValue();
+        setMasterBellConfig(master);
         if (Array.isArray(master.classes)) setSchoolClasses(master.classes);
         if (Array.isArray(master.piketTeachers)) {
           const matchedPiket = master.piketTeachers.find((p: any) => Number(p.dayIndex) === todayIdx && p.teacherId);
@@ -421,6 +429,21 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {(() => {
+              const todayBell = resolveEffectiveBellConfig(masterBellConfig, { dateIso: todayIso });
+              if (!todayBell.isSpecialActive) return null;
+              const isFridayToday = todayIdx === 4;
+              const jpMins = isFridayToday ? todayBell.bell.fridayPeriodDuration : todayBell.bell.periodDuration;
+              const startClock = isFridayToday ? todayBell.bell.fridayStartTime : todayBell.bell.startTime;
+              return (
+                <div className="w-full text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5">
+                  <Moon className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>
+                    {todayBell.activeLabel} Aktif: Masuk {startClock} • 1 JP = {jpMins} menit
+                  </span>
+                </div>
+              );
+            })()}
             <button
               type="button"
               onClick={() => onNavigateTab('absensi')}
@@ -541,11 +564,21 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
                     className="w-full border border-blue-200 bg-blue-50/50 rounded-lg px-3 py-2 text-sm outline-none focus:border-blue-500"
                   >
                     <option value="">-- Pilih Sesi Jadwal --</option>
-                    {todaySchedules.map((sc, i) => (
-                      <option key={sc.id || i} value={i}>
-                        Jam ke-{(sc.periodIndex ?? 0) + 1}: Kelas {sc.className} — {sc.subject}
-                      </option>
-                    ))}
+                    {todaySchedules.map((sc, i) => {
+                      const todayBell = resolveEffectiveBellConfig(masterBellConfig, { dateIso: todayIso });
+                      const startIdx = Number(sc.periodIndex ?? 0);
+                      const endIdx = startIdx + Math.max(0, Number(sc.jpCount || 1) - 1);
+                      const clockRange = getPeriodClockRange(todayBell.bell, {
+                        isFriday: todayIdx === 4,
+                        startPeriodIndex: startIdx,
+                        endPeriodIndex: endIdx,
+                      });
+                      return (
+                        <option key={sc.id || i} value={i}>
+                          Jam ke-{startIdx + 1}{clockRange ? ` (${clockRange})` : ''}: Kelas {sc.className} — {sc.subject}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
               )}
