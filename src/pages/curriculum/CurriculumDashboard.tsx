@@ -6,7 +6,7 @@ import {
   getMasterCurriculumConfig, updateMasterCurriculumConfig,
   getAcademicCalendar, updateAcademicCalendar,
   replaceAllSchedules, getUsersByRoles, getStudents,
-  createUser, updateUser, updateUserClassName, getSchedules
+  createUser, updateUser, updateUserClassName, batchUpdateUsersClassName, getSchedules
 } from '../../domains/academic/services';
 import { useVirtualMode } from '../../contexts/VirtualModeContext';
 import { useAuth } from '../../contexts/AuthContext';
@@ -771,9 +771,11 @@ function ParameterMasterPanel({
               const affectedStudents = (studentsRes.getValue() || []).filter(
                 (s: any) => s.className === oldName && (s.uid || s.id)
               );
-              await Promise.all(
-                affectedStudents.map((s: any) => updateUserClassName(s.uid || s.id, trimmedName))
-              );
+              const affectedUids = affectedStudents.map((s: any) => s.uid || s.id);
+              const syncRes = await batchUpdateUsersClassName(affectedUids, trimmedName);
+              if (syncRes.isFailure) {
+                throw new Error(syncRes.getError());
+              }
             }
           } catch (err) {
             console.warn('Failed to sync renamed class to students:', err);
@@ -2494,10 +2496,13 @@ function ManajemenSiswaPanel({ classes, isTestingMode, isReadOnly, tenantId, act
       if (isTestingMode) {
         setStudents(students.map(s => s.className === promotionSourceClass ? { ...s, className: promotionTargetClass === 'LULUS' ? undefined : promotionTargetClass } : s));
       } else {
-        const promises = studentsToPromote.map(s => {
-           return updateUserClassName(s.uid, promotionTargetClass === 'LULUS' ? null : promotionTargetClass);
-        });
-        await Promise.all(promises);
+        const promoteRes = await batchUpdateUsersClassName(
+          studentsToPromote.map((s) => s.uid),
+          promotionTargetClass === 'LULUS' ? null : promotionTargetClass
+        );
+        if (promoteRes.isFailure) {
+          throw new Error(promoteRes.getError());
+        }
         // Record promotion audit trail for corporate RBAC traceability
         try {
           const now = Date.now();

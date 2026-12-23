@@ -410,7 +410,8 @@ async function enforceCollectionWriteRBAC(
   collectionPath: string,
   docId: string | null,
   incomingData: Record<string, any> | null,
-  existingObj: Record<string, any> | null
+  existingObj: Record<string, any> | null,
+  precomputedRoles?: EffectiveUserRoles
 ): Promise<{ allowed: boolean; status?: number; error?: string }> {
   if (!user) {
     if (action === 'create' && PUBLIC_CREATE_COLLECTIONS.has(collectionPath)) {
@@ -419,7 +420,7 @@ async function enforceCollectionWriteRBAC(
     return { allowed: false, status: 401, error: 'Autentikasi diperlukan untuk mengubah data.' };
   }
 
-  const eff = await getUserEffectiveRoles(poolOrConn, user);
+  const eff = precomputedRoles || (await getUserEffectiveRoles(poolOrConn, user));
 
   // 1. Curriculum & Academic Core Collections: strictly curriculum / admin / super_admin / platform
   if (CURRICULUM_ADMIN_WRITE_COLLECTIONS.has(collectionPath)) {
@@ -1246,6 +1247,9 @@ export function createFirestoreRouter(): Router {
     if (!Array.isArray(operations)) {
       return res.status(400).json({ success: false, error: 'Invalid operations array' });
     }
+    if (operations.length > 2500) {
+      return res.status(400).json({ success: false, error: 'Jumlah operasi batch melebihi batas maksimum (2500).' });
+    }
 
     const user = getSessionUser(req);
     if (!user) {
@@ -1259,23 +1263,34 @@ export function createFirestoreRouter(): Router {
       conn = await pool.getConnection();
       await conn.beginTransaction();
       const now = Date.now();
+      // Resolve caller roles ONCE per atomic batch to avoid N*full-table membership scans on cPanel
+      const cachedRoles = await getUserEffectiveRoles(conn, user);
 
       for (const op of operations) {
         const { type, collectionPath, docId, data, merge = false } = op || {};
         if (!isValidCollectionPath(collectionPath) || !isValidDocId(docId)) {
-          throw new Error('Invalid batch operation target');
+          const err: any = new Error('Invalid batch operation target');
+          err.httpStatus = 400;
+          throw err;
         }
         const actionType = type === 'delete' ? 'delete' : 'write';
         const access = checkAccess(actionType, collectionPath, user);
         if (!access.allowed) {
-          throw new Error(access.error || 'Akses ditolak');
+          const err: any = new Error(access.error || 'Akses ditolak');
+          err.httpStatus = 403;
+          throw err;
         }
 
-        const [existingCheck] = await conn.query<RowDataPacket[]>(
-          'SELECT data FROM app_documents WHERE collection_path = ? AND doc_id = ? LIMIT 1',
-          [collectionPath, docId]
-        );
-        const existingForRbac = existingCheck.length > 0 ? JSON.parse(existingCheck[0].data) : null;
+        let existingForRbac: Record<string, any> | null = null;
+        // Skip redundant existing-row SELECT for pure curriculum-role collections (schedules, exam_schedules, etc.)
+        if (!CURRICULUM_ADMIN_WRITE_COLLECTIONS.has(collectionPath)) {
+          const [existingCheck] = await conn.query<RowDataPacket[]>(
+            'SELECT data FROM app_documents WHERE collection_path = ? AND doc_id = ? LIMIT 1',
+            [collectionPath, docId]
+          );
+          existingForRbac = existingCheck.length > 0 ? JSON.parse(existingCheck[0].data) : null;
+        }
+
         const rbac = await enforceCollectionWriteRBAC(
           conn,
           user,
@@ -1283,10 +1298,13 @@ export function createFirestoreRouter(): Router {
           collectionPath,
           docId,
           data || null,
-          existingForRbac
+          existingForRbac,
+          cachedRoles
         );
         if (!rbac.allowed) {
-          throw new Error(rbac.error || 'Akses ditolak (RBAC)');
+          const err: any = new Error(rbac.error || 'Akses ditolak (RBAC)');
+          err.httpStatus = rbac.status || 403;
+          throw err;
         }
 
         if (type === 'set') {
@@ -1347,7 +1365,8 @@ export function createFirestoreRouter(): Router {
         }
       }
       console.error('[db/batch] Error:', error);
-      res.status(500).json({ success: false, error: error?.message || 'Gagal menjalankan batch write' });
+      const status = typeof error?.httpStatus === 'number' ? error.httpStatus : 500;
+      res.status(status).json({ success: false, error: error?.message || 'Gagal menjalankan batch write' });
     } finally {
       if (conn) conn.release();
     }
