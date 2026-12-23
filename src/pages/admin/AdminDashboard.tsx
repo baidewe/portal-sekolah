@@ -14,6 +14,7 @@ import { aggregateSchoolDailyAttendance } from '../../domains/academic/dailyAtte
 import { exportToCSV } from '../../lib/exportUtils';
 
 import AdmissionAdminPanel from './admission/AdmissionAdminPanel';
+import AdmissionStaffDashboard from './admission/AdmissionStaffDashboard';
 import WebsiteAdminPanel from './website/WebsiteAdminPanel';
 import SupervisorDashboardTab from './supervision/SupervisorDashboardTab';
 import LegalDocumentsConsole from '../../components/legal/LegalDocumentsConsole';
@@ -47,9 +48,7 @@ export default function AdminDashboard() {
   const { profile, activeRole, hasPermission } = useAuth();
   const hasModule = (code: string) =>
     !entitlement?.activeModules || entitlement.activeModules.includes(code);
-  const [activeTab, setActiveTab] = useState<'overview' | 'admission' | 'website' | 'supervision' | 'legal'>(
-    activeRole === 'admission_staff' ? 'admission' : 'overview'
-  );
+  const [activeTab, setActiveTab] = useState<'overview' | 'admission' | 'website' | 'supervision' | 'legal'>('overview');
   const [announcements, setAnnouncements] = useState<AnnouncementItem[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [newAnnouncement, setNewAnnouncement] = useState('');
@@ -102,6 +101,7 @@ export default function AdminDashboard() {
   );
 
   useEffect(() => {
+    if (activeRole === 'admission_staff') return;
     let isMounted = true;
 
     const fetchOverviewData = async () => {
@@ -230,7 +230,7 @@ export default function AdminDashboard() {
     return () => {
       isMounted = false;
     };
-  }, [activeTenant?.id]);
+  }, [activeTenant?.id, activeRole]);
 
   const handleAddAnnouncement = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -322,6 +322,10 @@ export default function AdminDashboard() {
     );
   };
 
+  if (activeRole === 'admission_staff') {
+    return <AdmissionStaffDashboard />;
+  }
+
   return (
     <div className="space-y-6 flex flex-col">
       <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
@@ -344,7 +348,6 @@ export default function AdminDashboard() {
             Supervisi
           </button>
           )}
-          {activeRole !== 'admission_staff' && (
           <button
             onClick={() => setActiveTab('legal')}
             className={`px-6 py-4 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap flex items-center gap-2 ${activeTab === 'legal' ? 'border-blue-600 text-blue-700' : 'border-transparent text-gray-500 hover:text-gray-700 hover:bg-gray-50'}`}
@@ -352,7 +355,6 @@ export default function AdminDashboard() {
             <ShieldCheck className="w-4 h-4" />
             <span>SK &amp; E-Sign Digital</span>
           </button>
-          )}
           {hasPermission('admission:read') && hasModule('admission') && (
           <button 
             onClick={() => setActiveTab('admission')}
