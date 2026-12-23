@@ -6,6 +6,8 @@ import {
   resolveEffectiveBellConfig,
   buildDayBellTimeline,
   getPeriodClockRange,
+  normalizeBellConfig,
+  shouldInsertBreakAfterPeriod,
   type BellScheduleConfig,
   type SpecialTimeModeConfig,
 } from './bellScheduleUtils';
@@ -146,4 +148,71 @@ test('buildDayBellTimeline and getPeriodClockRange compute exact period times, s
     getPeriodClockRange(ramadhanBell, { isFriday: false, startPeriodIndex: 3 }),
     '09:15 - 09:45'
   );
+});
+
+test('normalizeBellConfig and buildDayBellTimeline handle null/empty fields, zero breaks, duplicate break periods, and last-period breaks safely', () => {
+  const normalized = normalizeBellConfig({
+    startTime: '',
+    periodDuration: null as any,
+    breakCount: '' as any,
+    breakDuration: null as any,
+    break1AfterPeriod: '' as any,
+    fridayStartTime: '07:15',
+    fridayPeriodDuration: null as any,
+  });
+  assert.equal(normalized.startTime, '07:00');
+  assert.equal(normalized.periodDuration, 45);
+  assert.equal(normalized.breakCount, 2);
+  assert.equal(normalized.breakDuration, 15);
+  assert.equal(normalized.break1AfterPeriod, 4);
+  assert.equal(normalized.fridayStartTime, '07:15');
+  assert.equal(normalized.fridayPeriodDuration, 35);
+
+  // Empty special.startTime / fridayStartTime must inherit normalBell, not reset to 07:00
+  const inherited = resolveEffectiveBellConfig(
+    {
+      ...BASE_CONFIG,
+      startTime: '07:15',
+      fridayStartTime: '07:20',
+      specialTimeMode: {
+        mode: 'manual',
+        label: 'Mode Ramadhan',
+        startTime: '',
+        fridayStartTime: '',
+        periodDuration: 30,
+        breakCount: 0,
+        breakDuration: 0,
+      },
+    }
+  );
+  assert.equal(inherited.bell.startTime, '07:15');
+  assert.equal(inherited.bell.fridayStartTime, '07:20');
+  assert.equal(inherited.bell.breakCount, 0);
+  assert.equal(inherited.bell.breakDuration, 0);
+
+  // forceMode: 'special' when specialTimeMode is null stays safely inactive
+  const forcedNull = resolveEffectiveBellConfig(
+    { ...BASE_CONFIG, specialTimeMode: null },
+    { forceMode: 'special' }
+  );
+  assert.equal(forcedNull.isSpecialActive, false);
+
+  // Zero duration or break on last period must not insert IST row
+  assert.equal(
+    shouldInsertBreakAfterPeriod({ ...BASE_CONFIG, breakDuration: 0 }, { isFriday: false, periodNumber: 4, periodsPerDay: 8 }),
+    false
+  );
+  assert.equal(
+    shouldInsertBreakAfterPeriod({ ...BASE_CONFIG, break1AfterPeriod: 8 }, { isFriday: false, periodNumber: 8, periodsPerDay: 8 }),
+    false
+  );
+  assert.equal(
+    shouldInsertBreakAfterPeriod({ ...BASE_CONFIG, breakCount: 2, break1AfterPeriod: 4, break2AfterPeriod: 4 }, { isFriday: false, periodNumber: 4, periodsPerDay: 8 }),
+    true
+  );
+  const dupBreakTimeline = buildDayBellTimeline(
+    { ...BASE_CONFIG, breakCount: 2, break1AfterPeriod: 4, break2AfterPeriod: 4 },
+    { isFriday: false, periodsPerDay: 8 }
+  );
+  assert.equal(dupBreakTimeline.rows.filter((r) => r.type === 'break').length, 1);
 });

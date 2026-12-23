@@ -36,6 +36,7 @@ import {
   resolveEffectiveBellConfig,
   buildDayBellTimeline,
   getPeriodClockRange,
+  shouldInsertBreakAfterPeriod,
 } from '../../lib/bellScheduleUtils';
 
 interface Teacher {
@@ -181,7 +182,7 @@ export default function CurriculumDashboard() {
           if (data.startTime) setStartTime(data.startTime);
           if (data.periodDuration) setPeriodDuration(data.periodDuration);
           if (data.breakCount !== undefined) setBreakCount(data.breakCount);
-          if (data.breakDuration) setBreakDuration(data.breakDuration);
+          if (data.breakDuration !== undefined) setBreakDuration(data.breakDuration);
           if (data.break1AfterPeriod) setBreak1AfterPeriod(data.break1AfterPeriod);
           if (data.break2AfterPeriod) setBreak2AfterPeriod(data.break2AfterPeriod);
           if (data.fridayStartTime) setFridayStartTime(data.fridayStartTime);
@@ -483,9 +484,9 @@ function StrukturWaktuPanel({
   }, [startTime, periodDuration, breakCount, breakDuration, break1AfterPeriod, break2AfterPeriod, fridayStartTime, fridayPeriodDuration, fridayBreakCount, fridayBreakDuration, fridayBreak1AfterPeriod, fridayBreak2AfterPeriod]);
 
   useEffect(() => {
-    if (specialTimeMode) {
-      setLocalSpecial({ ...buildDefaultSpecial(), ...specialTimeMode });
-    }
+    setLocalSpecial(
+      specialTimeMode ? { ...buildDefaultSpecial(), ...specialTimeMode } : buildDefaultSpecial()
+    );
   }, [specialTimeMode]);
 
   const handleApplyRamadhanPreset = () => {
@@ -2413,15 +2414,12 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                       <tbody>
                         {Array.from({length: periodsPerDay}).map((_, p) => {
                           const pIndex = p + 1;
-                          let isBreak = false;
-                          let isBreak2 = false;
-                          if (d === 4) { // Jumat
-                             if (fridayBreakCount > 0 && pIndex === fridayBreak1AfterPeriod) isBreak = true;
-                             if (fridayBreakCount > 1 && pIndex === fridayBreak2AfterPeriod) isBreak2 = true;
-                          } else {
-                             if (breakCount > 0 && pIndex === break1AfterPeriod) isBreak = true;
-                             if (breakCount > 1 && pIndex === break2AfterPeriod) isBreak2 = true;
-                          }
+                          const isBreak = shouldInsertBreakAfterPeriod(printBell, {
+                            isFriday: d === 4,
+                            periodNumber: pIndex,
+                            periodsPerDay,
+                          });
+                          const isBreak2 = false;
                           return (
                             <React.Fragment key={p}>
                               <tr>
@@ -2537,9 +2535,6 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                 <div className="grid grid-cols-3 gap-2">
                   {['Senin', 'Selasa', 'Rabu', 'Kamis', "Jum'at", 'Sabtu'].slice(0, daysPerWeek).map((dayName, d) => {
                     const isJumat = d === 4;
-                    const bCount = isJumat ? printBell.fridayBreakCount : printBell.breakCount;
-                    const b1 = isJumat ? printBell.fridayBreak1AfterPeriod : printBell.break1AfterPeriod;
-                    const b2 = isJumat ? printBell.fridayBreak2AfterPeriod : printBell.break2AfterPeriod;
                     
                     return (
                       <div key={d} className="border-2 border-black p-0.5">
@@ -2556,10 +2551,12 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                           <tbody>
                             {Array.from({length: periodsPerDay}).map((_, p) => {
                               const pIndex = p + 1;
-                              let isBreak = false;
-                              let isBreak2 = false;
-                              if (bCount > 0 && pIndex === b1) isBreak = true;
-                              if (bCount > 1 && pIndex === b2) isBreak2 = true;
+                              const isBreak = shouldInsertBreakAfterPeriod(printBell, {
+                                isFriday: isJumat,
+                                periodNumber: pIndex,
+                                periodsPerDay,
+                              });
+                              const isBreak2 = false;
                               
                               return (
                                 <React.Fragment key={p}>

@@ -575,7 +575,7 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
                       });
                       return (
                         <option key={sc.id || i} value={i}>
-                          Jam ke-{startIdx + 1}{clockRange ? ` (${clockRange})` : ''}: Kelas {sc.className} — {sc.subject}
+                          {sc.periodRangeLabel || `Jam ke-${startIdx + 1}`}{clockRange ? ` (${clockRange})` : ''}: Kelas {sc.className} — {sc.subject}
                         </option>
                       );
                     })}

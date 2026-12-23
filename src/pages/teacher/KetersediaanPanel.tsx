@@ -43,10 +43,12 @@ export default function KetersediaanPanel() {
 
         if (currRes.isSuccess) {
           const m = currRes.getValue();
-          setIsOpen(!!m.isTimeOffSubmissionOpen);
-          if (m.daysPerWeek) setDaysPerWeek(m.daysPerWeek);
-          if (m.periodsPerDay) setPeriodsPerDay(m.periodsPerDay);
-          setMasterBellConfig(m);
+          if (m) {
+            setIsOpen(!!m.isTimeOffSubmissionOpen);
+            if (m.daysPerWeek) setDaysPerWeek(m.daysPerWeek);
+            if (m.periodsPerDay) setPeriodsPerDay(m.periodsPerDay);
+            setMasterBellConfig(m);
+          }
         }
         
         if (userRes.isSuccess) {

@@ -309,12 +309,17 @@ function ScheduleTab({ profile }: { profile: any }) {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {days.map((day, dayIdx) => {
+            const toFiniteIdx = (val: unknown): number | null => {
+              if (val === undefined || val === null || val === '') return null;
+              const n = Number(val);
+              return Number.isFinite(n) ? n : null;
+            };
             const daySchedules = schedules
-              .filter((s) => s.day === day || Number(s.dayIndex) === dayIdx)
+              .filter((s) => s.day === day || toFiniteIdx(s.dayIndex) === dayIdx)
               .sort((a, b) => {
-                if (a.periodIndex !== undefined && b.periodIndex !== undefined) {
-                  return Number(a.periodIndex) - Number(b.periodIndex);
-                }
+                const aP = toFiniteIdx(a.periodIndex);
+                const bP = toFiniteIdx(b.periodIndex);
+                if (aP !== null && bP !== null) return aP - bP;
                 return String(a.startTime || '').localeCompare(String(b.startTime || ''));
               });
             
@@ -373,19 +378,21 @@ function ScheduleTab({ profile }: { profile: any }) {
                       <p className="text-sm text-blue-700">{holidayName}</p>
                     </div>
                   ) : daySchedules.length > 0 ? daySchedules.map(sched => {
+                    const pIdx = toFiniteIdx(sched.periodIndex);
+                    const hasLegacyClock = Boolean(sched.startTime && sched.endTime);
                     const computedClock =
-                      sched.periodIndex !== undefined
+                      pIdx !== null && (masterBellConfig || !hasLegacyClock)
                         ? getPeriodClockRange(dayBell.bell, {
                             isFriday,
-                            startPeriodIndex: Number(sched.periodIndex),
-                            endPeriodIndex: Number(sched.periodIndex) + Math.max(0, Number(sched.duration || 1) - 1),
+                            startPeriodIndex: pIdx,
+                            endPeriodIndex: pIdx + Math.max(0, Number(sched.duration || 1) - 1),
                           })
                         : `${sched.startTime || ''} - ${sched.endTime || ''}`;
                     return (
                       <div key={sched.id} className="flex justify-between items-start border-b border-gray-100 pb-2 last:border-0 last:pb-0 gap-2">
                         <div>
                           <div className="font-semibold text-gray-900 text-sm">{sched.subject}</div>
-                          <div className="text-xs text-gray-500">{sched.teacherName || (sched.periodIndex !== undefined ? `Jam ke-${Number(sched.periodIndex) + 1}` : '')}</div>
+                          <div className="text-xs text-gray-500">{sched.teacherName || (pIdx !== null ? `Jam ke-${pIdx + 1}` : '')}</div>
                         </div>
                         <div className={`text-xs font-medium px-2 py-1 rounded shrink-0 ${dayBell.isSpecialActive ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-blue-50 text-blue-700'}`}>
                           {computedClock}

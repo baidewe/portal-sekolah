@@ -68,6 +68,9 @@ const DEFAULT_BELL_CONFIG: BellScheduleConfig = {
 };
 
 function clampInt(raw: unknown, fallback: number, min: number, max: number): number {
+  if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '')) {
+    return fallback;
+  }
   const num = Number(raw);
   if (!Number.isFinite(num)) return fallback;
   return Math.max(min, Math.min(max, Math.round(num)));
@@ -230,13 +233,13 @@ export function resolveEffectiveBellConfig(
   }
 
   const mergedBell = normalizeBellConfig({
-    startTime: special.startTime ?? normalBell.startTime,
+    startTime: cleanTimeString(special.startTime, normalBell.startTime),
     periodDuration: special.periodDuration ?? normalBell.periodDuration,
     breakCount: special.breakCount ?? normalBell.breakCount,
     breakDuration: special.breakDuration ?? normalBell.breakDuration,
     break1AfterPeriod: special.break1AfterPeriod ?? normalBell.break1AfterPeriod,
     break2AfterPeriod: special.break2AfterPeriod ?? normalBell.break2AfterPeriod,
-    fridayStartTime: special.fridayStartTime ?? normalBell.fridayStartTime,
+    fridayStartTime: cleanTimeString(special.fridayStartTime, normalBell.fridayStartTime),
     fridayPeriodDuration: special.fridayPeriodDuration ?? normalBell.fridayPeriodDuration,
     fridayBreakCount: special.fridayBreakCount ?? normalBell.fridayBreakCount,
     fridayBreakDuration: special.fridayBreakDuration ?? normalBell.fridayBreakDuration,
@@ -253,6 +256,24 @@ export function resolveEffectiveBellConfig(
   };
 }
 
+export function shouldInsertBreakAfterPeriod(
+  bellConfig: Partial<BellScheduleConfig>,
+  options: { isFriday: boolean; periodNumber: number; periodsPerDay: number }
+): boolean {
+  const bell = normalizeBellConfig(bellConfig);
+  const periods = clampInt(options.periodsPerDay, 8, 1, 16);
+  const p = Math.floor(Number(options.periodNumber) || 0);
+  if (p < 1 || p >= periods) return false;
+
+  const bCount = options.isFriday ? bell.fridayBreakCount : bell.breakCount;
+  const bDuration = options.isFriday ? bell.fridayBreakDuration : bell.breakDuration;
+  if (bDuration <= 0 || bCount <= 0) return false;
+
+  const b1 = options.isFriday ? bell.fridayBreak1AfterPeriod : bell.break1AfterPeriod;
+  const b2 = options.isFriday ? bell.fridayBreak2AfterPeriod : bell.break2AfterPeriod;
+  return (bCount >= 1 && p === b1) || (bCount >= 2 && p === b2 && b2 !== b1);
+}
+
 export function buildDayBellTimeline(
   bellConfig: Partial<BellScheduleConfig>,
   options: { isFriday: boolean; periodsPerDay: number; separator?: ':' | '.' }
@@ -265,8 +286,6 @@ export function buildDayBellTimeline(
   const pDuration = options.isFriday ? bell.fridayPeriodDuration : bell.periodDuration;
   const bCount = options.isFriday ? bell.fridayBreakCount : bell.breakCount;
   const bDuration = options.isFriday ? bell.fridayBreakDuration : bell.breakDuration;
-  const b1 = options.isFriday ? bell.fridayBreak1AfterPeriod : bell.break1AfterPeriod;
-  const b2 = options.isFriday ? bell.fridayBreak2AfterPeriod : bell.break2AfterPeriod;
 
   let current = parseTimeToMinutes(startStr);
   const startClock = formatMinutesToClock(current, sep);
@@ -284,9 +303,7 @@ export function buildDayBellTimeline(
       endTime: pEnd,
     });
 
-    const isBreak1 = bCount >= 1 && p === b1;
-    const isBreak2 = bCount >= 2 && p === b2 && b2 !== b1;
-    if ((isBreak1 || isBreak2) && bDuration > 0 && p < periods) {
+    if (shouldInsertBreakAfterPeriod(bell, { isFriday: options.isFriday, periodNumber: p, periodsPerDay: periods })) {
       const bStart = formatMinutesToClock(current, sep);
       current += bDuration;
       const bEnd = formatMinutesToClock(current, sep);
