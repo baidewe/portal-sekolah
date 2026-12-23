@@ -9,7 +9,7 @@ import { GenericAcademicService } from './coreServices';
 import { Result } from '../../foundation/core/Result';
 import { collection, deleteField, doc, writeBatch } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
-import { buildReplaceSchedulesPlan, buildBulkClassNameTargets } from './scheduleBatchUtils';
+import { buildReplaceSchedulesPlan, buildBulkClassNameTargets, sanitizeRestAreaItems } from './scheduleBatchUtils';
 
 // Repositories
 const classesRepo = new FirestoreRepository<AcademicClass>('classes');
@@ -137,7 +137,12 @@ export const updateAcademicCalendar = (
 // Batch operations (Tenant & Academic-Year Scoped, Single Atomic Batch Request — prevents HTTP 508 on cPanel!)
 export const replaceAllSchedules = async (
   newSchedules: AcademicSchedule[],
-  options?: { tenantId?: string; academicYearId?: string; semesterId?: string }
+  options?: {
+    tenantId?: string;
+    academicYearId?: string;
+    semesterId?: string;
+    restAreaItems?: Array<Record<string, any>>;
+  }
 ): Promise<Result<void>> => {
   try {
     const activeYearRes = !options?.academicYearId ? await periodContextService.getActiveAcademicYear() : null;
@@ -146,6 +151,7 @@ export const replaceAllSchedules = async (
       (activeYearRes?.isSuccess && activeYearRes.getValue() ? activeYearRes.getValue()!.id! : '');
     const targetTenantId = options?.tenantId || '';
     const targetSemesterId = options?.semesterId || '';
+    const shouldPersistRestArea = options?.restAreaItems !== undefined;
 
     const allRes = await schedulesService.getAll();
     const plan = buildReplaceSchedulesPlan({
@@ -156,7 +162,7 @@ export const replaceAllSchedules = async (
       targetSemesterId,
     });
 
-    if (plan.deleteIds.length === 0 && plan.createPayloads.length === 0) {
+    if (plan.deleteIds.length === 0 && plan.createPayloads.length === 0 && !shouldPersistRestArea) {
       return { isSuccess: true, isFailure: false, getValue: () => undefined } as any;
     }
 
@@ -168,6 +174,20 @@ export const replaceAllSchedules = async (
     }
     for (const payload of plan.createPayloads) {
       batch.set(doc(schedulesCol), payload);
+    }
+
+    if (shouldPersistRestArea) {
+      const configDocId = targetYearId || 'master';
+      const sanitizedRestArea = sanitizeRestAreaItems(options?.restAreaItems);
+      batch.set(
+        doc(collection(db, 'curriculum_data'), configDocId),
+        {
+          scheduleRestArea: sanitizedRestArea,
+          ...(targetTenantId ? { tenantId: targetTenantId } : {}),
+          updatedAt: Date.now(),
+        },
+        { merge: true }
+      );
     }
 
     await batch.commit();
