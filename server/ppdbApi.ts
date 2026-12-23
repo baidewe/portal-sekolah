@@ -334,7 +334,9 @@ export async function dispatchCommitteeWaNotifications(
   targets: string[],
   sendFn: (target: string) => Promise<{ ok?: boolean }>
 ): Promise<{ attemptedCount: number; sentCount: number; anySent: boolean }> {
-  const validTargets = (targets || []).map((t) => String(t || '').trim()).filter(Boolean);
+  const validTargets = Array.from(
+    new Set((targets || []).map((t) => String(t || '').trim()).filter(Boolean))
+  );
   if (validTargets.length === 0) {
     return { attemptedCount: 0, sentCount: 0, anySent: false };
   }
@@ -352,7 +354,10 @@ export async function dispatchCommitteeWaNotifications(
   };
 }
 
-async function loadPpdbTenantContext(tenantId: string): Promise<{
+async function loadPpdbTenantContext(
+  tenantId: string,
+  options: { includeCommitteeRecipients?: boolean } = {}
+): Promise<{
   committeeWaPhone: string;
   hotlineWaPhone: string;
   committeeWaTargets: string[];
@@ -362,6 +367,7 @@ async function loadPpdbTenantContext(tenantId: string): Promise<{
   customDomain: string;
   activeAcademicYear: string | null;
 }> {
+  const includeCommitteeRecipients = options.includeCommitteeRecipients !== false;
   const pool = getDbPool();
   let hotlineWaPhone = '';
   let defaultGroupId = '';
@@ -435,64 +441,70 @@ async function loadPpdbTenantContext(tenantId: string): Promise<{
     // ignore
   }
 
-  try {
-    const [memRows] = await pool.query<RowDataPacket[]>(
-      `SELECT data FROM app_documents WHERE collection_path = 'tenant_memberships' AND (tenant_id = ? OR tenant_id IS NULL)`,
-      [tenantId]
-    );
-    const extraUserIds = new Set<string>();
-    for (const row of memRows) {
-      try {
-        const m = JSON.parse(row.data);
-        if (sanitizeTenantId(m?.tenantId) !== tenantId) continue;
-        tenantMemberships.push(m);
-        const mRoles = [m.role, ...(Array.isArray(m.roles) ? m.roles : [])];
-        if (
-          String(m.status || '').toUpperCase() === 'ACTIVE' &&
-          mRoles.some((r) => String(r || '').trim() === 'admission_staff') &&
-          m.userId
-        ) {
-          extraUserIds.add(String(m.userId));
-        }
-      } catch {
-        // ignore
-      }
-    }
-
-    const [userRows] = await pool.query<RowDataPacket[]>(
-      `SELECT doc_id, data FROM app_documents WHERE collection_path = 'users' AND (tenant_id = ? OR tenant_id IS NULL)`,
-      [tenantId]
-    );
-    const loadedUserIds = new Set<string>();
-    for (const row of userRows) {
-      try {
-        const u = JSON.parse(row.data);
-        const uid = String(u?.uid || row.doc_id || '');
-        if (uid) loadedUserIds.add(uid);
-        tenantUsers.push({ ...u, uid });
-      } catch {
-        // ignore
-      }
-    }
-
-    const missingIds = Array.from(extraUserIds).filter((id) => id && !loadedUserIds.has(id));
-    if (missingIds.length > 0) {
-      const placeholders = missingIds.map(() => '?').join(', ');
-      const [extraUserRows] = await pool.query<RowDataPacket[]>(
-        `SELECT doc_id, data FROM app_documents WHERE collection_path = 'users' AND doc_id IN (${placeholders})`,
-        missingIds
+  if (includeCommitteeRecipients) {
+    try {
+      const [memRows] = await pool.query<RowDataPacket[]>(
+        `SELECT data FROM app_documents WHERE collection_path = 'tenant_memberships' AND (tenant_id = ? OR tenant_id IS NULL)`,
+        [tenantId]
       );
-      for (const row of extraUserRows) {
+      const extraUserIds = new Set<string>();
+      for (const row of memRows) {
+        try {
+          const m = JSON.parse(row.data);
+          if (sanitizeTenantId(m?.tenantId) !== tenantId) continue;
+          tenantMemberships.push(m);
+          const mRoles = [m.role, ...(Array.isArray(m.roles) ? m.roles : [])];
+          if (
+            String(m.status || '').toUpperCase() === 'ACTIVE' &&
+            mRoles.some((r) => String(r || '').trim() === 'admission_staff') &&
+            m.userId
+          ) {
+            extraUserIds.add(String(m.userId));
+          }
+        } catch {
+          // ignore malformed membership row
+        }
+      }
+
+      const [userRows] = await pool.query<RowDataPacket[]>(
+        `SELECT doc_id, data FROM app_documents WHERE collection_path = 'users' AND (tenant_id = ? OR tenant_id IS NULL)`,
+        [tenantId]
+      );
+      const loadedUserIds = new Set<string>();
+      for (const row of userRows) {
         try {
           const u = JSON.parse(row.data);
-          tenantUsers.push({ ...u, uid: String(u?.uid || row.doc_id || '') });
+          const docId = String(row.doc_id || '');
+          const uid = String(u?.uid || docId);
+          if (docId) loadedUserIds.add(docId);
+          if (uid) loadedUserIds.add(uid);
+          tenantUsers.push({ ...u, uid });
         } catch {
-          // ignore
+          // ignore malformed user row
         }
       }
+
+      const missingIds = Array.from(extraUserIds)
+        .filter((id) => id && !loadedUserIds.has(id))
+        .slice(0, 100);
+      if (missingIds.length > 0) {
+        const placeholders = missingIds.map(() => '?').join(', ');
+        const [extraUserRows] = await pool.query<RowDataPacket[]>(
+          `SELECT doc_id, data FROM app_documents WHERE collection_path = 'users' AND doc_id IN (${placeholders})`,
+          missingIds
+        );
+        for (const row of extraUserRows) {
+          try {
+            const u = JSON.parse(row.data);
+            tenantUsers.push({ ...u, uid: String(u?.uid || row.doc_id || '') });
+          } catch {
+            // ignore malformed user row
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('[ppdb] Failed to load committee WA recipients:', err);
     }
-  } catch {
-    // ignore
   }
 
   const staffRecipients = collectAdmissionStaffWaRecipients({
@@ -1048,7 +1060,7 @@ export function createPpdbRouter(): Router {
       }
 
       const applicant = JSON.parse(rows[0].data);
-      const tenantCtx = await loadPpdbTenantContext(tenantId);
+      const tenantCtx = await loadPpdbTenantContext(tenantId, { includeCommitteeRecipients: false });
       const origin = resolvePpdbPublicOrigin(req, tenantCtx.portalBaseUrl);
       const basePath = resolveTenantPpdbBasePath({
         origin,

@@ -310,13 +310,13 @@ export interface AdmissionStaffWaRecipient {
 }
 
 function isActiveStaffUserStatus(status: unknown): boolean {
-  const st = String(status || 'ACTIVE').trim().toUpperCase();
-  return st !== 'SUSPENDED' && st !== 'BLOCKED' && st !== 'REVOKED' && st !== 'GRADUATED';
+  const st = String(status || '').trim().toUpperCase();
+  return st === '' || st === 'ACTIVE';
 }
 
 function isBlockedMembershipStatus(status: unknown): boolean {
   const st = String(status || '').trim().toUpperCase();
-  return st === 'SUSPENDED' || st === 'BLOCKED' || st === 'REVOKED';
+  return st !== '' && st !== 'ACTIVE';
 }
 
 function hasAdmissionStaffRole(roles: unknown[]): boolean {
@@ -329,8 +329,8 @@ function isValidIntlWa(intl: string): boolean {
 
 /**
  * Resolves all active `admission_staff` (Panitia PPDB) members for a specific tenant
- * from `users` and `tenant_memberships`, strictly enforcing tenant isolation and
- * excluding suspended/revoked/graduated accounts.
+ * from `users` and `tenant_memberships`, strictly enforcing tenant isolation,
+ * authoritative ACTIVE membership roles, and allowlist ACTIVE status checks.
  */
 export function collectAdmissionStaffWaRecipients(input: {
   targetTenantId: string;
@@ -352,26 +352,43 @@ export function collectAdmissionStaffWaRecipients(input: {
 
   const blockedUserIds = new Set<string>();
   const blockedEmails = new Set<string>();
+  const authMembershipStaffByUid = new Map<string, boolean>();
+  const authMembershipStaffByEmail = new Map<string, boolean>();
   const tenantMemberships: Array<Record<string, any>> = [];
+
   for (const m of input.memberships || []) {
     if (!m || typeof m !== 'object') continue;
     if (String(m.tenantId || '').trim().toLowerCase() !== targetTenant) continue;
     tenantMemberships.push(m);
+    const mUid = String(m.userId || '').trim();
+    const mEmail = String(m.email || '').trim().toLowerCase();
+
     if (isBlockedMembershipStatus(m.status)) {
-      const mUid = String(m.userId || '').trim();
-      const mEmail = String(m.email || '').trim().toLowerCase();
       if (mUid) blockedUserIds.add(mUid);
       if (mEmail) blockedEmails.add(mEmail);
+      continue;
+    }
+
+    if (String(m.status || '').trim().toUpperCase() === 'ACTIVE') {
+      const explicitRoles = [m.role, ...(Array.isArray(m.roles) ? m.roles : [])]
+        .map((r) => String(r || '').trim())
+        .filter(Boolean);
+      if (explicitRoles.length > 0) {
+        const hasStaff = explicitRoles.includes('admission_staff');
+        if (mUid) authMembershipStaffByUid.set(mUid, Boolean(authMembershipStaffByUid.get(mUid)) || hasStaff);
+        if (mEmail) authMembershipStaffByEmail.set(mEmail, Boolean(authMembershipStaffByEmail.get(mEmail)) || hasStaff);
+      }
     }
   }
 
   const collected = new Map<string, AdmissionStaffWaRecipient>();
+  const seenEmails = new Set<string>();
 
   const registerRecipient = (u: Record<string, any> | null, fallback?: Record<string, any>) => {
     const uid = String(u?.uid || u?.id || fallback?.userId || '').trim();
     const email = String(u?.email || fallback?.email || '').trim().toLowerCase();
     const dedupKey = uid || email;
-    if (!dedupKey || collected.has(dedupKey)) return;
+    if (!dedupKey || collected.has(dedupKey) || (email && seenEmails.has(email))) return;
     if ((uid && blockedUserIds.has(uid)) || (email && blockedEmails.has(email))) return;
     if (u && !isActiveStaffUserStatus(u.status)) return;
 
@@ -388,12 +405,25 @@ export function collectAdmissionStaffWaRecipients(input: {
       normalizedWa: valid ? intl : '',
       hasValidWa: valid,
     });
+    if (email) seenEmails.add(email);
   };
 
   for (const u of input.users || []) {
     if (!u || typeof u !== 'object') continue;
     if (String(u.tenantId || '').trim().toLowerCase() !== targetTenant) continue;
     if (!isActiveStaffUserStatus(u.status)) continue;
+
+    const uid = String(u.uid || u.id || '').trim();
+    const email = String(u.email || '').trim().toLowerCase();
+    const hasAuthoritativeMembership =
+      (uid && authMembershipStaffByUid.has(uid)) || (email && authMembershipStaffByEmail.has(email));
+    if (hasAuthoritativeMembership) {
+      const allowedByMembership =
+        (uid && authMembershipStaffByUid.get(uid) === true) ||
+        (email && authMembershipStaffByEmail.get(email) === true);
+      if (!allowedByMembership) continue;
+    }
+
     const roles = [u.role, ...(Array.isArray(u.additionalRoles) ? u.additionalRoles : [])];
     if (hasAdmissionStaffRole(roles)) {
       registerRecipient(u);
@@ -418,8 +448,8 @@ export function collectAdmissionStaffWaRecipients(input: {
 
 /**
  * Builds deduplicated WA targets for all active `admission_staff` plus optional
- * hotline number (bounded to maxRecipients), falling back to `defaultGroupId`
- * only when no personal or hotline WA number is available.
+ * hotline number (bounded to maxRecipients, reserving a slot for a configured hotline),
+ * falling back to `defaultGroupId` only when no personal or hotline WA number is available.
  */
 export function buildPpdbCommitteeWaTargets(input: {
   recipients: AdmissionStaffWaRecipient[];
@@ -427,31 +457,38 @@ export function buildPpdbCommitteeWaTargets(input: {
   defaultGroupId?: string | null;
   maxRecipients?: number;
 }): { targets: string[]; primaryFallbackPhone: string } {
-  const max = Math.max(1, Math.min(50, Number(input.maxRecipients || 10)));
-  const uniqueTargets: string[] = [];
-  const seen = new Set<string>();
+  const rawMax = input.maxRecipients;
+  const max =
+    typeof rawMax === 'number' && Number.isFinite(rawMax) && rawMax >= 1
+      ? Math.min(50, Math.floor(rawMax))
+      : 10;
 
+  const seenStaff = new Set<string>();
+  const allStaffValid: string[] = [];
   for (const r of input.recipients || []) {
     if (!r.hasValidWa || !isValidIntlWa(r.normalizedWa)) continue;
-    if (seen.has(r.normalizedWa)) continue;
-    seen.add(r.normalizedWa);
-    uniqueTargets.push(r.normalizedWa);
-    if (uniqueTargets.length >= max) break;
+    if (seenStaff.has(r.normalizedWa)) continue;
+    seenStaff.add(r.normalizedWa);
+    allStaffValid.push(r.normalizedWa);
   }
 
   const rawHotline = String(input.hotlineWaPhone || '').trim();
   const intlHotline = normalizeWaPhoneToIntl(rawHotline);
   const hasValidHotline = isValidIntlWa(intlHotline);
 
-  if (hasValidHotline && !seen.has(intlHotline) && uniqueTargets.length < max) {
-    seen.add(intlHotline);
+  const hotlineInTopStaff = hasValidHotline && allStaffValid.slice(0, max).includes(intlHotline);
+  const staffLimit = hasValidHotline && !hotlineInTopStaff ? Math.max(0, max - 1) : max;
+  const uniqueTargets = allStaffValid.slice(0, staffLimit);
+  if (hasValidHotline && !hotlineInTopStaff && uniqueTargets.length < max) {
     uniqueTargets.push(intlHotline);
   }
 
   const cleanGroup = String(input.defaultGroupId || '').trim();
   const targets = uniqueTargets.length > 0 ? uniqueTargets : cleanGroup ? [cleanGroup] : [];
 
-  const firstStaffWithWa = (input.recipients || []).find((r) => r.hasValidWa);
+  const firstStaffWithWa = (input.recipients || []).find(
+    (r) => r.hasValidWa && isValidIntlWa(r.normalizedWa)
+  );
   const primaryFallbackPhone = hasValidHotline
     ? rawHotline
     : firstStaffWithWa

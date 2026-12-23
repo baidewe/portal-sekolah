@@ -272,3 +272,103 @@ test('buildPpdbCommitteeWaTargets deduplicates all staff WA + optional hotline, 
   });
   assert.equal(capped.targets.length, 10);
 });
+
+test('collectAdmissionStaffWaRecipients enforces authoritative ACTIVE membership roles and rejects DISABLED/INACTIVE/PENDING statuses', () => {
+  const recipients = collectAdmissionStaffWaRecipients({
+    targetTenantId: 'school-a',
+    users: [
+      {
+        uid: 'u-stale',
+        name: 'Ex Panitia (Stale User Role)',
+        email: 'expanitia@school-a.id',
+        tenantId: 'school-a',
+        role: 'teacher',
+        additionalRoles: ['admission_staff'],
+        waNumber: '081211110001',
+        status: 'active',
+      },
+      {
+        uid: 'u-disabled-mem',
+        name: 'Disabled Membership Staff',
+        email: 'dis@school-a.id',
+        tenantId: 'school-a',
+        role: 'admission_staff',
+        waNumber: '081211110002',
+        status: 'active',
+      },
+      {
+        uid: 'u-inactive-user',
+        name: 'Inactive User Staff',
+        email: 'inact@school-a.id',
+        tenantId: 'school-a',
+        role: 'admission_staff',
+        waNumber: '081211110003',
+        status: 'inactive',
+      },
+      {
+        uid: 'u-pending-user',
+        name: 'Pending User Staff',
+        email: 'pend@school-a.id',
+        tenantId: 'school-a',
+        role: 'admission_staff',
+        waNumber: '081211110004',
+        status: 'PENDING',
+      },
+      {
+        uid: 'u-valid',
+        name: 'Active Panitia',
+        email: 'valid@school-a.id',
+        tenantId: 'school-a',
+        role: 'teacher',
+        waNumber: '081211110005',
+        status: 'active',
+      },
+    ],
+    memberships: [
+      {
+        userId: 'u-stale',
+        tenantId: 'school-a',
+        roles: ['teacher'], // admission_staff removed in membership
+        status: 'ACTIVE',
+      },
+      {
+        userId: 'u-disabled-mem',
+        tenantId: 'school-a',
+        roles: ['admission_staff'],
+        status: 'DISABLED',
+      },
+      {
+        userId: 'u-valid',
+        tenantId: 'school-a',
+        roles: ['teacher', 'admission_staff'],
+        status: 'ACTIVE',
+      },
+    ],
+  });
+
+  assert.deepEqual(
+    recipients.map((r) => r.uid),
+    ['u-valid']
+  );
+});
+
+test('buildPpdbCommitteeWaTargets always preserves configured hotlineWaPhone even when >= 10 staff have valid WA', () => {
+  const fifteenStaff = Array.from({ length: 15 }, (_, idx) => ({
+    uid: `u${idx}`,
+    name: `Staff ${String(idx).padStart(2, '0')}`,
+    email: '',
+    waNumber: `0812000000${String(idx).padStart(2, '0')}`,
+    normalizedWa: `62812000000${String(idx).padStart(2, '0')}`,
+    hasValidWa: true,
+  }));
+
+  const res = buildPpdbCommitteeWaTargets({
+    recipients: fifteenStaff,
+    hotlineWaPhone: '0855-9999-8888',
+    maxRecipients: 10,
+  });
+
+  assert.equal(res.targets.length, 10);
+  assert.ok(res.targets.includes('6285599998888'), 'hotlineWaPhone must be included in Fonnte targets under cap');
+  assert.equal(res.primaryFallbackPhone, '0855-9999-8888');
+});

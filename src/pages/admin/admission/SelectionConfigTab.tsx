@@ -44,17 +44,22 @@ export default function SelectionConfigTab() {
   const [loadingStaff, setLoadingStaff] = useState(false);
 
   useEffect(() => {
+    let cancelled = false;
     if (activeTenant?.id) {
       fetchWaves();
       fetchPpdbSettings();
-      fetchAdmissionStaff();
+      fetchAdmissionStaff(() => cancelled);
     }
+    return () => {
+      cancelled = true;
+    };
   }, [activeTenant?.id]);
 
-  const fetchAdmissionStaff = async () => {
+  const fetchAdmissionStaff = async (isCancelled: () => boolean = () => false) => {
     if (!activeTenant?.id) return;
     setLoadingStaff(true);
     try {
+      const targetTenantLower = activeTenant.id.trim().toLowerCase();
       let usersList: Array<Record<string, any>> = [];
       let membershipsList: Array<Record<string, any>> = [];
 
@@ -62,7 +67,7 @@ export default function SelectionConfigTab() {
         usersList = await virtualDatabase.getDocs('users');
         membershipsList = await virtualDatabase.getDocs(
           'tenant_memberships',
-          (m: any) => m.tenantId === activeTenant.id
+          (m: any) => String(m?.tenantId || '').trim().toLowerCase() === targetTenantLower
         );
       } else {
         const [usersSnap, memSnap] = await Promise.all([
@@ -74,6 +79,7 @@ export default function SelectionConfigTab() {
           usersSnap.docs.forEach((d) => {
             const data = d.data() as Record<string, any>;
             const uid = String(data.uid || d.id);
+            loadedUserIds.add(d.id);
             loadedUserIds.add(uid);
             usersList.push({ ...data, uid });
           });
@@ -83,9 +89,9 @@ export default function SelectionConfigTab() {
           memSnap.docs.forEach((d) => {
             const m = d.data() as Record<string, any>;
             membershipsList.push(m);
-            const mRoles = [m.role, ...(Array.isArray(m.roles) ? m.roles : [])];
+            const mRoles = [m.role, ...(Array.isArray(m.roles) ? m.roles : [])].map((r) => String(r || '').trim());
             if (
-              String(m.status || '').toUpperCase() === 'ACTIVE' &&
+              String(m.status || '').trim().toUpperCase() === 'ACTIVE' &&
               mRoles.includes('admission_staff') &&
               m.userId &&
               !loadedUserIds.has(String(m.userId))
@@ -96,7 +102,9 @@ export default function SelectionConfigTab() {
         }
         if (extraUserIds.size > 0) {
           const extraSnaps = await Promise.all(
-            Array.from(extraUserIds).map((uid) => getDoc(doc(db, 'users', uid)).catch(() => null))
+            Array.from(extraUserIds)
+              .slice(0, 50)
+              .map((uid) => getDoc(doc(db, 'users', uid)).catch(() => null))
           );
           extraSnaps.forEach((snap) => {
             if (snap && snap.exists()) {
@@ -107,6 +115,7 @@ export default function SelectionConfigTab() {
         }
       }
 
+      if (isCancelled()) return;
       const resolved = collectAdmissionStaffWaRecipients({
         targetTenantId: activeTenant.id,
         users: usersList,
@@ -114,9 +123,9 @@ export default function SelectionConfigTab() {
       });
       setStaffRecipients(resolved);
     } catch {
-      setStaffRecipients([]);
+      if (!isCancelled()) setStaffRecipients([]);
     } finally {
-      setLoadingStaff(false);
+      if (!isCancelled()) setLoadingStaff(false);
     }
   };
 
@@ -361,7 +370,7 @@ export default function SelectionConfigTab() {
               className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
             />
             <p className="text-[11px] text-gray-500 mt-1">
-              Notifikasi pendaftar baru &amp; revisi otomatis terkirim ke semua Panitia PPDB di atas. Isi kolom ini jika ingin menambahkan nomor hotline resmi atau menjadikannya tujuan utama tombol WA di bukti pendaftaran siswa.
+              Notifikasi pendaftar baru &amp; revisi otomatis terkirim ke semua Panitia PPDB di atas. Jika kolom ini dikosongkan, tombol WA pada bukti pendaftaran siswa otomatis mengarah ke Panitia PPDB pertama yang memiliki nomor WA aktif.
             </p>
           </div>
           <div>

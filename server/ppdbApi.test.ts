@@ -176,4 +176,16 @@ test('dispatchCommitteeWaNotifications sends to all committee WA targets in para
   assert.equal(emptyRes.attemptedCount, 0);
   assert.equal(emptyRes.sentCount, 0);
   assert.equal(emptyRes.anySent, false);
+
+  const dupCalled: string[] = [];
+  const dupRes = await dispatchCommitteeWaNotifications(
+    ['6281234567890', '6281234567890', ' 6281234567890 '],
+    async (target) => {
+      dupCalled.push(target);
+      return { ok: true };
+    }
+  );
+  assert.deepEqual(dupCalled, ['6281234567890']);
+  assert.equal(dupRes.attemptedCount, 1);
+  assert.equal(dupRes.sentCount, 1);
 });

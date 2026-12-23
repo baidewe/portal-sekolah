@@ -20,11 +20,11 @@
 ### 2. Auto-Resolved Multi-Committee WhatsApp (All Active `admission_staff` + Optional Hotline)
 - Add pure, shared helpers in `src/domains/admission/ppdbUtils.ts`:
   - `collectAdmissionStaffWaRecipients({ targetTenantId, users, memberships })`:
-    - Resolves all active users in `targetTenantId` holding role `'admission_staff'` via `users.role`, `users.additionalRoles`, or an `ACTIVE` `tenant_memberships` record for `targetTenantId`.
-    - Strictly excludes cross-tenant users, users with status `SUSPENDED`/`BLOCKED`/`REVOKED`/`GRADUATED`, and users whose membership for `targetTenantId` is explicitly non-active (`SUSPENDED`/`REVOKED`/`BLOCKED`).
+    - Resolves all active users in `targetTenantId` holding role `'admission_staff'` via an `ACTIVE` `tenant_memberships` record for `targetTenantId`, or (when no tenant membership record with explicit roles exists for that user) via `users.role` / `users.additionalRoles`. When an `ACTIVE` membership explicitly lists roles for `targetTenantId`, it is authoritative over stale `users` role fields.
+    - Strictly excludes cross-tenant users, users with non-active status (`SUSPENDED`/`BLOCKED`/`REVOKED`/`GRADUATED`/`DISABLED`/`INACTIVE`/`PENDING`/`REMOVED`/`ARCHIVED`/`DELETED`), and users whose membership for `targetTenantId` has any non-`ACTIVE` status.
     - Reads `waNumber` (fallback `phone`), normalizes via `normalizeWaPhoneToIntl`, validates 10–16 digits, deduplicates by `uid`/email, and returns structured metadata for both server dispatch and UI display.
   - `buildPpdbCommitteeWaTargets({ recipients, hotlineWaPhone, defaultGroupId, maxRecipients = 10 })`:
-    - Builds a deduplicated list of all valid `admission_staff` WA numbers plus optional `hotlineWaPhone` (capped at 10).
+    - Builds a deduplicated list of all valid `admission_staff` WA numbers plus optional `hotlineWaPhone` (capped at 10, reserving a slot so a configured valid `hotlineWaPhone` is never silently dropped when 10+ staff exist).
     - Falls back to `defaultGroupId` **only** when zero personal/hotline WA numbers exist.
     - Resolves `primaryFallbackPhone` as valid `hotlineWaPhone` if present, otherwise the first valid `admission_staff` WA number, for public `wa.me` fallback buttons on `PPDBLanding.tsx`.
 - Update `server/ppdbApi.ts`:
