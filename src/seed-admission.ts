@@ -22,7 +22,7 @@ export async function seedAdmissionWave() {
     documentCode: 'kk',
     isRequired: true,
     maxSizeBytes: 5242880,
-    allowedTypes: ['application/pdf', 'image/jpeg', 'image/png'],
+    allowedTypes: ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'],
     createdAt: Date.now(),
     updatedAt: Date.now()
   });
@@ -34,7 +34,7 @@ export async function seedAdmissionWave() {
     documentCode: 'ijazah',
     isRequired: true,
     maxSizeBytes: 5242880,
-    allowedTypes: ['application/pdf', 'image/jpeg', 'image/png'],
+    allowedTypes: ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'],
     createdAt: Date.now(),
     updatedAt: Date.now()
   });

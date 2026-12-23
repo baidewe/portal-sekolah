@@ -22,6 +22,13 @@ import {
   collectAdmissionStaffWaRecipients,
   buildPpdbCommitteeWaTargets,
 } from '../src/domains/admission/ppdbUtils';
+import {
+  detectPpdbFileTypeFromMagicBytes,
+  evaluateConversionEligibility,
+  buildConvertedStudentRecords,
+  buildWithdrawalPlan,
+  canSafelyDeleteUserAccount,
+} from '../src/domains/admission/ppdbLifecycleUtils';
 
 const MAX_PPDB_FILE_BYTES = 5 * 1024 * 1024; // 5 MB strict limit for KK & KTP
 
@@ -32,13 +39,6 @@ const upload = multer({
     files: 1,
   },
 });
-
-const ALLOWED_MIME_TO_EXT: Record<string, string> = {
-  'image/jpeg': 'jpg',
-  'image/png': 'png',
-  'image/webp': 'webp',
-  'application/pdf': 'pdf',
-};
 
 // Lightweight in-memory sliding-window rate limiter per IP + bucket
 const rateBuckets = new Map<string, number[]>();
@@ -626,14 +626,15 @@ export function createPpdbRouter(): Router {
           return res.status(400).json({ success: false, error: 'File dokumen wajib dilampirkan.' });
         }
 
-        const ext = ALLOWED_MIME_TO_EXT[file.mimetype];
-        if (!ext || !verifyFileMagicBytes(file.buffer, file.mimetype)) {
+        const detected = detectPpdbFileTypeFromMagicBytes(file.buffer, file.mimetype);
+        if (!detected) {
           return res.status(400).json({
             success: false,
-            error: 'Format file tidak valid. Hanya diperbolehkan foto JPG, PNG, WEBP, atau PDF asli.',
+            error: 'Format file tidak valid. Silakan unggah foto (JPG, PNG, WEBP) dari kamera/galeri atau file PDF asli.',
           });
         }
 
+        const { ext, mimeType: resolvedMime } = detected;
         const randomId = crypto.randomBytes(14).toString('hex');
         const safeRelPath = `ppdb/${tenantId}/${docType}_${Date.now()}_${randomId}.${ext}`;
         const rootDir = getUploadsRootDir();
@@ -650,7 +651,7 @@ export function createPpdbRouter(): Router {
           success: true,
           url: `/uploads/${safeRelPath}`,
           fileName: `${docType.toUpperCase()}.${ext}`,
-          mimeType: file.mimetype,
+          mimeType: resolvedMime,
           size: file.size,
         });
       } catch (err: any) {
@@ -1156,6 +1157,10 @@ export function createPpdbRouter(): Router {
 
       const applicant = JSON.parse(rows[0].data);
       const now = Date.now();
+      if (applicant.status === 'WITHDRAWN' || applicant.voucherVoidedAt) {
+        await conn.rollback();
+        return res.status(400).json({ success: false, error: 'Kupon tidak berlaku karena pendaftar telah mengundurkan diri / dibatalkan.' });
+      }
       if (!String(applicant.voucherCode || '').trim()) {
         await conn.rollback();
         return res.status(400).json({ success: false, error: 'Pendaftar ini tidak memiliki kupon manfaat aktif.' });
@@ -1206,6 +1211,561 @@ export function createPpdbRouter(): Router {
       await conn.rollback();
       console.error('[ppdb/redeem-voucher] Error:', err);
       return res.status(500).json({ success: false, error: 'Gagal memproses pengambilan kupon.' });
+    } finally {
+      conn.release();
+    }
+  });
+
+  /**
+   * 7. Panitia Confirms Re-Registration (Daftar Ulang) for a SELECTED applicant (works for both Public & Portal applicants)
+   */
+  router.post('/confirm-reregistration', async (req: Request, res: Response) => {
+    const tenantId = sanitizeTenantId(req.body?.tenantId);
+    const applicantId = sanitizeText(req.body?.applicantId, 120);
+    if (!tenantId || !applicantId) {
+      return res.status(400).json({ success: false, error: 'tenantId dan applicantId wajib diisi.' });
+    }
+
+    const access = await resolveCallerPpdbAccess(req, tenantId);
+    if (!access.ok) {
+      return res.status(access.status || 403).json({ success: false, error: access.error });
+    }
+
+    const pool = getDbPool();
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [rows] = await conn.query<RowDataPacket[]>(
+        `SELECT data FROM app_documents WHERE collection_path = 'admission_applicants' AND doc_id = ? AND tenant_id = ? FOR UPDATE`,
+        [applicantId, tenantId]
+      );
+      if (rows.length === 0) {
+        await conn.rollback();
+        return res.status(404).json({ success: false, error: 'Data pendaftar tidak ditemukan.' });
+      }
+
+      const applicant = JSON.parse(rows[0].data);
+      if (applicant.status !== 'SELECTED' && applicant.status !== 'ENROLLED') {
+        await conn.rollback();
+        return res.status(400).json({
+          success: false,
+          error: 'Daftar ulang hanya dapat dikonfirmasi untuk pendaftar berstatus Lulus (SELECTED).',
+        });
+      }
+
+      const now = Date.now();
+      applicant.status = 'ENROLLED';
+      applicant.reRegistrationStatus = 'COMPLETED';
+      applicant.publishedAt = applicant.publishedAt || now;
+      applicant.enrolledBy = access.uid;
+      applicant.updatedAt = now;
+
+      await conn.query(
+        `UPDATE app_documents SET data = ?, updated_at = ? WHERE collection_path = 'admission_applicants' AND doc_id = ? AND tenant_id = ?`,
+        [JSON.stringify(applicant), now, applicantId, tenantId]
+      );
+
+      const auditId = `aud_ppdb_rereg_${now}_${crypto.randomBytes(4).toString('hex')}`;
+      const auditDoc = {
+        id: auditId,
+        tenantId,
+        applicantId,
+        action: 'RE_REGISTRATION_COMPLETED',
+        actorId: access.uid || 'panitia',
+        reason: `Daftar ulang dikonfirmasi oleh Panitia (${access.displayName || access.uid}).`,
+        timestamp: now,
+      };
+      await conn.query(
+        `INSERT INTO app_documents (collection_path, doc_id, tenant_id, data, created_at, updated_at)
+         VALUES ('admission_audits', ?, ?, ?, ?, ?)`,
+        [auditId, tenantId, JSON.stringify(auditDoc), now, now]
+      );
+
+      await conn.commit();
+      return res.json({ success: true, status: 'ENROLLED', reRegistrationStatus: 'COMPLETED' });
+    } catch (err: any) {
+      await conn.rollback();
+      console.error('[ppdb/confirm-reregistration] Error:', err);
+      return res.status(500).json({ success: false, error: 'Gagal mengonfirmasi daftar ulang.' });
+    } finally {
+      conn.release();
+    }
+  });
+
+  /**
+   * 8. Single or Bulk Conversion of PPDB Applicants -> Active Students (works for BOTH PUBLIC_DIRECT_FORM & PORTAL_ACCOUNT)
+   */
+  router.post('/convert-to-student', async (req: Request, res: Response) => {
+    const tenantId = sanitizeTenantId(req.body?.tenantId);
+    const rawIds: string[] = Array.isArray(req.body?.applicantIds)
+      ? req.body.applicantIds
+      : req.body?.applicantId
+        ? [req.body.applicantId]
+        : [];
+    const applicantIds = Array.from(
+      new Set(rawIds.map((id) => sanitizeText(id, 120)).filter(Boolean))
+    );
+    const assignedClassName = sanitizeText(req.body?.className, 80);
+    const autoCompleteReRegistration = Boolean(req.body?.autoCompleteReRegistration);
+
+    if (!tenantId || applicantIds.length === 0) {
+      return res.status(400).json({ success: false, error: 'tenantId dan minimal 1 applicantId wajib diisi.' });
+    }
+    if (applicantIds.length > 200) {
+      return res.status(400).json({ success: false, error: 'Maksimal 200 pendaftar per sekali tarik massal.' });
+    }
+
+    const access = await resolveCallerPpdbAccess(req, tenantId);
+    if (!access.ok) {
+      return res.status(access.status || 403).json({ success: false, error: access.error });
+    }
+
+    const pool = getDbPool();
+    const results: Array<{
+      applicantId: string;
+      fullName?: string;
+      ok: boolean;
+      studentUid?: string;
+      skipped?: boolean;
+      error?: string;
+    }> = [];
+
+    for (const applicantId of applicantIds) {
+      const conn = await pool.getConnection();
+      try {
+        await conn.beginTransaction();
+        const [appRows] = await conn.query<RowDataPacket[]>(
+          `SELECT data FROM app_documents WHERE collection_path = 'admission_applicants' AND doc_id = ? AND tenant_id = ? FOR UPDATE`,
+          [applicantId, tenantId]
+        );
+        if (appRows.length === 0) {
+          await conn.rollback();
+          results.push({ applicantId, ok: false, error: 'Pendaftar tidak ditemukan.' });
+          continue;
+        }
+
+        const applicant = JSON.parse(appRows[0].data);
+        applicant.id = applicant.id || applicantId;
+
+        let existingUser: Record<string, any> | null = null;
+        const candidateUserId =
+          String(applicant.convertedStudentUid || '').trim() ||
+          (applicant.createdBy && applicant.createdBy !== 'public_ppdb' ? String(applicant.createdBy).trim() : '');
+
+        if (candidateUserId) {
+          const [uRows] = await conn.query<RowDataPacket[]>(
+            `SELECT data FROM app_documents WHERE collection_path = 'users' AND doc_id = ? LIMIT 1 FOR UPDATE`,
+            [candidateUserId]
+          );
+          if (uRows.length > 0) {
+            existingUser = JSON.parse(uRows[0].data);
+          }
+        }
+
+        const eligibility = evaluateConversionEligibility(applicant, existingUser, {
+          autoCompleteReRegistration,
+        });
+        if (!eligibility.ok) {
+          await conn.rollback();
+          results.push({
+            applicantId,
+            fullName: applicant.fullName,
+            ok: false,
+            skipped: String(eligibility.error || '').includes('sudah dikonversi'),
+            error: eligibility.error,
+          });
+          continue;
+        }
+
+        const now = Date.now();
+        const built = buildConvertedStudentRecords({
+          applicant,
+          tenantId,
+          existingUser,
+          assignedClassName,
+          actorUid: access.uid || 'panitia',
+          now,
+        });
+
+        // 1. Upsert users doc (active student)
+        await conn.query(
+          `INSERT INTO app_documents (collection_path, doc_id, tenant_id, data, created_at, updated_at)
+           VALUES ('users', ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE tenant_id = VALUES(tenant_id), data = VALUES(data), updated_at = VALUES(updated_at)`,
+          [built.studentUid, tenantId, JSON.stringify(built.userDoc), built.userDoc.createdAt || now, now]
+        );
+
+        // 2. Upsert tenant_memberships doc
+        await conn.query(
+          `INSERT INTO app_documents (collection_path, doc_id, tenant_id, data, created_at, updated_at)
+           VALUES ('tenant_memberships', ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE tenant_id = VALUES(tenant_id), data = VALUES(data), updated_at = VALUES(updated_at)`,
+          [built.membershipDocId, tenantId, JSON.stringify(built.membershipDoc), now, now]
+        );
+
+        // 3. Upsert student_academic_profiles doc
+        await conn.query(
+          `INSERT INTO app_documents (collection_path, doc_id, tenant_id, data, created_at, updated_at)
+           VALUES ('student_academic_profiles', ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE tenant_id = VALUES(tenant_id), data = VALUES(data), updated_at = VALUES(updated_at)`,
+          [built.academicProfileDocId, tenantId, JSON.stringify(built.academicProfileDoc), now, now]
+        );
+
+        // 4. Update admission_applicants doc
+        const updatedApplicant = { ...applicant, ...built.applicantPatch };
+        await conn.query(
+          `UPDATE app_documents SET data = ?, updated_at = ? WHERE collection_path = 'admission_applicants' AND doc_id = ? AND tenant_id = ?`,
+          [JSON.stringify(updatedApplicant), now, applicantId, tenantId]
+        );
+
+        // 5. Audit trail
+        const auditId = `aud_ppdb_conv_${now}_${crypto.randomBytes(4).toString('hex')}`;
+        const auditDoc = {
+          id: auditId,
+          tenantId,
+          applicantId,
+          action: 'CONVERSION_COMPLETED',
+          actorId: access.uid || 'panitia',
+          reason: `Berhasil ditarik menjadi Siswa Aktif (UID: ${built.studentUid}${assignedClassName ? `, Kelas: ${assignedClassName}` : ''}) oleh ${access.displayName || access.uid}.`,
+          timestamp: now,
+        };
+        await conn.query(
+          `INSERT INTO app_documents (collection_path, doc_id, tenant_id, data, created_at, updated_at)
+           VALUES ('admission_audits', ?, ?, ?, ?, ?)`,
+          [auditId, tenantId, JSON.stringify(auditDoc), now, now]
+        );
+
+        await conn.commit();
+        results.push({
+          applicantId,
+          fullName: applicant.fullName,
+          ok: true,
+          studentUid: built.studentUid,
+        });
+      } catch (err: any) {
+        await conn.rollback();
+        console.error('[ppdb/convert-to-student] Error:', err);
+        results.push({ applicantId, ok: false, error: err?.message || 'Gagal mengonversi pendaftar.' });
+      } finally {
+        conn.release();
+      }
+    }
+
+    const convertedCount = results.filter((r) => r.ok).length;
+    const skippedCount = results.filter((r) => r.skipped).length;
+    const failedCount = results.filter((r) => !r.ok && !r.skipped).length;
+
+    if (applicantIds.length === 1 && convertedCount === 0) {
+      return res.status(400).json({
+        success: false,
+        error: results[0]?.error || 'Gagal mengonversi pendaftar menjadi siswa.',
+        results,
+      });
+    }
+
+    return res.json({
+      success: true,
+      convertedCount,
+      skippedCount,
+      failedCount,
+      studentUid: results[0]?.studentUid,
+      results,
+    });
+  });
+
+  /**
+   * 9. Withdraw / Cancel Accepted or Enrolled Applicant (WITHDRAWN) with Safe Student Data Rollback
+   */
+  router.post('/withdraw', async (req: Request, res: Response) => {
+    const tenantId = sanitizeTenantId(req.body?.tenantId);
+    const applicantId = sanitizeText(req.body?.applicantId, 120);
+    const reason = sanitizeText(req.body?.reason, 400);
+    const studentDataAction: 'delete' | 'deactivate' =
+      req.body?.studentDataAction === 'deactivate' ? 'deactivate' : 'delete';
+
+    if (!tenantId || !applicantId) {
+      return res.status(400).json({ success: false, error: 'tenantId dan applicantId wajib diisi.' });
+    }
+    if (!reason || reason.length < 3) {
+      return res.status(400).json({ success: false, error: 'Alasan pembatalan / pengunduran diri wajib diisi.' });
+    }
+
+    const access = await resolveCallerPpdbAccess(req, tenantId);
+    if (!access.ok) {
+      return res.status(access.status || 403).json({ success: false, error: access.error });
+    }
+
+    const pool = getDbPool();
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [appRows] = await conn.query<RowDataPacket[]>(
+        `SELECT data FROM app_documents WHERE collection_path = 'admission_applicants' AND doc_id = ? AND tenant_id = ? FOR UPDATE`,
+        [applicantId, tenantId]
+      );
+      if (appRows.length === 0) {
+        await conn.rollback();
+        return res.status(404).json({ success: false, error: 'Data pendaftar tidak ditemukan.' });
+      }
+
+      const applicant = JSON.parse(appRows[0].data);
+      applicant.id = applicant.id || applicantId;
+
+      const candidateStudentUid =
+        String(applicant.convertedStudentUid || '').trim() ||
+        (applicant.createdBy && applicant.createdBy !== 'public_ppdb' ? String(applicant.createdBy).trim() : '');
+
+      let existingUser: Record<string, any> | null = null;
+      if (candidateStudentUid) {
+        const [uRows] = await conn.query<RowDataPacket[]>(
+          `SELECT data FROM app_documents WHERE collection_path = 'users' AND doc_id = ? LIMIT 1 FOR UPDATE`,
+          [candidateStudentUid]
+        );
+        if (uRows.length > 0) {
+          existingUser = JSON.parse(uRows[0].data);
+        }
+      }
+
+      const now = Date.now();
+      const plan = buildWithdrawalPlan({
+        applicant,
+        existingUser,
+        reason,
+        actorUid: access.uid || 'panitia',
+        actorName: access.displayName || access.uid || 'Panitia PPDB',
+        studentDataAction,
+        now,
+      });
+
+      // 1. Update applicant status -> WITHDRAWN (+ void voucher & free quota)
+      await conn.query(
+        `UPDATE app_documents SET data = ?, updated_at = ? WHERE collection_path = 'admission_applicants' AND doc_id = ? AND tenant_id = ?`,
+        [JSON.stringify(plan.applicantPatch), now, applicantId, tenantId]
+      );
+
+      // 2. Rollback student data if previously converted
+      if (plan.targetStudentUid) {
+        if (plan.studentAction === 'delete') {
+          await conn.query(
+            `DELETE FROM app_documents WHERE collection_path = 'users' AND doc_id = ?`,
+            [plan.targetStudentUid]
+          );
+          await conn.query(
+            `DELETE FROM app_documents WHERE collection_path = 'tenant_memberships' AND tenant_id = ? AND (doc_id = ? OR JSON_UNQUOTE(JSON_EXTRACT(data, '$.userId')) = ?)`,
+            [tenantId, `mem_${tenantId}_${plan.targetStudentUid}`.slice(0, 190), plan.targetStudentUid]
+          );
+          await conn.query(
+            `DELETE FROM app_documents WHERE collection_path = 'student_academic_profiles' AND (doc_id = ? OR JSON_UNQUOTE(JSON_EXTRACT(data, '$.userId')) = ?)`,
+            [`sap_${plan.targetStudentUid}`.slice(0, 190), plan.targetStudentUid]
+          );
+        } else if (plan.studentAction === 'deactivate' && plan.deactivatedUserPatch) {
+          await conn.query(
+            `UPDATE app_documents SET data = ?, updated_at = ? WHERE collection_path = 'users' AND doc_id = ?`,
+            [JSON.stringify(plan.deactivatedUserPatch), now, plan.targetStudentUid]
+          );
+          // Mark academic profile withdrawn
+          const [profRows] = await conn.query<RowDataPacket[]>(
+            `SELECT doc_id, data FROM app_documents WHERE collection_path = 'student_academic_profiles' AND (doc_id = ? OR JSON_UNQUOTE(JSON_EXTRACT(data, '$.userId')) = ?)`,
+            [`sap_${plan.targetStudentUid}`.slice(0, 190), plan.targetStudentUid]
+          );
+          for (const pr of profRows) {
+            try {
+              const pObj = JSON.parse(pr.data);
+              pObj.status = 'withdrawn';
+              delete pObj.className;
+              pObj.updatedAt = now;
+              await conn.query(
+                `UPDATE app_documents SET data = ?, updated_at = ? WHERE collection_path = 'student_academic_profiles' AND doc_id = ?`,
+                [JSON.stringify(pObj), now, pr.doc_id]
+              );
+            } catch {
+              // ignore
+            }
+          }
+          // Disable tenant membership
+          const [memRows] = await conn.query<RowDataPacket[]>(
+            `SELECT doc_id, data FROM app_documents WHERE collection_path = 'tenant_memberships' AND tenant_id = ? AND (doc_id = ? OR JSON_UNQUOTE(JSON_EXTRACT(data, '$.userId')) = ?)`,
+            [tenantId, `mem_${tenantId}_${plan.targetStudentUid}`.slice(0, 190), plan.targetStudentUid]
+          );
+          for (const mr of memRows) {
+            try {
+              const mObj = JSON.parse(mr.data);
+              mObj.status = 'disabled';
+              mObj.updatedAt = now;
+              await conn.query(
+                `UPDATE app_documents SET data = ?, updated_at = ? WHERE collection_path = 'tenant_memberships' AND doc_id = ?`,
+                [JSON.stringify(mObj), now, mr.doc_id]
+              );
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }
+
+      // 3. Cancel any unpaid ADM-* invoices linked to this applicant
+      const [invRows] = await conn.query<RowDataPacket[]>(
+        `SELECT doc_id, data FROM app_documents WHERE collection_path = 'finance_invoices' AND tenant_id = ?`,
+        [tenantId]
+      );
+      for (const ir of invRows) {
+        try {
+          const inv = JSON.parse(ir.data);
+          const isMatch =
+            String(inv.invoiceNumber || '').startsWith('ADM-') &&
+            inv.status === 'unpaid' &&
+            (inv.applicantId === applicantId ||
+              inv.studentId === applicantId ||
+              (plan.targetStudentUid && inv.studentId === plan.targetStudentUid));
+          if (isMatch) {
+            inv.status = 'cancelled';
+            inv.cancelledReason = `PPDB Dibatalkan: ${reason}`;
+            inv.updatedAt = now;
+            await conn.query(
+              `UPDATE app_documents SET data = ?, updated_at = ? WHERE collection_path = 'finance_invoices' AND doc_id = ?`,
+              [JSON.stringify(inv), now, ir.doc_id]
+            );
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      // 4. Write immutable audit entry
+      const auditId = `aud_ppdb_wdr_${now}_${crypto.randomBytes(4).toString('hex')}`;
+      const actionNote =
+        plan.studentAction === 'delete'
+          ? 'Data akun siswa dihapus.'
+          : plan.studentAction === 'deactivate'
+            ? 'Akun siswa dinonaktifkan (withdrawn).'
+            : 'Belum dikonversi ke data siswa.';
+      const auditDoc = {
+        id: auditId,
+        tenantId,
+        applicantId,
+        action: 'APPLICANT_WITHDRAWN',
+        actorId: access.uid || 'panitia',
+        reason: `Mengundurkan diri / dibatalkan: ${reason}. ${actionNote}${plan.voidedVoucher ? ' Kupon manfaat dihanguskan.' : ''}`,
+        timestamp: now,
+      };
+      await conn.query(
+        `INSERT INTO app_documents (collection_path, doc_id, tenant_id, data, created_at, updated_at)
+         VALUES ('admission_audits', ?, ?, ?, ?, ?)`,
+        [auditId, tenantId, JSON.stringify(auditDoc), now, now]
+      );
+
+      await conn.commit();
+      return res.json({
+        success: true,
+        status: 'WITHDRAWN',
+        studentAction: plan.studentAction,
+        voidedVoucher: plan.voidedVoucher,
+      });
+    } catch (err: any) {
+      await conn.rollback();
+      console.error('[ppdb/withdraw] Error:', err);
+      return res.status(500).json({ success: false, error: 'Gagal memproses pembatalan pendaftar.' });
+    } finally {
+      conn.release();
+    }
+  });
+
+  /**
+   * 10. Permanently Delete Applicant Record (for duplicate/fake/withdrawn entries) + Safe Cleanup of PPDB Student Data & Uploaded Files
+   */
+  router.post('/delete-applicant', async (req: Request, res: Response) => {
+    const tenantId = sanitizeTenantId(req.body?.tenantId);
+    const applicantId = sanitizeText(req.body?.applicantId, 120);
+    if (!tenantId || !applicantId) {
+      return res.status(400).json({ success: false, error: 'tenantId dan applicantId wajib diisi.' });
+    }
+
+    const access = await resolveCallerPpdbAccess(req, tenantId);
+    if (!access.ok) {
+      return res.status(access.status || 403).json({ success: false, error: access.error });
+    }
+
+    const pool = getDbPool();
+    const conn = await pool.getConnection();
+    const filesToRemove: string[] = [];
+
+    try {
+      await conn.beginTransaction();
+      const [appRows] = await conn.query<RowDataPacket[]>(
+        `SELECT data FROM app_documents WHERE collection_path = 'admission_applicants' AND doc_id = ? AND tenant_id = ? FOR UPDATE`,
+        [applicantId, tenantId]
+      );
+      if (appRows.length === 0) {
+        await conn.rollback();
+        return res.status(404).json({ success: false, error: 'Data pendaftar tidak ditemukan.' });
+      }
+
+      const applicant = JSON.parse(appRows[0].data);
+      const targetStudentUid = String(applicant.convertedStudentUid || '').trim();
+
+      // If applicant was converted, clean up pure PPDB student account safely
+      if (targetStudentUid) {
+        const [uRows] = await conn.query<RowDataPacket[]>(
+          `SELECT data FROM app_documents WHERE collection_path = 'users' AND doc_id = ? LIMIT 1 FOR UPDATE`,
+          [targetStudentUid]
+        );
+        const existingUser = uRows.length > 0 ? JSON.parse(uRows[0].data) : null;
+        if (!existingUser || canSafelyDeleteUserAccount(existingUser)) {
+          await conn.query(`DELETE FROM app_documents WHERE collection_path = 'users' AND doc_id = ?`, [targetStudentUid]);
+          await conn.query(
+            `DELETE FROM app_documents WHERE collection_path = 'tenant_memberships' AND tenant_id = ? AND (doc_id = ? OR JSON_UNQUOTE(JSON_EXTRACT(data, '$.userId')) = ?)`,
+            [tenantId, `mem_${tenantId}_${targetStudentUid}`.slice(0, 190), targetStudentUid]
+          );
+          await conn.query(
+            `DELETE FROM app_documents WHERE collection_path = 'student_academic_profiles' AND (doc_id = ? OR JSON_UNQUOTE(JSON_EXTRACT(data, '$.userId')) = ?)`,
+            [`sap_${targetStudentUid}`.slice(0, 190), targetStudentUid]
+          );
+        }
+      }
+
+      // Collect uploaded KK & KTP file paths for post-commit cleanup
+      const expectedPrefix = `/uploads/ppdb/${tenantId}/`;
+      for (const rawUrl of [applicant.kkUrl, applicant.ktpUrl]) {
+        if (typeof rawUrl === 'string' && rawUrl.startsWith(expectedPrefix)) {
+          filesToRemove.push(rawUrl.slice('/uploads/'.length));
+        }
+      }
+
+      // Delete admission documents, audits, and applicant record
+      await conn.query(
+        `DELETE FROM app_documents WHERE collection_path = 'admission_documents' AND tenant_id = ? AND JSON_UNQUOTE(JSON_EXTRACT(data, '$.applicantId')) = ?`,
+        [tenantId, applicantId]
+      );
+      await conn.query(
+        `DELETE FROM app_documents WHERE collection_path = 'admission_audits' AND tenant_id = ? AND JSON_UNQUOTE(JSON_EXTRACT(data, '$.applicantId')) = ?`,
+        [tenantId, applicantId]
+      );
+      await conn.query(
+        `DELETE FROM app_documents WHERE collection_path = 'admission_applicants' AND doc_id = ? AND tenant_id = ?`,
+        [applicantId, tenantId]
+      );
+
+      await conn.commit();
+
+      // Best-effort cleanup of KK/KTP files on disk inside uploads/ppdb/<tenantId>/
+      const rootDir = getUploadsRootDir();
+      const tenantUploadDir = path.resolve(rootDir, 'ppdb', tenantId);
+      for (const relPath of filesToRemove) {
+        try {
+          const full = path.resolve(rootDir, relPath);
+          if (full.startsWith(tenantUploadDir) && fs.existsSync(full)) {
+            fs.unlinkSync(full);
+          }
+        } catch {
+          // non-blocking file cleanup
+        }
+      }
+
+      return res.json({ success: true, deletedApplicantId: applicantId });
+    } catch (err: any) {
+      await conn.rollback();
+      console.error('[ppdb/delete-applicant] Error:', err);
+      return res.status(500).json({ success: false, error: 'Gagal menghapus data pendaftar.' });
     } finally {
       conn.release();
     }
