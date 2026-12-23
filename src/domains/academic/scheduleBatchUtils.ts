@@ -373,3 +373,103 @@ export function buildBulkClassNameTargets(uids: Array<string | null | undefined>
   }
   return clean;
 }
+
+const ROMAN_GRADE_MAP: Record<string, number> = {
+  XII: 12,
+  XI: 11,
+  X: 10,
+  IX: 9,
+  VIII: 8,
+  VII: 7,
+  VI: 6,
+  V: 5,
+  IV: 4,
+  III: 3,
+  II: 2,
+  I: 1,
+};
+
+function parseClassSortParts(rawName: unknown): { grade: number; suffix: string; full: string } {
+  const full = String(rawName || '').trim();
+  const stripped = full.replace(/^kelas\s+/i, '').trim();
+
+  // 1. Arabic numeric grade (e.g. 1A, 7A, 10-1, 11-IPA, 12 IPS)
+  const numMatch = stripped.match(/^(\d{1,2})(?=$|[\s\-_/.A-Za-z])(.*)$/);
+  if (numMatch) {
+    const grade = Number(numMatch[1]);
+    const suffix = numMatch[2].replace(/^[\s\-_/.]+/, '').trim();
+    if (Number.isFinite(grade) && grade > 0) {
+      return { grade, suffix, full };
+    }
+  }
+
+  // 2. Roman numeral grade (longest first so XII/XI aren't matched as X; avoids matching 'IPA' as 'I')
+  const romanMatch = stripped.match(/^(XII|XI|IX|VIII|VII|VI|IV|III|II|X|V|I)(?:($|[\s\-_/.0-9].*)|([A-Z])$)/i);
+  if (romanMatch) {
+    const token = romanMatch[1].toUpperCase();
+    const grade = ROMAN_GRADE_MAP[token];
+    const rawSuffix = romanMatch[2] ?? romanMatch[3] ?? '';
+    const suffix = rawSuffix.replace(/^[\s\-_/.]+/, '').trim();
+    if (grade) {
+      return { grade, suffix, full };
+    }
+  }
+
+  return { grade: Number.POSITIVE_INFINITY, suffix: stripped, full };
+}
+
+/**
+ * Natural Indonesian school class comparator: orders X/10 before XI/11 before XII/12,
+ * VII/7 before VIII/8 before IX/9, and sub-classes naturally (10-1, 10-2, 10-10; IPA before IPS).
+ */
+export function compareSchoolClassNames(a: unknown, b: unknown): number {
+  const pa = parseClassSortParts(a);
+  const pb = parseClassSortParts(b);
+  if (pa.grade !== pb.grade) return pa.grade - pb.grade;
+  const suffixCmp = pa.suffix.localeCompare(pb.suffix, 'id', { numeric: true, sensitivity: 'base' });
+  if (suffixCmp !== 0) return suffixCmp;
+  return pa.full.localeCompare(pb.full, 'id', { numeric: true, sensitivity: 'base' });
+}
+
+export function sortSchoolClassNames(classes: string[] | null | undefined): string[] {
+  if (!Array.isArray(classes)) return [];
+  return [...classes].sort(compareSchoolClassNames);
+}
+
+function teacherCodeToRank(code: unknown): number {
+  const clean = String(code || '').trim().toUpperCase();
+  if (!clean || !/^[A-Z]+$/.test(clean)) return Number.POSITIVE_INFINITY;
+  let rank = 0;
+  for (let i = 0; i < clean.length; i++) {
+    rank = rank * 26 + (clean.charCodeAt(i) - 64);
+  }
+  return rank;
+}
+
+/**
+ * Sorts Rest Area blocks cleanly by:
+ * 1. Class level (X/10 -> XI/11 -> XII/12)
+ * 2. Teacher code (A -> B -> ... -> Z -> AA)
+ * 3. Numeric subject code (1 -> 2 -> ... -> 20)
+ */
+export function sortRestAreaItems<T extends Record<string, any>>(
+  items: T[] | null | undefined,
+  teacherCodes: Record<string, string>,
+  subjectCodes: Record<string, number>
+): T[] {
+  if (!Array.isArray(items)) return [];
+  return [...items].sort((a, b) => {
+    const classCmp = compareSchoolClassNames(a?.className, b?.className);
+    if (classCmp !== 0) return classCmp;
+
+    const tRankA = teacherCodeToRank(teacherCodes[String(a?.teacherId || '')]);
+    const tRankB = teacherCodeToRank(teacherCodes[String(b?.teacherId || '')]);
+    if (tRankA !== tRankB) return tRankA - tRankB;
+
+    const sCodeA = subjectCodes[String(a?.subject || '')] ?? Number.POSITIVE_INFINITY;
+    const sCodeB = subjectCodes[String(b?.subject || '')] ?? Number.POSITIVE_INFINITY;
+    if (sCodeA !== sCodeB) return sCodeA - sCodeB;
+
+    return String(a?.id || '').localeCompare(String(b?.id || ''));
+  });
+}

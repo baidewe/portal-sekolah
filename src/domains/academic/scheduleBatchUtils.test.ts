@@ -8,6 +8,8 @@ import {
   canShareTeacherSlot,
   cleanupOrphanCombinedGroups,
   attachCombinedMetadataToSchedules,
+  sortSchoolClassNames,
+  sortRestAreaItems,
 } from './scheduleBatchUtils';
 
 test('buildReplaceSchedulesPlan deletes only matching tenant+year schedules and prepares sanitized new records', () => {
@@ -258,4 +260,52 @@ test('buildReplaceSchedulesPlan preserves clean combinedGroupId and combinedNote
   assert.equal(plan.createPayloads[0].combinedNote, 'Ruang Aula');
   assert.equal(plan.createPayloads[1].combinedGroupId, undefined);
   assert.equal(plan.createPayloads[1].combinedNote, undefined);
+});
+
+test('sortSchoolClassNames orders Roman and numeric grades naturally from lowest to highest', () => {
+  assert.deepEqual(
+    sortSchoolClassNames(['XI-IPA', 'XI-IPS', 'XII-IPA', 'XII-IPS', 'X']),
+    ['X', 'XI-IPA', 'XI-IPS', 'XII-IPA', 'XII-IPS']
+  );
+  assert.deepEqual(
+    sortSchoolClassNames(['12-IPA', '10-2', '10-10', '10-1', '11-IPS', '11-IPA']),
+    ['10-1', '10-2', '10-10', '11-IPA', '11-IPS', '12-IPA']
+  );
+  assert.deepEqual(
+    sortSchoolClassNames(['IX-A', 'VII-B', 'VIII-A', 'VII-A']),
+    ['VII-A', 'VII-B', 'VIII-A', 'IX-A']
+  );
+  assert.deepEqual(
+    sortSchoolClassNames(['9B', '7A', '10A', '8C', '2A']),
+    ['2A', '7A', '8C', '9B', '10A']
+  );
+});
+
+test('sortRestAreaItems sorts by class level, then teacher code (A..Z..AA), then numeric subject code', () => {
+  const teacherCodes: Record<string, string> = {
+    t1: 'A',
+    t2: 'B',
+    t27: 'AA',
+    t3: 'G',
+  };
+  const subjectCodes: Record<string, number> = {
+    ASWAJA: 1,
+    EKONOMI: 6,
+    PAI: 15,
+    FISIKA: 2,
+  };
+  const items = [
+    { id: '1', className: 'XII-IPS', teacherId: 't1', subject: 'ASWAJA' },
+    { id: '2', className: 'X', teacherId: 't27', subject: 'ASWAJA' },
+    { id: '3', className: 'X', teacherId: 't1', subject: 'PAI' },
+    { id: '4', className: 'X', teacherId: 't1', subject: 'FISIKA' },
+    { id: '5', className: 'XI-IPA', teacherId: 't3', subject: 'EKONOMI' },
+    { id: '6', className: 'X', teacherId: 't2', subject: 'ASWAJA' },
+  ];
+
+  const sorted = sortRestAreaItems(items, teacherCodes, subjectCodes);
+  assert.deepEqual(
+    sorted.map((i) => `${i.className}|${teacherCodes[i.teacherId]}${subjectCodes[i.subject]}`),
+    ['X|A2', 'X|A15', 'X|B1', 'X|AA1', 'XI-IPA|G6', 'XII-IPS|A1']
+  );
 });

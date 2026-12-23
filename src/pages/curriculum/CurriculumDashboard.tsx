@@ -18,6 +18,8 @@ import {
   canShareTeacherSlot,
   cleanupOrphanCombinedGroups,
   attachCombinedMetadataToSchedules,
+  sortSchoolClassNames,
+  sortRestAreaItems,
   ScheduleRestAreaItem,
 } from '../../domains/academic/scheduleBatchUtils';
 import { generateSchedule } from '../../lib/scheduleGenerator';
@@ -2229,11 +2231,13 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
   const [draggedItem, setDraggedItem] = useState<any>(null);
   const [dragWarning, setDragWarning] = useState<string>('');
   const [dragInfo, setDragInfo] = useState<string>('');
+  const [restAreaClassFilter, setRestAreaClassFilter] = useState<string>('ALL');
   const [printTimeMode, setPrintTimeMode] = useState<'auto' | 'normal' | 'special'>('auto');
   const hasUserEditedRef = useRef(false);
   const rawLoadedScheduleRef = useRef<any[]>([]);
   const unplacedCount = restAreaItems.length;
-  const isReady = classes.length > 0 && teachers.length > 0 && loads.length > 0;
+  const sortedClasses = sortSchoolClassNames(classes);
+  const isReady = sortedClasses.length > 0 && teachers.length > 0 && loads.length > 0;
   const isManualEmptyTemplate = schedule.length === 0 && restAreaItems.length > 0;
 
   const combinedGroupClassesMap: Record<string, string[]> = {};
@@ -2485,6 +2489,27 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
   activeTeachers.forEach((t: any, index: number) => {
      teacherCodes[t.uid] = getTeacherCode(index);
   });
+
+  const sortedRestAreaItems = sortRestAreaItems(restAreaItems, teacherCodes, subjectCodes);
+  const restAreaGroupsByClass: Array<{ className: string; items: any[] }> = [];
+  const restAreaGroupMap = new Map<string, any[]>();
+  sortedRestAreaItems.forEach((item) => {
+    const cls = String(item.className || 'Lainnya');
+    if (!restAreaGroupMap.has(cls)) {
+      const bucket: any[] = [];
+      restAreaGroupMap.set(cls, bucket);
+      restAreaGroupsByClass.push({ className: cls, items: bucket });
+    }
+    restAreaGroupMap.get(cls)!.push(item);
+  });
+  const effectiveRestAreaFilter =
+    restAreaClassFilter !== 'ALL' && restAreaGroupMap.has(restAreaClassFilter)
+      ? restAreaClassFilter
+      : 'ALL';
+  const visibleRestAreaGroups =
+    effectiveRestAreaFilter === 'ALL'
+      ? restAreaGroupsByClass
+      : restAreaGroupsByClass.filter((g) => g.className === effectiveRestAreaFilter);
 
   const handleGenerate = () => {
     if (isReadOnly) {
@@ -2785,45 +2810,92 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
             )}
 
             <div className="bg-blue-50 p-4 border-2 border-dashed border-blue-300 rounded-xl mb-8">
-              <h6 className="font-bold text-blue-900 mb-2 flex items-center flex-wrap gap-2">
-                <span className="inline-flex items-center">
-                  <Settings className="w-4 h-4 mr-2" /> Rest Area (Drag jadwal ke matriks untuk menyusun atau tarik ke sini untuk mengosongkan slot)
-                </span>
-                {restAreaItems.length > 0 && (
-                  <span className="px-2.5 py-0.5 text-xs rounded-full bg-amber-100 text-amber-800 border border-amber-300 font-bold">
-                    {restAreaItems.length} JP belum terdistribusi
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+                <h6 className="font-bold text-blue-900 flex items-center flex-wrap gap-2">
+                  <span className="inline-flex items-center">
+                    <Settings className="w-4 h-4 mr-2" /> Rest Area (Terurut otomatis: Kelas → Kode Guru → Kode Mapel)
                   </span>
+                  {restAreaItems.length > 0 && (
+                    <span className="px-2.5 py-0.5 text-xs rounded-full bg-amber-100 text-amber-800 border border-amber-300 font-bold">
+                      {restAreaItems.length} JP belum terdistribusi
+                    </span>
+                  )}
+                </h6>
+                {restAreaGroupsByClass.length > 1 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setRestAreaClassFilter('ALL')}
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
+                        effectiveRestAreaFilter === 'ALL'
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-white text-blue-800 border-blue-200 hover:bg-blue-100'
+                      }`}
+                    >
+                      Semua ({restAreaItems.length})
+                    </button>
+                    {restAreaGroupsByClass.map((group) => (
+                      <button
+                        key={group.className}
+                        type="button"
+                        onClick={() => setRestAreaClassFilter(group.className)}
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
+                          effectiveRestAreaFilter === group.className
+                            ? 'bg-blue-600 text-white border-blue-600'
+                            : 'bg-white text-blue-800 border-blue-200 hover:bg-blue-100'
+                        }`}
+                      >
+                        {group.className} ({group.items.length})
+                      </button>
+                    ))}
+                  </div>
                 )}
-              </h6>
+              </div>
               <div 
-                className="flex flex-wrap items-start content-start gap-2 min-h-[120px] max-h-[300px] overflow-y-auto bg-white p-3 rounded-lg border border-blue-100"
+                className="min-h-[120px] max-h-[340px] overflow-y-auto bg-white p-3 rounded-lg border border-blue-100 space-y-2.5"
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={handleDropToRestArea}
               >
-                {restAreaItems.map(item => {
-                   const isCombined = Boolean(item.combinedGroupId);
-                   return (
-                   <div 
-                     key={item.id} 
-                     draggable={!isReadOnly}
-                     title={buildItemTooltip(item)}
-                     onDragStart={(e) => handleDragStart(e, item, 'restArea')} 
-                     className={`px-3 py-1.5 rounded cursor-move text-xs font-bold shadow-sm inline-flex items-center gap-1.5 ${
-                       isCombined
-                         ? 'bg-indigo-50 border-2 border-indigo-500 text-indigo-800'
-                         : 'bg-white border-2 border-blue-500 text-blue-800'
-                     }`}
-                   >
-                     <span>{item.className} | {teacherCodes[item.teacherId] || '?'}{subjectCodes[item.subject] || '?'}</span>
-                     {isCombined && (
-                       <span className="px-1 py-0.5 text-[10px] leading-none rounded bg-indigo-600 text-white font-bold">
-                         Gab
-                       </span>
-                     )}
-                   </div>
-                   );
-                })}
-                {restAreaItems.length === 0 && <span className="text-gray-400 text-sm italic w-full flex items-center justify-center">Kosong. Tarik blok jadwal ke area ini...</span>}
+                {visibleRestAreaGroups.map((group) => (
+                  <div key={group.className} className="flex flex-col sm:flex-row sm:items-start gap-2 pb-2.5 last:pb-0 border-b last:border-b-0 border-slate-100">
+                    <div className="sm:w-24 shrink-0 pt-0.5">
+                      <span className="inline-flex items-center px-2.5 py-1 rounded-md text-xs font-extrabold bg-slate-100 text-slate-800 border border-slate-200">
+                        {group.className}
+                        <span className="ml-1 text-[10px] font-semibold text-slate-500">({group.items.length})</span>
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-start content-start gap-2 flex-1">
+                      {group.items.map(item => {
+                        const isCombined = Boolean(item.combinedGroupId);
+                        return (
+                        <div 
+                          key={item.id} 
+                          draggable={!isReadOnly}
+                          title={buildItemTooltip(item)}
+                          onDragStart={(e) => handleDragStart(e, item, 'restArea')} 
+                          className={`px-3 py-1.5 rounded cursor-move text-xs font-bold shadow-sm inline-flex items-center gap-1.5 ${
+                            isCombined
+                              ? 'bg-indigo-50 border-2 border-indigo-500 text-indigo-800'
+                              : 'bg-white border-2 border-blue-500 text-blue-800'
+                          }`}
+                        >
+                          <span>{item.className} | {teacherCodes[item.teacherId] || '?'}{subjectCodes[item.subject] || '?'}</span>
+                          {isCombined && (
+                            <span className="px-1 py-0.5 text-[10px] leading-none rounded bg-indigo-600 text-white font-bold">
+                              Gab
+                            </span>
+                          )}
+                        </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+                {restAreaItems.length === 0 && (
+                  <div className="min-h-[96px] flex items-center justify-center text-gray-400 text-sm italic">
+                    Kosong. Tarik blok jadwal ke area ini...
+                  </div>
+                )}
               </div>
             </div>
 
@@ -2856,7 +2928,7 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                       <thead>
                         <tr className="bg-green-100 text-green-900">
                           <th className="border border-gray-300 p-2 w-12">JAM</th>
-                          {classes.map((cls: string) => (
+                          {sortedClasses.map((cls: string) => (
                             <th key={cls} className="border border-gray-300 p-2">{cls}</th>
                           ))}
                         </tr>
@@ -2874,7 +2946,7 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                             <React.Fragment key={p}>
                               <tr>
                                 <td className="border border-gray-300 p-2 font-bold bg-gray-50">{p + 1}</td>
-                                {classes.map((cls: string) => { 
+                                {sortedClasses.map((cls: string) => { 
                                   const item = schedule.find((s: any) => s.className === cls && s.dayIndex === d && s.periodIndex === p);
                                   const isCombined = Boolean(item?.combinedGroupId);
                                   return (
@@ -2911,7 +2983,7 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                               </tr>
                               {(isBreak || isBreak2) && (
                                 <tr>
-                                  <td colSpan={classes.length + 1} className="bg-orange-100 text-orange-800 font-bold py-1 border border-gray-300 tracking-widest text-center">
+                                  <td colSpan={sortedClasses.length + 1} className="bg-orange-100 text-orange-800 font-bold py-1 border border-gray-300 tracking-widest text-center">
                                     ISTIRAHAT
                                   </td>
                                 </tr>
@@ -3002,7 +3074,7 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                           <thead>
                             <tr className="bg-green-100 border-b border-black">
                               <th className="border-r border-black p-0.5 w-5">JAM</th>
-                              {classes.map((cls) => (
+                              {sortedClasses.map((cls) => (
                                 <th key={cls} className="border-r border-black p-0.5 last:border-r-0">{cls}</th>
                               ))}
                             </tr>
@@ -3021,7 +3093,7 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                                 <React.Fragment key={p}>
                                   <tr>
                                     <td className="border border-black p-0.5 font-bold">{p + 1}</td>
-                                    {classes.map((cls) => { 
+                                    {sortedClasses.map((cls) => { 
                                       const item = schedule.find((s) => s.className === cls && s.dayIndex === d && s.periodIndex === p);
                                       return (
                                         <td key={cls} className="border border-black p-0.5 font-bold">
@@ -3036,7 +3108,7 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                                   </tr>
                                   {(isBreak || isBreak2) && (
                                     <tr>
-                                      <td colSpan={classes.length + 1} className="bg-yellow-100 font-bold py-0.5 border border-black text-center text-[9px] tracking-widest italic">
+                                      <td colSpan={sortedClasses.length + 1} className="bg-yellow-100 font-bold py-0.5 border border-black text-center text-[9px] tracking-widest italic">
                                         ISTIRAHAT
                                       </td>
                                     </tr>
