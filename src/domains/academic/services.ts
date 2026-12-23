@@ -7,7 +7,9 @@ import {
 import { FirestoreRepository } from './repositories';
 import { GenericAcademicService } from './coreServices';
 import { Result } from '../../foundation/core/Result';
-import { deleteField } from 'firebase/firestore';
+import { collection, deleteField, doc, writeBatch } from 'firebase/firestore';
+import { db } from '../../lib/firebase';
+import { buildReplaceSchedulesPlan, buildBulkClassNameTargets } from './scheduleBatchUtils';
 
 // Repositories
 const classesRepo = new FirestoreRepository<AcademicClass>('classes');
@@ -132,7 +134,7 @@ export const updateAcademicCalendar = (
   return curriculumCalendarService.updateResult(docId, payload);
 };
 
-// Batch operations (Tenant & Academic-Year Scoped — NEVER wipes other years or other tenants!)
+// Batch operations (Tenant & Academic-Year Scoped, Single Atomic Batch Request — prevents HTTP 508 on cPanel!)
 export const replaceAllSchedules = async (
   newSchedules: AcademicSchedule[],
   options?: { tenantId?: string; academicYearId?: string; semesterId?: string }
@@ -146,32 +148,29 @@ export const replaceAllSchedules = async (
     const targetSemesterId = options?.semesterId || '';
 
     const allRes = await schedulesService.getAll();
-    const toDelete = allRes.filter((doc: any) => {
-      const tenantMatch = !targetTenantId || !doc.tenantId || doc.tenantId === targetTenantId;
-      const yearMatch = !targetYearId || !doc.academicYearId || doc.academicYearId === targetYearId;
-      return tenantMatch && yearMatch;
+    const plan = buildReplaceSchedulesPlan({
+      existingSchedules: allRes as Array<Record<string, any>>,
+      newSchedules: newSchedules as Array<Record<string, any>>,
+      targetTenantId,
+      targetYearId,
+      targetSemesterId,
     });
 
-    await Promise.all(
-      toDelete.map((doc) => {
-        if (doc.id) return schedulesService.delete(doc.id);
-        return Promise.resolve();
-      })
-    );
+    if (plan.deleteIds.length === 0 && plan.createPayloads.length === 0) {
+      return { isSuccess: true, isFailure: false, getValue: () => undefined } as any;
+    }
 
-    await Promise.all(
-      newSchedules.map((s: any) => {
-        const { source: _ignoredSource, ...rest } = s || {};
-        return schedulesService.create({
-          ...rest,
-          duration: Number(rest.duration || 1),
-          ...(targetTenantId ? { tenantId: targetTenantId } : {}),
-          ...(targetYearId ? { academicYearId: targetYearId } : {}),
-          ...(targetSemesterId ? { semesterId: targetSemesterId } : {}),
-          updatedAt: Date.now(),
-        });
-      })
-    );
+    const batch = writeBatch(db);
+    const schedulesCol = collection(db, 'schedules');
+
+    for (const id of plan.deleteIds) {
+      batch.delete(doc(schedulesCol, id));
+    }
+    for (const payload of plan.createPayloads) {
+      batch.set(doc(schedulesCol), payload);
+    }
+
+    await batch.commit();
     return { isSuccess: true, isFailure: false, getValue: () => undefined } as any;
   } catch (e: any) {
     return { isSuccess: false, isFailure: true, getError: () => e?.message || 'Failed' } as any;
@@ -237,6 +236,28 @@ export const updateUserClassName = async (uid: string, className: string | null)
   // need to use raw updateDoc or similar if setDoc with merge doesn't accept deleteField
   // Actually setDoc with merge DOES accept deleteField()!
   return usersService.updateResult(uid, updates);
+};
+
+export const batchUpdateUsersClassName = async (
+  uids: Array<string | null | undefined>,
+  className: string | null
+): Promise<Result<void>> => {
+  try {
+    const targets = buildBulkClassNameTargets(uids);
+    if (targets.length === 0) {
+      return { isSuccess: true, isFailure: false, getValue: () => undefined } as any;
+    }
+    const batch = writeBatch(db);
+    const usersCol = collection(db, 'users');
+    const patch = { className: className === null ? deleteField() : className };
+    for (const uid of targets) {
+      batch.set(doc(usersCol, uid), patch, { merge: true });
+    }
+    await batch.commit();
+    return { isSuccess: true, isFailure: false, getValue: () => undefined } as any;
+  } catch (e: any) {
+    return { isSuccess: false, isFailure: true, getError: () => e?.message || 'Failed' } as any;
+  }
 };
 
 export async function getAttendancesByClass(classId: string): Promise<Result<AcademicAttendance[]>> {

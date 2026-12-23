@@ -63,4 +63,12 @@ export interface Applicant {
   reRegistrationStatus?: 'PENDING' | 'COMPLETED' | 'EXPIRED';
   reRegistrationDeadline?: number;
   reRegistrationPaymentStatus?: string; // e.g. 'paid', 'pending', 'waived'
+
+  // Acceptance custom message & single-use benefit voucher (1 coupon per accepted student)
+  acceptanceMessage?: string;
+  voucherCode?: string;
+  voucherTitle?: string;
+  voucherExpiresAt?: number | null;
+  voucherRedeemedAt?: number | null;
+  voucherRedeemedBy?: string;
 }

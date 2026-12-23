@@ -217,7 +217,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun launchCustomTab(url: String) {
-        val normalized = SchoolStorage.normalizeSchoolUrl(url) ?: return
+        val normalized = SchoolStorage.normalizeSchoolUrl(url, preserveQuery = true) ?: return
         // Use full Chrome browser (NOT Chrome Custom Tabs) for Google OAuth handoff.
         // Chrome Custom Tabs isolates window.opener, which causes Google GSI's
         // accounts.google.com/gsi/transform popup bridge to hang on a blank white screen.

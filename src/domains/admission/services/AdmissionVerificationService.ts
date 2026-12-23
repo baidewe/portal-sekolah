@@ -22,29 +22,36 @@ class AdmissionVerificationService {
     // 1b. Get Applicant
     const appRes = await applicantService.getById(applicantId);
     if (!appRes) return fail(ErrorCodes.NOT_FOUND);
-    if (appRes.status !== ApplicantStatus.SUBMITTED && appRes.status !== ApplicantStatus.DOCUMENT_REVIEW) {
+    if (
+      appRes.status !== ApplicantStatus.SUBMITTED &&
+      appRes.status !== ApplicantStatus.DOCUMENT_REVIEW &&
+      appRes.status !== ApplicantStatus.DOCUMENT_REVISION
+    ) {
        return fail('Status pendaftar tidak valid untuk verifikasi');
     }
 
-    // 2. Check Documents (All required must be APPROVED)
-    const docsRes = await admissionDocumentService.getDocumentsForApplicant(applicantId);
-    if (docsRes.isFailure) return fail(docsRes.getError()!);
-    const documents = docsRes.getValue()!;
-    
-    const requirementsRes = await admissionDocumentService.getRequirementsForApplicant(applicantId);
-    if (requirementsRes.isFailure) return fail(requirementsRes.getError()!);
-    const requirements = requirementsRes.getValue()!;
+    // 2. Check Documents (skip portal-account admission_documents check for direct public form applicants with KK & KTP attached)
+    const hasDirectPublicDocs = appRes.source === 'PUBLIC_DIRECT_FORM' && Boolean(appRes.kkUrl && appRes.ktpUrl);
+    if (!hasDirectPublicDocs) {
+      const docsRes = await admissionDocumentService.getDocumentsForApplicant(applicantId);
+      if (docsRes.isFailure) return fail(docsRes.getError()!);
+      const documents = docsRes.getValue()!;
+      
+      const requirementsRes = await admissionDocumentService.getRequirementsForApplicant(applicantId);
+      if (requirementsRes.isFailure) return fail(requirementsRes.getError()!);
+      const requirements = requirementsRes.getValue()!;
 
-    for (const req of requirements) {
-       if (req.isRequired) {
-          const doc = documents.find(d => d.metadata?.requirementId === req.id);
-          if (!doc) {
-             return fail(`Dokumen wajib belum diunggah: ${req.documentName}`);
-          }
-          if (doc.status !== 'APPROVED') {
-             return fail(`Dokumen wajib belum disetujui: ${req.documentName}`);
-          }
-       }
+      for (const req of requirements) {
+         if (req.isRequired) {
+            const doc = documents.find(d => d.metadata?.requirementId === req.id);
+            if (!doc) {
+               return fail(`Dokumen wajib belum diunggah: ${req.documentName}`);
+            }
+            if (doc.status !== 'APPROVED') {
+               return fail(`Dokumen wajib belum disetujui: ${req.documentName}`);
+            }
+         }
+      }
     }
 
     // 3. Set VERIFIED

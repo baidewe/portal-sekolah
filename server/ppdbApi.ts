@@ -6,6 +6,22 @@ import multer from 'multer';
 import { RowDataPacket } from 'mysql2/promise';
 import { getDbPool } from './db';
 import { getUploadsRootDir } from './storageApi';
+import { getSessionUser } from './auth';
+import { sendTenantWhatsAppSystem } from './aiGateway';
+import {
+  computeNextPpdbAcademicYear,
+  getPpdbTargetStartYear,
+  resolveEffectivePpdbWaveDisplay,
+  normalizeWaPhoneToIntl,
+  buildWhatsAppFallbackUrl,
+  buildPpdbStatusCheckUrl,
+  formatPpdbStudentRegistrationWa,
+  formatPpdbCommitteeNewApplicantWa,
+  formatPpdbCommitteeRevisionWa,
+  formatPpdbStatusUpdateWa,
+  collectAdmissionStaffWaRecipients,
+  buildPpdbCommitteeWaTargets,
+} from '../src/domains/admission/ppdbUtils';
 
 const MAX_PPDB_FILE_BYTES = 5 * 1024 * 1024; // 5 MB strict limit for KK & KTP
 
@@ -134,8 +150,8 @@ async function validateActivePpdbTenant(
   return { ok: true, schoolName: tenant.name || tenantId };
 }
 
-function generateRegNumber(): string {
-  const year = new Date().getFullYear();
+function generateRegNumber(targetYear?: number): string {
+  const year = targetYear && targetYear >= 2000 && targetYear <= 2100 ? targetYear : getPpdbTargetStartYear(null);
   const chars = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
   let suffix = '';
   const bytes = crypto.randomBytes(6);
@@ -143,6 +159,435 @@ function generateRegNumber(): string {
     suffix += chars[bytes[i] % chars.length];
   }
   return `PPDB-${year}-${suffix}`;
+}
+
+function isSafePpdbUploadUrl(url: string, tenantId: string): boolean {
+  const clean = String(url || '').trim();
+  const expectedPrefix = `/uploads/ppdb/${tenantId}/`;
+  if (!clean.startsWith(expectedPrefix)) return false;
+  if (
+    clean.includes('..') ||
+    clean.includes('\\') ||
+    clean.includes('%') ||
+    clean.includes('?') ||
+    clean.includes('#') ||
+    /[\u0000-\u001f\u007f]/.test(clean)
+  ) {
+    return false;
+  }
+  const fileSegment = clean.slice(expectedPrefix.length);
+  if (!fileSegment || fileSegment.includes('/')) return false;
+  return /^(kk|ktp)_[a-zA-Z0-9_-]+\.(jpg|png|webp|pdf)$/i.test(fileSegment);
+}
+
+export function validatePpdbRevisionInput(input: {
+  tenantId: string;
+  kkUrl?: string;
+  ktpUrl?: string;
+}): { ok: boolean; kkUrl?: string; ktpUrl?: string; error?: string } {
+  const tenantId = sanitizeTenantId(input.tenantId);
+  if (!tenantId) {
+    return { ok: false, error: 'Identitas sekolah (tenantId) tidak valid.' };
+  }
+  const rawKk = String(input.kkUrl || '').trim();
+  const rawKtp = String(input.ktpUrl || '').trim();
+  if (!rawKk && !rawKtp) {
+    return { ok: false, error: 'Unggah minimal satu berkas perbaikan (KK atau KTP).' };
+  }
+  if (rawKk && !isSafePpdbUploadUrl(rawKk, tenantId)) {
+    return { ok: false, error: 'Tautan berkas Kartu Keluarga (KK) tidak valid.' };
+  }
+  if (rawKtp && !isSafePpdbUploadUrl(rawKtp, tenantId)) {
+    return { ok: false, error: 'Tautan berkas KTP Orang Tua/Wali tidak valid.' };
+  }
+  return {
+    ok: true,
+    kkUrl: rawKk || undefined,
+    ktpUrl: rawKtp || undefined,
+  };
+}
+
+export function resolvePpdbPublicOrigin(req: Request, configuredBaseUrl?: string | null): string {
+  const configured = String(configuredBaseUrl || '').trim().replace(/\/+$/, '');
+  if (/^https?:\/\/[^/\s]+/i.test(configured)) {
+    return configured;
+  }
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+    .split(',')[0]
+    .trim();
+  const host = String(req.get('host') || req.headers.host || '').trim();
+  if (!host) return '';
+  return `${forwardedProto}://${host}`.replace(/\/+$/, '');
+}
+
+function sanitizeBasePath(raw: unknown): string {
+  const clean = String(raw || '').trim();
+  if (!clean || !clean.startsWith('/') || clean.startsWith('//') || clean.includes('..')) {
+    return '';
+  }
+  if (/^\/s\/[a-z0-9-]+$/i.test(clean)) return clean;
+  return '';
+}
+
+export function resolveTenantPpdbBasePath(input: {
+  origin: string;
+  configuredBaseUrl?: string | null;
+  subdomain?: string | null;
+  customDomain?: string | null;
+  requestedBasePath?: string | null;
+}): string {
+  const configured = String(input.configuredBaseUrl || '').trim();
+  const cleanCustom = String(input.customDomain || '').trim().toLowerCase().replace(/^www\./, '');
+  let originHost = '';
+  try {
+    originHost = new URL(input.origin).hostname.toLowerCase().replace(/^www\./, '');
+  } catch {
+    originHost = '';
+  }
+
+  if (configured || (cleanCustom && originHost && originHost === cleanCustom)) {
+    return '';
+  }
+
+  const cleanSub = String(input.subdomain || '').trim();
+  if (/^[a-z0-9-]+$/i.test(cleanSub)) {
+    return `/s/${cleanSub}`;
+  }
+
+  return sanitizeBasePath(input.requestedBasePath);
+}
+
+const PPDB_STAFF_ROLES = new Set([
+  'super_admin',
+  'school_admin',
+  'admin',
+  'tu',
+  'admission_staff',
+]);
+const PLATFORM_STAFF_ROLES = new Set(['platform_admin', 'platform_engineer']);
+
+export function evaluatePpdbCallerAccess(input: {
+  targetTenantId: string;
+  userUid: string;
+  userEmail: string;
+  userDoc: Record<string, any> | null;
+  memberships: Array<Record<string, any>>;
+}): { ok: boolean; status?: number; error?: string } {
+  const targetTenant = sanitizeTenantId(input.targetTenantId);
+  if (!targetTenant) {
+    return { ok: false, status: 400, error: 'Identitas sekolah (tenantId) tidak valid.' };
+  }
+
+  const emailLower = String(input.userEmail || '').toLowerCase().trim();
+  const u = input.userDoc;
+  if (u) {
+    const uStatus = String(u.status || 'ACTIVE').toUpperCase();
+    const uRoles = [
+      u.role,
+      ...(Array.isArray(u.additionalRoles) ? u.additionalRoles : []),
+    ].map((r) => String(r || ''));
+
+    if (uStatus !== 'SUSPENDED' && uStatus !== 'BLOCKED') {
+      if (uRoles.some((r) => PLATFORM_STAFF_ROLES.has(r))) {
+        return { ok: true };
+      }
+      if (
+        sanitizeTenantId(u.tenantId) === targetTenant &&
+        uRoles.some((r) => PPDB_STAFF_ROLES.has(r))
+      ) {
+        return { ok: true };
+      }
+    }
+  }
+
+  for (const m of input.memberships || []) {
+    const isCaller =
+      String(m.userId || '') === input.userUid ||
+      (emailLower && String(m.email || '').toLowerCase().trim() === emailLower);
+    if (!isCaller) continue;
+
+    if (String(m.status || '').toUpperCase() !== 'ACTIVE') continue;
+
+    const mRoles = [
+      m.role,
+      ...(Array.isArray(m.roles) ? m.roles : []),
+    ].map((r) => String(r || ''));
+
+    if (mRoles.some((r) => PLATFORM_STAFF_ROLES.has(r))) {
+      return { ok: true };
+    }
+    if (
+      sanitizeTenantId(m.tenantId) === targetTenant &&
+      mRoles.some((r) => PPDB_STAFF_ROLES.has(r))
+    ) {
+      return { ok: true };
+    }
+  }
+
+  return {
+    ok: false,
+    status: 403,
+    error: 'Akses ditolak (RBAC): Hanya Panitia PPDB / TU / Admin sekolah terkait yang diizinkan.',
+  };
+}
+
+export async function dispatchCommitteeWaNotifications(
+  targets: string[],
+  sendFn: (target: string) => Promise<{ ok?: boolean }>
+): Promise<{ attemptedCount: number; sentCount: number; anySent: boolean }> {
+  const validTargets = Array.from(
+    new Set((targets || []).map((t) => String(t || '').trim()).filter(Boolean))
+  );
+  if (validTargets.length === 0) {
+    return { attemptedCount: 0, sentCount: 0, anySent: false };
+  }
+  const results = await Promise.allSettled(validTargets.map((target) => sendFn(target)));
+  let sentCount = 0;
+  for (const r of results) {
+    if (r.status === 'fulfilled' && Boolean(r.value?.ok)) {
+      sentCount += 1;
+    }
+  }
+  return {
+    attemptedCount: validTargets.length,
+    sentCount,
+    anySent: sentCount > 0,
+  };
+}
+
+async function loadPpdbTenantContext(
+  tenantId: string,
+  options: { includeCommitteeRecipients?: boolean } = {}
+): Promise<{
+  committeeWaPhone: string;
+  hotlineWaPhone: string;
+  committeeWaTargets: string[];
+  defaultGroupId: string;
+  portalBaseUrl: string;
+  subdomain: string;
+  customDomain: string;
+  activeAcademicYear: string | null;
+}> {
+  const includeCommitteeRecipients = options.includeCommitteeRecipients !== false;
+  const pool = getDbPool();
+  let hotlineWaPhone = '';
+  let defaultGroupId = '';
+  let portalBaseUrl = '';
+  let subdomain = '';
+  let customDomain = '';
+  let activeAcademicYear: string | null = null;
+  const tenantUsers: Array<Record<string, any>> = [];
+  const tenantMemberships: Array<Record<string, any>> = [];
+
+  try {
+    const [settingsRows] = await pool.query<RowDataPacket[]>(
+      `SELECT data FROM app_documents WHERE collection_path = 'ppdb_settings' AND doc_id = ? LIMIT 1`,
+      [tenantId]
+    );
+    if (settingsRows.length > 0) {
+      const parsed = JSON.parse(settingsRows[0].data);
+      hotlineWaPhone = String(parsed?.committeeWaPhone || '').trim();
+    }
+  } catch {
+    // ignore
+  }
+
+  try {
+    const [integRows] = await pool.query<RowDataPacket[]>(
+      `SELECT portal_base_url, fonnte_group_id FROM tenant_integrations WHERE tenant_id = ? LIMIT 1`,
+      [tenantId]
+    );
+    if (integRows.length > 0) {
+      portalBaseUrl = String(integRows[0].portal_base_url || '').trim();
+      defaultGroupId = String(integRows[0].fonnte_group_id || '').trim();
+    }
+  } catch {
+    // ignore
+  }
+
+  try {
+    const [profileRows] = await pool.query<RowDataPacket[]>(
+      `SELECT data FROM app_documents WHERE collection_path = 'tenant_public_profiles' AND doc_id = ? LIMIT 1`,
+      [tenantId]
+    );
+    if (profileRows.length > 0) {
+      const prof = JSON.parse(profileRows[0].data);
+      subdomain = String(prof?.domainMappings?.subdomain || '').trim();
+      customDomain = String(prof?.domainMappings?.customDomain || '').trim();
+    }
+  } catch {
+    // ignore
+  }
+
+  try {
+    const [ayRows] = await pool.query<RowDataPacket[]>(
+      `SELECT tenant_id, data FROM app_documents WHERE collection_path = 'academic_years' AND (tenant_id = ? OR tenant_id IS NULL)`,
+      [tenantId]
+    );
+    let fallbackGlobalYear: string | null = null;
+    for (const row of ayRows) {
+      try {
+        const ay = JSON.parse(row.data);
+        if (ay?.isActive || String(ay?.state || ay?.status || '').toUpperCase() === 'ACTIVE') {
+          const candidate = String(ay.name || ay.academicYear || ay.year || '').trim();
+          if (/^\d{4}\s*\/\s*\d{4}$/.test(candidate)) {
+            const clean = candidate.replace(/\s+/g, '');
+            if (sanitizeTenantId(row.tenant_id || ay.tenantId) === tenantId) {
+              activeAcademicYear = clean;
+              break;
+            } else if (!row.tenant_id && !ay.tenantId && !fallbackGlobalYear) {
+              fallbackGlobalYear = clean;
+            }
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+    if (!activeAcademicYear && fallbackGlobalYear) {
+      activeAcademicYear = fallbackGlobalYear;
+    }
+  } catch {
+    // ignore
+  }
+
+  if (includeCommitteeRecipients) {
+    try {
+      const [memRows] = await pool.query<RowDataPacket[]>(
+        `SELECT data FROM app_documents WHERE collection_path = 'tenant_memberships' AND (tenant_id = ? OR tenant_id IS NULL)`,
+        [tenantId]
+      );
+      const extraUserIds = new Set<string>();
+      for (const row of memRows) {
+        try {
+          const m = JSON.parse(row.data);
+          if (sanitizeTenantId(m?.tenantId) !== tenantId) continue;
+          tenantMemberships.push(m);
+          const mRoles = [m.role, ...(Array.isArray(m.roles) ? m.roles : [])];
+          if (
+            String(m.status || '').toUpperCase() === 'ACTIVE' &&
+            mRoles.some((r) => String(r || '').trim() === 'admission_staff') &&
+            m.userId
+          ) {
+            extraUserIds.add(String(m.userId));
+          }
+        } catch {
+          // ignore malformed membership row
+        }
+      }
+
+      const [userRows] = await pool.query<RowDataPacket[]>(
+        `SELECT doc_id, data FROM app_documents WHERE collection_path = 'users' AND (tenant_id = ? OR tenant_id IS NULL)`,
+        [tenantId]
+      );
+      const loadedUserIds = new Set<string>();
+      for (const row of userRows) {
+        try {
+          const u = JSON.parse(row.data);
+          const docId = String(row.doc_id || '');
+          const uid = String(u?.uid || docId);
+          if (docId) loadedUserIds.add(docId);
+          if (uid) loadedUserIds.add(uid);
+          tenantUsers.push({ ...u, uid });
+        } catch {
+          // ignore malformed user row
+        }
+      }
+
+      const missingIds = Array.from(extraUserIds)
+        .filter((id) => id && !loadedUserIds.has(id))
+        .slice(0, 100);
+      if (missingIds.length > 0) {
+        const placeholders = missingIds.map(() => '?').join(', ');
+        const [extraUserRows] = await pool.query<RowDataPacket[]>(
+          `SELECT doc_id, data FROM app_documents WHERE collection_path = 'users' AND doc_id IN (${placeholders})`,
+          missingIds
+        );
+        for (const row of extraUserRows) {
+          try {
+            const u = JSON.parse(row.data);
+            tenantUsers.push({ ...u, uid: String(u?.uid || row.doc_id || '') });
+          } catch {
+            // ignore malformed user row
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('[ppdb] Failed to load committee WA recipients:', err);
+    }
+  }
+
+  const staffRecipients = collectAdmissionStaffWaRecipients({
+    targetTenantId: tenantId,
+    users: tenantUsers,
+    memberships: tenantMemberships,
+  });
+  const { targets: committeeWaTargets, primaryFallbackPhone } = buildPpdbCommitteeWaTargets({
+    recipients: staffRecipients,
+    hotlineWaPhone,
+    defaultGroupId,
+  });
+
+  return {
+    committeeWaPhone: primaryFallbackPhone,
+    hotlineWaPhone,
+    committeeWaTargets,
+    defaultGroupId,
+    portalBaseUrl,
+    subdomain,
+    customDomain,
+    activeAcademicYear,
+  };
+}
+
+async function resolveCallerPpdbAccess(
+  req: Request,
+  tenantId: string
+): Promise<{ ok: boolean; status?: number; error?: string; uid?: string; displayName?: string }> {
+  const session = getSessionUser(req);
+  if (!session) {
+    return { ok: false, status: 401, error: 'Autentikasi diperlukan untuk aksi Panitia PPDB.' };
+  }
+  const pool = getDbPool();
+  let userDoc: Record<string, any> | null = null;
+  const memberships: Array<Record<string, any>> = [];
+
+  try {
+    const [userRows] = await pool.query<RowDataPacket[]>(
+      `SELECT data FROM app_documents WHERE collection_path = 'users' AND doc_id = ? LIMIT 1`,
+      [session.uid]
+    );
+    if (userRows.length > 0) {
+      userDoc = JSON.parse(userRows[0].data);
+    }
+
+    const [memRows] = await pool.query<RowDataPacket[]>(
+      `SELECT data FROM app_documents WHERE collection_path = 'tenant_memberships'`
+    );
+    for (const row of memRows) {
+      try {
+        memberships.push(JSON.parse(row.data));
+      } catch {
+        // ignore
+      }
+    }
+  } catch {
+    return { ok: false, status: 500, error: 'Gagal memverifikasi hak akses panitia.' };
+  }
+
+  const verdict = evaluatePpdbCallerAccess({
+    targetTenantId: tenantId,
+    userUid: session.uid,
+    userEmail: session.email,
+    userDoc,
+    memberships,
+  });
+  if (!verdict.ok) return verdict;
+  return {
+    ok: true,
+    uid: session.uid,
+    displayName: String(userDoc?.name || session.displayName || session.email || 'Petugas TU'),
+  };
 }
 
 export function createPpdbRouter(): Router {
@@ -247,22 +692,35 @@ export function createPpdbRouter(): Router {
         return res.status(400).json({ success: false, error: 'Asal sekolah wajib diisi.' });
       }
 
-      const expectedPrefix = `/uploads/ppdb/${tenantId}/`;
-      if (!kkUrl.startsWith(expectedPrefix) || kkUrl.includes('..')) {
+      if (!isSafePpdbUploadUrl(kkUrl, tenantId)) {
         return res.status(400).json({ success: false, error: 'Berkas Kartu Keluarga (KK) wajib diunggah.' });
       }
-      if (!ktpUrl.startsWith(expectedPrefix) || ktpUrl.includes('..')) {
+      if (!isSafePpdbUploadUrl(ktpUrl, tenantId)) {
         return res.status(400).json({ success: false, error: 'Berkas KTP Orang Tua / Wali wajib diunggah.' });
       }
 
+      const tenantCtx = await loadPpdbTenantContext(tenantId);
       const now = Date.now();
       const applicantId = `app_${now}_${crypto.randomBytes(5).toString('hex')}`;
-      const registrationNumber = generateRegNumber();
-      const academicYear = sanitizeText(req.body?.academicYear, 20) || `${new Date().getFullYear()}/${new Date().getFullYear() + 1}`;
+      const requestedYear = sanitizeText(req.body?.academicYear, 20);
+      const academicYear = resolveEffectivePpdbWaveDisplay({
+        waveAcademicYear: requestedYear,
+        activeAcademicYear: tenantCtx.activeAcademicYear,
+      }).effectiveAcademicYear;
+      const registrationNumber = generateRegNumber(getPpdbTargetStartYear(academicYear));
       const waveId = sanitizeText(req.body?.waveId, 80) || 'DEFAULT';
       const applicantType = sanitizeText(req.body?.applicantType, 60) || 'REGULER';
       const genderRaw = String(req.body?.gender || 'L').toUpperCase();
       const gender = genderRaw === 'P' ? 'P' : 'L';
+      const origin = resolvePpdbPublicOrigin(req, tenantCtx.portalBaseUrl);
+      const basePath = resolveTenantPpdbBasePath({
+        origin,
+        configuredBaseUrl: tenantCtx.portalBaseUrl,
+        subdomain: tenantCtx.subdomain,
+        customDomain: tenantCtx.customDomain,
+        requestedBasePath: req.body?.basePath,
+      });
+      const statusCheckUrl = buildPpdbStatusCheckUrl(origin, basePath, registrationNumber);
 
       const applicantDoc = {
         id: applicantId,
@@ -317,15 +775,57 @@ export function createPpdbRouter(): Router {
         [auditId, tenantId, JSON.stringify(auditDoc), now, now]
       );
 
+      // Non-blocking WhatsApp notifications (1: Student with unique RegNo + status link, 2: All active admission_staff + optional hotline)
+      const schoolName = check.schoolName || tenantId;
+      const studentWaTarget = normalizeWaPhoneToIntl(phoneRaw);
+
+      const studentMsg = formatPpdbStudentRegistrationWa({
+        schoolName,
+        fullName,
+        registrationNumber,
+        academicYear,
+        statusCheckUrl,
+      });
+      const committeeMsg = formatPpdbCommitteeNewApplicantWa({
+        schoolName,
+        fullName,
+        schoolOrigin,
+        applicantType,
+        phone: phoneRaw,
+        registrationNumber,
+        academicYear,
+      });
+
+      const [studentWaRes, committeeDispatchRes] = await Promise.allSettled([
+        studentWaTarget
+          ? sendTenantWhatsAppSystem(tenantId, studentWaTarget, studentMsg)
+          : Promise.resolve({ ok: false, code: 'WA_TARGET_REQUIRED' }),
+        dispatchCommitteeWaNotifications(tenantCtx.committeeWaTargets, (target) =>
+          sendTenantWhatsAppSystem(tenantId, target, committeeMsg)
+        ),
+      ]);
+
+      const studentWaSent = studentWaRes.status === 'fulfilled' && Boolean(studentWaRes.value?.ok);
+      const committeeDispatch =
+        committeeDispatchRes.status === 'fulfilled'
+          ? committeeDispatchRes.value
+          : { attemptedCount: 0, sentCount: 0, anySent: false };
+
       return res.json({
         success: true,
         applicantId,
         registrationNumber,
+        academicYear,
         fullName,
         schoolOrigin,
-        schoolName: check.schoolName,
+        schoolName,
         status: 'SUBMITTED',
         createdAt: now,
+        statusCheckUrl,
+        committeeWaPhone: tenantCtx.committeeWaPhone || '',
+        studentWaSent,
+        committeeWaSent: committeeDispatch.anySent,
+        committeeWaSentCount: committeeDispatch.sentCount,
       });
     } catch (err: any) {
       console.error('[ppdb/register] Error:', err);
@@ -377,6 +877,8 @@ export function createPpdbRouter(): Router {
         });
       }
 
+      const tenantCtx = await loadPpdbTenantContext(tenantId);
+
       // Return ONLY non-sensitive public status fields (never return KK/KTP URLs, NIK, or address)
       return res.json({
         success: true,
@@ -385,15 +887,327 @@ export function createPpdbRouter(): Router {
           fullName: matched.fullName,
           schoolOrigin: matched.schoolOrigin,
           applicantType: matched.applicantType || 'REGULER',
+          academicYear: matched.academicYear || '',
           status: matched.status,
           createdAt: matched.createdAt,
           adminNotes: matched.adminNotes || '',
           reRegistrationStatus: matched.reRegistrationStatus || null,
+          acceptanceMessage: matched.acceptanceMessage || '',
+          voucherCode: matched.voucherCode || '',
+          voucherTitle: matched.voucherTitle || '',
+          voucherExpiresAt: matched.voucherExpiresAt || null,
+          voucherRedeemedAt: matched.voucherRedeemedAt || null,
+          voucherRedeemedBy: matched.voucherRedeemedBy || '',
+          canReviseDocuments: matched.status === 'DOCUMENT_REVISION',
+          committeeWaPhone: tenantCtx.committeeWaPhone || '',
         },
       });
     } catch (err: any) {
       console.error('[ppdb/check-status] Error:', err);
       return res.status(500).json({ success: false, error: 'Gagal memeriksa status pendaftaran.' });
+    }
+  });
+
+  /**
+   * 4. Secure Public Revision Document Re-Upload (only allowed when status === DOCUMENT_REVISION and RegNo + Phone match)
+   */
+  router.post('/revise-documents', async (req: Request, res: Response) => {
+    try {
+      if (isRateLimited(req.ip || '', 'ppdb_revise', 15, 15 * 60 * 1000)) {
+        return res.status(429).json({ success: false, error: 'Terlalu banyak percobaan unggah revisi. Silakan coba lagi nanti.' });
+      }
+
+      const tenantId = sanitizeTenantId(req.body?.tenantId);
+      const check = await validateActivePpdbTenant(tenantId);
+      if (!check.ok) {
+        return res.status(check.status || 403).json({ success: false, error: check.error || 'Akses ditolak.' });
+      }
+
+      const regNo = sanitizeText(req.body?.registrationNumber, 40).toUpperCase();
+      const phoneNorm = normalizePhoneDigits(req.body?.phone);
+      if (!regNo || phoneNorm.length < 9) {
+        return res.status(400).json({ success: false, error: 'Nomor Pendaftaran dan Nomor HP wajib diisi.' });
+      }
+
+      const revCheck = validatePpdbRevisionInput({
+        tenantId,
+        kkUrl: req.body?.kkUrl,
+        ktpUrl: req.body?.ktpUrl,
+      });
+      if (!revCheck.ok) {
+        return res.status(400).json({ success: false, error: revCheck.error });
+      }
+
+      const pool = getDbPool();
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT doc_id, data FROM app_documents WHERE collection_path = 'admission_applicants' AND tenant_id = ?`,
+        [tenantId]
+      );
+
+      let matchedRow: { docId: string; data: any } | null = null;
+      for (const row of rows) {
+        const d = JSON.parse(row.data);
+        const docReg = String(d.registrationNumber || '').trim().toUpperCase();
+        const docPhone = normalizePhoneDigits(d.phoneNormalized || d.phone);
+        if (docReg === regNo && docPhone === phoneNorm) {
+          matchedRow = { docId: String(row.doc_id), data: d };
+          break;
+        }
+      }
+
+      if (!matchedRow) {
+        return res.status(404).json({ success: false, error: 'Data pendaftaran tidak ditemukan.' });
+      }
+
+      if (matchedRow.data.status !== 'DOCUMENT_REVISION') {
+        return res.status(400).json({
+          success: false,
+          error: 'Unggah ulang berkas hanya tersedia saat status pendaftaran memerlukan perbaikan berkas.',
+        });
+      }
+
+      const now = Date.now();
+      const previousAdminNotes = String(matchedRow.data.adminNotes || '').trim();
+      const updatedDocs: string[] = [];
+      if (revCheck.kkUrl) {
+        matchedRow.data.kkUrl = revCheck.kkUrl;
+        updatedDocs.push('KK');
+      }
+      if (revCheck.ktpUrl) {
+        matchedRow.data.ktpUrl = revCheck.ktpUrl;
+        updatedDocs.push('KTP');
+      }
+      matchedRow.data.status = 'SUBMITTED';
+      matchedRow.data.adminNotes = '';
+      matchedRow.data.updatedAt = now;
+
+      await pool.query(
+        `UPDATE app_documents SET data = ?, updated_at = ? WHERE collection_path = 'admission_applicants' AND doc_id = ? AND tenant_id = ?`,
+        [JSON.stringify(matchedRow.data), now, matchedRow.docId, tenantId]
+      );
+
+      const auditReason = previousAdminNotes
+        ? `Calon siswa (${matchedRow.data.fullName}) mengunggah ulang berkas revisi (${updatedDocs.join(', ')}). Catatan sebelumnya: ${previousAdminNotes}`
+        : `Calon siswa (${matchedRow.data.fullName}) mengunggah ulang berkas revisi (${updatedDocs.join(', ')}).`;
+      const auditId = `aud_ppdb_rev_${now}_${crypto.randomBytes(4).toString('hex')}`;
+      const auditDoc = {
+        id: auditId,
+        tenantId,
+        applicantId: matchedRow.docId,
+        action: 'PUBLIC_REVISION_UPLOADED',
+        actorId: matchedRow.data.fullName || 'public_ppdb',
+        reason: auditReason,
+        performedBy: 'public_ppdb',
+        performedByName: matchedRow.data.fullName,
+        details: auditReason,
+        timestamp: now,
+      };
+      await pool.query(
+        `INSERT INTO app_documents (collection_path, doc_id, tenant_id, data, created_at, updated_at)
+         VALUES ('admission_audits', ?, ?, ?, ?, ?)`,
+        [auditId, tenantId, JSON.stringify(auditDoc), now, now]
+      );
+
+      const tenantCtx = await loadPpdbTenantContext(tenantId);
+      const revisionMsg = formatPpdbCommitteeRevisionWa({
+        schoolName: check.schoolName || tenantId,
+        fullName: matchedRow.data.fullName,
+        registrationNumber: regNo,
+        updatedDocs,
+      });
+      const committeeDispatch = await dispatchCommitteeWaNotifications(
+        tenantCtx.committeeWaTargets,
+        (target) => sendTenantWhatsAppSystem(tenantId, target, revisionMsg)
+      );
+
+      return res.json({
+        success: true,
+        status: 'SUBMITTED',
+        updatedDocs,
+        committeeWaSent: committeeDispatch.anySent,
+        committeeWaSentCount: committeeDispatch.sentCount,
+      });
+    } catch (err: any) {
+      console.error('[ppdb/revise-documents] Error:', err);
+      return res.status(500).json({ success: false, error: 'Gagal menyimpan perbaikan berkas.' });
+    }
+  });
+
+  /**
+   * 5. Authenticated Staff Status Notification Dispatch (strictly reads persisted applicant state, rate-limited, non-blocking WA + wa.me fallback)
+   */
+  router.post('/notify-status', async (req: Request, res: Response) => {
+    try {
+      const tenantId = sanitizeTenantId(req.body?.tenantId);
+      const applicantId = sanitizeText(req.body?.applicantId, 120);
+      if (!tenantId || !applicantId) {
+        return res.status(400).json({ success: false, error: 'tenantId dan applicantId wajib diisi.' });
+      }
+
+      const access = await resolveCallerPpdbAccess(req, tenantId);
+      if (!access.ok) {
+        return res.status(access.status || 403).json({ success: false, error: access.error });
+      }
+
+      if (isRateLimited(`${tenantId}:${access.uid || req.ip}`, 'ppdb_notify', 30, 15 * 60 * 1000)) {
+        return res.status(429).json({
+          success: false,
+          error: 'Terlalu banyak pengiriman notifikasi WA dalam waktu singkat. Silakan coba beberapa menit lagi.',
+        });
+      }
+
+      const check = await validateActivePpdbTenant(tenantId);
+      if (!check.ok) {
+        return res.status(check.status || 403).json({ success: false, error: check.error });
+      }
+
+      const pool = getDbPool();
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT data FROM app_documents WHERE collection_path = 'admission_applicants' AND doc_id = ? AND tenant_id = ? LIMIT 1`,
+        [applicantId, tenantId]
+      );
+      if (rows.length === 0) {
+        return res.status(404).json({ success: false, error: 'Data pendaftar tidak ditemukan pada sekolah ini.' });
+      }
+
+      const applicant = JSON.parse(rows[0].data);
+      const tenantCtx = await loadPpdbTenantContext(tenantId, { includeCommitteeRecipients: false });
+      const origin = resolvePpdbPublicOrigin(req, tenantCtx.portalBaseUrl);
+      const basePath = resolveTenantPpdbBasePath({
+        origin,
+        configuredBaseUrl: tenantCtx.portalBaseUrl,
+        subdomain: tenantCtx.subdomain,
+        customDomain: tenantCtx.customDomain,
+      });
+      const regNo = String(applicant.registrationNumber || applicantId);
+      const statusCheckUrl = buildPpdbStatusCheckUrl(origin, basePath, regNo);
+
+      // Strictly use persisted DB state (never allow client-supplied status/voucher forgery)
+      const persistedStatus = String(applicant.status || '');
+      const isAccepted = persistedStatus === 'SELECTED' || persistedStatus === 'ENROLLED';
+      const message = formatPpdbStatusUpdateWa({
+        schoolName: check.schoolName || tenantId,
+        fullName: String(applicant.fullName || 'Calon Siswa'),
+        registrationNumber: regNo,
+        status: persistedStatus,
+        statusCheckUrl,
+        adminNotes: String(applicant.adminNotes || ''),
+        acceptanceMessage: isAccepted ? String(applicant.acceptanceMessage || '') : '',
+        voucherCode: isAccepted ? String(applicant.voucherCode || '') : '',
+        voucherTitle: isAccepted ? String(applicant.voucherTitle || '') : '',
+        voucherExpiresAt: isAccepted ? applicant.voucherExpiresAt || null : null,
+      });
+
+      const targetPhone = normalizeWaPhoneToIntl(applicant.phone);
+      const waFallbackUrl = buildWhatsAppFallbackUrl(applicant.phone, message);
+
+      let waSent = false;
+      let waError = '';
+      if (targetPhone.length >= 10) {
+        const waRes = await sendTenantWhatsAppSystem(tenantId, targetPhone, message);
+        waSent = Boolean(waRes.ok);
+        if (!waSent) {
+          waError = waRes.error || 'Token Fonnte belum diatur.';
+        }
+      } else {
+        waError = 'Nomor HP/WA calon siswa tidak valid.';
+      }
+
+      return res.json({
+        success: true,
+        waSent,
+        waError,
+        waFallbackUrl,
+        statusCheckUrl,
+      });
+    } catch (err: any) {
+      console.error('[ppdb/notify-status] Error:', err);
+      return res.status(500).json({ success: false, error: 'Gagal memproses notifikasi WhatsApp PPDB.' });
+    }
+  });
+
+  /**
+   * 6. Atomic Server-Side Single-Use Acceptance Voucher Redemption (SELECT ... FOR UPDATE + expiry check)
+   */
+  router.post('/redeem-voucher', async (req: Request, res: Response) => {
+    const tenantId = sanitizeTenantId(req.body?.tenantId);
+    const applicantId = sanitizeText(req.body?.applicantId, 120);
+    if (!tenantId || !applicantId) {
+      return res.status(400).json({ success: false, error: 'tenantId dan applicantId wajib diisi.' });
+    }
+
+    const access = await resolveCallerPpdbAccess(req, tenantId);
+    if (!access.ok) {
+      return res.status(access.status || 403).json({ success: false, error: access.error });
+    }
+
+    const pool = getDbPool();
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [rows] = await conn.query<RowDataPacket[]>(
+        `SELECT data FROM app_documents WHERE collection_path = 'admission_applicants' AND doc_id = ? AND tenant_id = ? FOR UPDATE`,
+        [applicantId, tenantId]
+      );
+      if (rows.length === 0) {
+        await conn.rollback();
+        return res.status(404).json({ success: false, error: 'Data pendaftar tidak ditemukan pada sekolah ini.' });
+      }
+
+      const applicant = JSON.parse(rows[0].data);
+      const now = Date.now();
+      if (!String(applicant.voucherCode || '').trim()) {
+        await conn.rollback();
+        return res.status(400).json({ success: false, error: 'Pendaftar ini tidak memiliki kupon manfaat aktif.' });
+      }
+      if (applicant.voucherRedeemedAt) {
+        await conn.rollback();
+        return res.status(409).json({ success: false, error: 'Kupon manfaat ini sudah pernah diambil sebelumnya.' });
+      }
+      if (applicant.voucherExpiresAt && now > Number(applicant.voucherExpiresAt)) {
+        await conn.rollback();
+        return res.status(400).json({ success: false, error: 'Kupon manfaat sudah melewati masa berlaku (kedaluwarsa).' });
+      }
+
+      const actorName = sanitizeText(req.body?.actorName, 120) || access.displayName || 'Petugas TU';
+      applicant.voucherRedeemedAt = now;
+      applicant.voucherRedeemedBy = actorName;
+      applicant.updatedAt = now;
+
+      await conn.query(
+        `UPDATE app_documents SET data = ?, updated_at = ? WHERE collection_path = 'admission_applicants' AND doc_id = ? AND tenant_id = ?`,
+        [JSON.stringify(applicant), now, applicantId, tenantId]
+      );
+
+      const auditId = `aud_ppdb_vch_${now}_${crypto.randomBytes(4).toString('hex')}`;
+      const reason = `Kupon ${applicant.voucherCode} (${applicant.voucherTitle || 'Manfaat Penerimaan'}) diserahkan oleh ${actorName}.`;
+      const auditDoc = {
+        id: auditId,
+        tenantId,
+        applicantId,
+        action: 'VOUCHER_REDEEMED',
+        actorId: access.uid || actorName,
+        reason,
+        timestamp: now,
+      };
+      await conn.query(
+        `INSERT INTO app_documents (collection_path, doc_id, tenant_id, data, created_at, updated_at)
+         VALUES ('admission_audits', ?, ?, ?, ?, ?)`,
+        [auditId, tenantId, JSON.stringify(auditDoc), now, now]
+      );
+
+      await conn.commit();
+      return res.json({
+        success: true,
+        voucherRedeemedAt: now,
+        voucherRedeemedBy: actorName,
+      });
+    } catch (err: any) {
+      await conn.rollback();
+      console.error('[ppdb/redeem-voucher] Error:', err);
+      return res.status(500).json({ success: false, error: 'Gagal memproses pengambilan kupon.' });
+    } finally {
+      conn.release();
     }
   });
 

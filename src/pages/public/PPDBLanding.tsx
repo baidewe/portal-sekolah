@@ -20,10 +20,23 @@ import {
   Check,
   User,
   School,
+  Copy,
+  MessageCircle,
+  Ticket,
 } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
+import { collection, getDocs } from 'firebase/firestore';
+import { db } from '../../lib/firebase';
 import { TenantPublicProfile } from '../../domains/website/types';
 import { admissionWaveService } from '../../domains/admission/services/AdmissionWaveService';
 import { AdmissionWave, WaveStatus } from '../../domains/admission/entities/AdmissionWave';
+import {
+  getPpdbTargetStartYear,
+  resolveEffectivePpdbWaveDisplay,
+  buildWhatsAppFallbackUrl,
+  formatPpdbCommitteeNewApplicantWa,
+  formatDateIdShort,
+} from '../../domains/admission/ppdbUtils';
 import SponsoredAdSlot from '../../components/ads/SponsoredAdSlot';
 
 interface UploadedDocState {
@@ -35,12 +48,17 @@ interface UploadedDocState {
 
 interface RegistrationReceipt {
   registrationNumber: string;
+  academicYear: string;
+  applicantType: string;
   fullName: string;
   schoolOrigin: string;
   schoolName: string;
   phone: string;
   status: string;
   createdAt: number;
+  committeeWaPhone?: string;
+  studentWaSent?: boolean;
+  committeeWaSent?: boolean;
 }
 
 interface StatusCheckResult {
@@ -48,10 +66,19 @@ interface StatusCheckResult {
   fullName: string;
   schoolOrigin: string;
   applicantType: string;
+  academicYear?: string;
   status: string;
   createdAt: number;
   adminNotes?: string;
   reRegistrationStatus?: string | null;
+  acceptanceMessage?: string;
+  voucherCode?: string;
+  voucherTitle?: string;
+  voucherExpiresAt?: number | null;
+  voucherRedeemedAt?: number | null;
+  voucherRedeemedBy?: string;
+  canReviseDocuments?: boolean;
+  committeeWaPhone?: string;
 }
 
 const STATUS_LABELS: Record<string, { label: string; desc: string; cls: string }> = {
@@ -111,6 +138,7 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
 
   const [activeTab, setActiveTab] = useState<'register' | 'status'>('register');
   const [activeWave, setActiveWave] = useState<AdmissionWave | null>(null);
+  const [activeSchoolYear, setActiveSchoolYear] = useState<string | null>(null);
   const [loadingWave, setLoadingWave] = useState(true);
 
   // Registration Form State
@@ -131,24 +159,73 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<RegistrationReceipt | null>(null);
+  const [copiedRegNo, setCopiedRegNo] = useState(false);
 
-  // Status Checker State
+  // Status Checker & Revision Re-Upload State
   const [checkRegNo, setCheckRegNo] = useState('');
   const [checkPhone, setCheckPhone] = useState('');
   const [checkingStatus, setCheckingStatus] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [statusResult, setStatusResult] = useState<StatusCheckResult | null>(null);
+  const [revKkDoc, setRevKkDoc] = useState<UploadedDocState | null>(null);
+  const [revKtpDoc, setRevKtpDoc] = useState<UploadedDocState | null>(null);
+  const [uploadingRevDoc, setUploadingRevDoc] = useState<'kk' | 'ktp' | null>(null);
+  const [submittingRevision, setSubmittingRevision] = useState(false);
+  const [revisionNotice, setRevisionNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const regParam = params.get('reg')?.trim();
+    if (regParam) {
+      setCheckRegNo(regParam.toUpperCase());
+      setActiveTab('status');
+    }
+  }, [location.search]);
 
   useEffect(() => {
     if (!tenantId) {
       setLoadingWave(false);
       return;
     }
-    admissionWaveService.getAllByTenantResult(tenantId).then((res) => {
-      if (res.isSuccess) {
-        const waves = res.getValue() || [];
-        const openWaves = waves.filter((w) => w.status === WaveStatus.OPEN);
-        const chosen = openWaves[0] || waves[waves.length - 1] || null;
+    let cancelled = false;
+    Promise.all([
+      admissionWaveService.getAllByTenantResult(tenantId),
+      getDocs(collection(db, 'academic_years')).catch(() => null),
+    ]).then(([waveRes, aySnap]) => {
+      if (cancelled) return;
+
+      let resolvedSchoolYear: string | null = null;
+      let fallbackGlobalYear: string | null = null;
+      if (aySnap) {
+        aySnap.docs.forEach((d) => {
+          const ay = d.data() as Record<string, any>;
+          const isAct =
+            Boolean(ay?.isActive) ||
+            String(ay?.state || ay?.status || '').toUpperCase() === 'ACTIVE';
+          if (!isAct) return;
+          const candidate = String(ay?.name || ay?.academicYear || ay?.year || '').trim();
+          if (!/^\d{4}\s*\/\s*\d{4}$/.test(candidate)) return;
+          const clean = candidate.replace(/\s+/g, '');
+          if (ay?.tenantId === tenantId) {
+            resolvedSchoolYear = clean;
+          } else if (!ay?.tenantId && !fallbackGlobalYear) {
+            fallbackGlobalYear = clean;
+          }
+        });
+      }
+      setActiveSchoolYear(resolvedSchoolYear || fallbackGlobalYear);
+
+      if (waveRes.isSuccess) {
+        const waves = waveRes.getValue() || [];
+        const sortNewest = (list: AdmissionWave[]) =>
+          [...list].sort((a, b) => {
+            const yearDiff =
+              getPpdbTargetStartYear(b.academicYear) - getPpdbTargetStartYear(a.academicYear);
+            if (yearDiff !== 0) return yearDiff;
+            return (Number(b.updatedAt || b.createdAt) || 0) - (Number(a.updatedAt || a.createdAt) || 0);
+          });
+        const openWaves = sortNewest(waves.filter((w) => w.status === WaveStatus.OPEN));
+        const chosen = openWaves[0] || sortNewest(waves)[0] || null;
         setActiveWave(chosen);
         if (chosen?.paths && chosen.paths.length > 0) {
           setFormData((prev) => ({ ...prev, applicantType: chosen.paths![0] }));
@@ -156,7 +233,16 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
       }
       setLoadingWave(false);
     });
+    return () => {
+      cancelled = true;
+    };
   }, [tenantId]);
+
+  const waveDisplay = resolveEffectivePpdbWaveDisplay({
+    waveName: activeWave?.name,
+    waveAcademicYear: activeWave?.academicYear,
+    activeAcademicYear: activeSchoolYear,
+  });
 
   const scrollToForm = (tab: 'register' | 'status' = 'register') => {
     setActiveTab(tab);
@@ -231,8 +317,9 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           tenantId,
+          basePath,
           waveId: activeWave?.id || 'DEFAULT',
-          academicYear: activeWave?.academicYear || `${new Date().getFullYear()}/${new Date().getFullYear() + 1}`,
+          academicYear: waveDisplay.effectiveAcademicYear,
           ...formData,
           kkUrl: kkDoc.url,
           ktpUrl: ktpDoc.url,
@@ -245,12 +332,17 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
 
       setReceipt({
         registrationNumber: json.registrationNumber,
+        academicYear: json.academicYear || waveDisplay.effectiveAcademicYear,
+        applicantType: formData.applicantType,
         fullName: json.fullName,
         schoolOrigin: json.schoolOrigin,
         schoolName: json.schoolName || schoolName,
         phone: formData.phone,
         status: json.status,
         createdAt: json.createdAt,
+        committeeWaPhone: json.committeeWaPhone || '',
+        studentWaSent: Boolean(json.studentWaSent),
+        committeeWaSent: Boolean(json.committeeWaSent),
       });
       setCheckRegNo(json.registrationNumber);
       setCheckPhone(formData.phone);
@@ -261,9 +353,97 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
     }
   };
 
+  const handleUploadRevisionDoc = async (e: React.ChangeEvent<HTMLInputElement>, docType: 'kk' | 'ktp') => {
+    const file = e.target.files?.[0];
+    if (!file || !tenantId) return;
+    if (file.size > 5 * 1024 * 1024) {
+      setStatusError(`Ukuran file ${docType.toUpperCase()} melebihi batas maksimal 5 MB.`);
+      return;
+    }
+    setStatusError(null);
+    setUploadingRevDoc(docType);
+    try {
+      const body = new FormData();
+      body.append('tenantId', tenantId);
+      body.append('docType', docType);
+      body.append('file', file);
+      const resp = await fetch('/api/ppdb/upload', { method: 'POST', body });
+      const json = await resp.json();
+      if (!resp.ok || !json.success) {
+        throw new Error(json.error || `Gagal mengunggah berkas ${docType.toUpperCase()}.`);
+      }
+      const uploaded: UploadedDocState = {
+        url: json.url,
+        fileName: file.name,
+        mimeType: json.mimeType,
+        size: json.size,
+      };
+      if (docType === 'kk') setRevKkDoc(uploaded);
+      else setRevKtpDoc(uploaded);
+    } catch (err: any) {
+      setStatusError(err?.message || 'Gagal mengunggah berkas revisi.');
+    } finally {
+      setUploadingRevDoc(null);
+      e.target.value = '';
+    }
+  };
+
+  const handleSubmitRevisionDocs = async () => {
+    if (!tenantId || !statusResult) return;
+    if (!revKkDoc?.url && !revKtpDoc?.url) {
+      setStatusError('Pilih minimal satu berkas perbaikan (KK atau KTP) terlebih dahulu.');
+      return;
+    }
+    setSubmittingRevision(true);
+    setStatusError(null);
+    setRevisionNotice(null);
+    try {
+      const resp = await fetch('/api/ppdb/revise-documents', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tenantId,
+          registrationNumber: statusResult.registrationNumber,
+          phone: checkPhone,
+          kkUrl: revKkDoc?.url,
+          ktpUrl: revKtpDoc?.url,
+        }),
+      });
+      const json = await resp.json();
+      if (!resp.ok || !json.success) {
+        throw new Error(json.error || 'Gagal mengirim perbaikan berkas.');
+      }
+      setRevKkDoc(null);
+      setRevKtpDoc(null);
+      setRevisionNotice(
+        json.committeeWaSent
+          ? 'Berkas revisi berhasil dikirim dan Panitia PPDB telah diberi notifikasi WhatsApp.'
+          : 'Berkas revisi berhasil dikirim. Panitia PPDB akan segera memeriksa ulang dokumen Anda.'
+      );
+      setStatusResult((prev) =>
+        prev ? { ...prev, status: 'SUBMITTED', canReviseDocuments: false } : prev
+      );
+    } catch (err: any) {
+      setStatusError(err?.message || 'Gagal mengirim perbaikan berkas.');
+    } finally {
+      setSubmittingRevision(false);
+    }
+  };
+
+  const handleCopyRegNo = async (regNo: string) => {
+    try {
+      await navigator.clipboard.writeText(regNo);
+      setCopiedRegNo(true);
+      setTimeout(() => setCopiedRegNo(false), 2500);
+    } catch {
+      // ignore clipboard restrictions
+    }
+  };
+
   const handleCheckStatus = async (e: React.FormEvent) => {
     e.preventDefault();
     setStatusError(null);
+    setRevisionNotice(null);
     setStatusResult(null);
     if (!tenantId) {
       setStatusError('Identitas sekolah tidak ditemukan.');
@@ -381,8 +561,8 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
             {loadingWave
               ? 'Memuat gelombang PPDB...'
               : activeWave
-                ? `${activeWave.name} • Tahun Ajaran ${activeWave.academicYear}`
-                : `Penerimaan Peserta Didik Baru • ${schoolName}`}
+                ? `${waveDisplay.effectiveWaveName} • Tahun Ajaran ${waveDisplay.effectiveAcademicYear}`
+                : `Penerimaan Peserta Didik Baru TA ${waveDisplay.effectiveAcademicYear} • ${schoolName}`}
           </div>
 
           <h1 className="font-serif text-3xl sm:text-5xl font-bold tracking-tight leading-tight mb-4">
@@ -462,13 +642,30 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
                 </div>
 
                 <div className="p-6 rounded-2xl bg-slate-50 border-2 border-dashed border-slate-300 text-center">
-                  <div className="text-xs font-bold uppercase tracking-widest text-slate-500">Nomor Pendaftaran Anda</div>
+                  <div className="text-xs font-bold uppercase tracking-widest text-slate-500">Nomor Unik Pendaftaran Anda</div>
                   <div className="text-3xl font-mono font-extrabold tracking-wider mt-1" style={{ color: primaryColor }}>
                     {receipt.registrationNumber}
                   </div>
-                  <p className="text-xs text-slate-500 mt-2">
-                    Simpan / cetak nomor ini bersama Nomor HP Anda untuk mengecek hasil verifikasi & kelulusan.
+                  <div className="mt-2.5 flex justify-center print:hidden">
+                    <button
+                      type="button"
+                      onClick={() => handleCopyRegNo(receipt.registrationNumber)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer"
+                    >
+                      {copiedRegNo ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedRegNo ? 'Nomor Tersalin!' : 'Salin Nomor Pendaftaran'}</span>
+                    </button>
+                  </div>
+                  <p className="text-xs text-slate-600 mt-3">
+                    {receipt.studentWaSent
+                      ? 'Nomor unik pendaftaran & link Cek Status telah dikirim otomatis ke WhatsApp Anda.'
+                      : 'Simpan / cetak nomor ini bersama Nomor HP Anda untuk mengecek hasil verifikasi & kelulusan.'}
                   </p>
+                  {receipt.committeeWaSent && (
+                    <p className="text-[11px] text-emerald-700 font-semibold mt-1">
+                      Panitia PPDB juga sudah menerima notifikasi pendaftaran Anda.
+                    </p>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm bg-white border border-gray-200 rounded-xl p-5">
@@ -495,6 +692,36 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
                 </div>
 
                 <div className="flex flex-wrap items-center justify-center gap-3 pt-2 print:hidden">
+                  {receipt.committeeWaPhone && (() => {
+                    const waUrl = buildWhatsAppFallbackUrl(
+                      receipt.committeeWaPhone,
+                      formatPpdbCommitteeNewApplicantWa({
+                        schoolName: receipt.schoolName,
+                        fullName: receipt.fullName,
+                        schoolOrigin: receipt.schoolOrigin,
+                        applicantType: receipt.applicantType,
+                        phone: receipt.phone,
+                        registrationNumber: receipt.registrationNumber,
+                        academicYear: receipt.academicYear,
+                      })
+                    );
+                    if (!waUrl) return null;
+                    return (
+                      <a
+                        href={waUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={`inline-flex items-center px-5 py-2.5 rounded-xl text-sm font-bold shadow-sm ${
+                          receipt.committeeWaSent
+                            ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200'
+                            : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                        }`}
+                      >
+                        <MessageCircle className="w-4 h-4 mr-2" />
+                        {receipt.committeeWaSent ? 'Hubungi WA Panitia' : 'Kirim Bukti ke WA Panitia'}
+                      </a>
+                    );
+                  })()}
                   <button
                     type="button"
                     onClick={() => window.print()}
@@ -833,7 +1060,7 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
                   required
                   value={checkRegNo}
                   onChange={(e) => setCheckRegNo(e.target.value.toUpperCase())}
-                  placeholder="Contoh: PPDB-2026-8F4K2A"
+                  placeholder={`Contoh: PPDB-${getPpdbTargetStartYear(waveDisplay.effectiveAcademicYear)}-8F4K2A`}
                   className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm font-mono uppercase focus:ring-2 focus:ring-blue-500 outline-none"
                 />
               </div>
@@ -870,44 +1097,184 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
               </div>
             )}
 
+            {revisionNotice && (
+              <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{revisionNotice}</span>
+              </div>
+            )}
+
             {statusResult && (() => {
               const meta = STATUS_LABELS[statusResult.status] || {
                 label: statusResult.status,
                 desc: 'Status pendaftaran sedang diproses oleh panitia.',
                 cls: 'bg-gray-50 text-gray-800 border-gray-200',
               };
+              const isAccepted = statusResult.status === 'SELECTED' || statusResult.status === 'ENROLLED';
+              const hasAcceptanceCard = isAccepted && Boolean(statusResult.acceptanceMessage || statusResult.voucherCode);
               return (
-                <div className="rounded-2xl border border-gray-200 overflow-hidden">
-                  <div className={`p-5 border-b ${meta.cls}`}>
-                    <div className="text-xs font-bold uppercase tracking-wider opacity-80">Status Terkini</div>
-                    <div className="text-lg font-extrabold mt-0.5">{meta.label}</div>
-                    <p className="text-xs mt-1 leading-relaxed">{meta.desc}</p>
-                  </div>
-                  <div className="p-5 grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm bg-white">
-                    <div>
-                      <span className="text-xs text-gray-500 block">Nomor Pendaftaran</span>
-                      <strong className="font-mono text-gray-900">{statusResult.registrationNumber}</strong>
+                <div className="space-y-5">
+                  <div className="rounded-2xl border border-gray-200 overflow-hidden">
+                    <div className={`p-5 border-b ${meta.cls}`}>
+                      <div className="text-xs font-bold uppercase tracking-wider opacity-80">Status Terkini</div>
+                      <div className="text-lg font-extrabold mt-0.5">{meta.label}</div>
+                      <p className="text-xs mt-1 leading-relaxed">{meta.desc}</p>
                     </div>
-                    <div>
-                      <span className="text-xs text-gray-500 block">Nama Calon Siswa</span>
-                      <strong className="text-gray-900">{statusResult.fullName}</strong>
-                    </div>
-                    <div>
-                      <span className="text-xs text-gray-500 block">Asal Sekolah</span>
-                      <strong className="text-gray-900">{statusResult.schoolOrigin}</strong>
-                    </div>
-                    <div>
-                      <span className="text-xs text-gray-500 block">Jalur & Tanggal Daftar</span>
-                      <strong className="text-gray-900">
-                        {statusResult.applicantType} • {formatDate(statusResult.createdAt)}
-                      </strong>
-                    </div>
-                    {statusResult.adminNotes && (
-                      <div className="sm:col-span-2 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
-                        <strong>Catatan Panitia:</strong> {statusResult.adminNotes}
+                    <div className="p-5 grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm bg-white">
+                      <div>
+                        <span className="text-xs text-gray-500 block">Nomor Pendaftaran</span>
+                        <strong className="font-mono text-gray-900">{statusResult.registrationNumber}</strong>
                       </div>
-                    )}
+                      <div>
+                        <span className="text-xs text-gray-500 block">Nama Calon Siswa</span>
+                        <strong className="text-gray-900">{statusResult.fullName}</strong>
+                      </div>
+                      <div>
+                        <span className="text-xs text-gray-500 block">Asal Sekolah</span>
+                        <strong className="text-gray-900">{statusResult.schoolOrigin}</strong>
+                      </div>
+                      <div>
+                        <span className="text-xs text-gray-500 block">Jalur &amp; Tanggal Daftar</span>
+                        <strong className="text-gray-900">
+                          {statusResult.applicantType} • {formatDate(statusResult.createdAt)}
+                        </strong>
+                      </div>
+                      {statusResult.adminNotes && (
+                        <div className="sm:col-span-2 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                          <strong>Catatan Panitia:</strong> {statusResult.adminNotes}
+                        </div>
+                      )}
+                    </div>
                   </div>
+
+                  {/* Revision Re-Upload Box when Panitia requested document revision */}
+                  {(statusResult.canReviseDocuments || statusResult.status === 'DOCUMENT_REVISION') && (
+                    <div className="rounded-2xl border border-orange-200 bg-orange-50/60 p-5 space-y-4 print:hidden">
+                      <div>
+                        <h3 className="text-sm font-bold text-orange-950">Unggah Ulang Berkas Perbaikan</h3>
+                        <p className="text-xs text-orange-800 mt-0.5">
+                          Unggah berkas yang diminta panitia (KK dan/atau KTP, format JPG/PNG/PDF maks 5MB), lalu klik kirim perbaikan.
+                        </p>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <label className="flex items-center justify-between gap-2 p-3 rounded-xl bg-white border border-orange-200 cursor-pointer hover:bg-orange-50/40">
+                          <div className="min-w-0">
+                            <span className="text-xs font-bold text-gray-900 block">Kartu Keluarga (KK)</span>
+                            <span className="text-[11px] text-gray-500 truncate block">
+                              {uploadingRevDoc === 'kk'
+                                ? 'Mengunggah...'
+                                : revKkDoc
+                                  ? `Terpilih: ${revKkDoc.fileName}`
+                                  : 'Opsional — pilih file baru'}
+                            </span>
+                          </div>
+                          <Upload className="w-4 h-4 text-orange-600 shrink-0" />
+                          <input
+                            type="file"
+                            accept="image/*,.pdf"
+                            onChange={(e) => handleUploadRevisionDoc(e, 'kk')}
+                            className="hidden"
+                          />
+                        </label>
+                        <label className="flex items-center justify-between gap-2 p-3 rounded-xl bg-white border border-orange-200 cursor-pointer hover:bg-orange-50/40">
+                          <div className="min-w-0">
+                            <span className="text-xs font-bold text-gray-900 block">KTP Orang Tua / Wali</span>
+                            <span className="text-[11px] text-gray-500 truncate block">
+                              {uploadingRevDoc === 'ktp'
+                                ? 'Mengunggah...'
+                                : revKtpDoc
+                                  ? `Terpilih: ${revKtpDoc.fileName}`
+                                  : 'Opsional — pilih file baru'}
+                            </span>
+                          </div>
+                          <Upload className="w-4 h-4 text-orange-600 shrink-0" />
+                          <input
+                            type="file"
+                            accept="image/*,.pdf"
+                            onChange={(e) => handleUploadRevisionDoc(e, 'ktp')}
+                            className="hidden"
+                          />
+                        </label>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleSubmitRevisionDocs}
+                        disabled={submittingRevision || Boolean(uploadingRevDoc) || (!revKkDoc && !revKtpDoc)}
+                        className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                      >
+                        {submittingRevision ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                        <span>{submittingRevision ? 'Mengirim Perbaikan...' : 'Kirim Perbaikan Berkas'}</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Printable Acceptance Message & Single-Use Benefit Coupon Card */}
+                  {hasAcceptanceCard && (
+                    <div className="rounded-2xl border-2 border-dashed border-emerald-400 bg-gradient-to-br from-emerald-50 via-white to-teal-50 p-6 space-y-4 shadow-sm">
+                      <div className="flex flex-wrap items-start justify-between gap-4">
+                        <div className="space-y-1.5 flex-1 min-w-[220px]">
+                          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-600 text-white text-[11px] font-bold uppercase tracking-wider">
+                            <Ticket className="w-3.5 h-3.5" />
+                            <span>{statusResult.voucherCode ? 'Kupon Manfaat Penerimaan' : 'Pesan Resmi Panitia PPDB'}</span>
+                          </div>
+                          <h3 className="text-lg font-extrabold text-emerald-950">
+                            {statusResult.voucherTitle || `Selamat Diterima di ${schoolName}`}
+                          </h3>
+                          {statusResult.acceptanceMessage && (
+                            <p className="text-sm text-emerald-900 whitespace-pre-line leading-relaxed">
+                              {statusResult.acceptanceMessage}
+                            </p>
+                          )}
+                        </div>
+                        {statusResult.voucherCode && (
+                          <div className="bg-white p-3 rounded-xl border border-emerald-200 flex flex-col items-center shrink-0">
+                            <QRCodeSVG
+                              value={`${statusResult.registrationNumber}|${statusResult.voucherCode}`}
+                              size={92}
+                            />
+                            <span className="mt-1.5 text-[10px] font-mono font-bold text-emerald-900">
+                              {statusResult.voucherCode}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      {statusResult.voucherCode && (
+                        <div className="pt-3 border-t border-emerald-200/80 flex flex-wrap items-center justify-between gap-3 text-xs">
+                          <div className="space-y-0.5">
+                            <div>
+                              <span className="text-gray-600">Kode Kupon: </span>
+                              <strong className="font-mono text-emerald-900">{statusResult.voucherCode}</strong>
+                              {statusResult.voucherExpiresAt && (
+                                <span className="text-gray-600">
+                                  {' '}• Berlaku s/d <strong>{formatDateIdShort(statusResult.voucherExpiresAt)}</strong>
+                                </span>
+                              )}
+                            </div>
+                            <div className="font-semibold">
+                              {statusResult.voucherRedeemedAt ? (
+                                <span className="text-slate-600">
+                                  Status: SUDAH DIAMBIL pada {formatDateIdShort(statusResult.voucherRedeemedAt)}
+                                </span>
+                              ) : (
+                                <span className="text-emerald-700">
+                                  Status: AKTIF — Tunjukkan kartu / screenshot ini ke TU Sekolah
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => window.print()}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold print:hidden cursor-pointer"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            <span>Cetak / Simpan Kupon</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })()}
@@ -924,7 +1291,12 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
                 <Calendar className="w-5 h-5" />
               </div>
               <div>
-                <div className="text-xs font-bold uppercase tracking-wider text-blue-700">{activeWave.name}</div>
+                <div className="text-xs font-bold uppercase tracking-wider text-blue-700">
+                  {waveDisplay.effectiveWaveName}
+                  {!waveDisplay.effectiveWaveName.includes(waveDisplay.effectiveAcademicYear)
+                    ? ` • TA ${waveDisplay.effectiveAcademicYear}`
+                    : ''}
+                </div>
                 <div className="font-bold text-gray-900">
                   Periode: {formatDate(activeWave.startDate)} – {formatDate(activeWave.endDate)}
                 </div>

@@ -1,11 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTenant } from '../../foundation/tenant/TenantContext';
-import { Award, TrendingUp, Calendar, BookOpen, User, QrCode, CreditCard, PlusCircle, CheckCircle2, Clock, XCircle, Trash2, Upload, Lock, RefreshCw, Copy, Check, Unlink } from 'lucide-react';
+import { Award, TrendingUp, Calendar, BookOpen, User, QrCode, CreditCard, PlusCircle, CheckCircle2, Clock, XCircle, Trash2, Upload, Lock, RefreshCw, Copy, Check, Unlink, Moon } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { doc, getDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { getAcademicCalendar } from '../../domains/academic/services';
+import { getCurriculumMasterResult } from '../../domains/teacher/services';
+import {
+  resolveEffectiveBellConfig,
+  getPeriodClockRange,
+  type MasterBellConfigInput,
+} from '../../lib/bellScheduleUtils';
 import { 
   generateParentLinkCodeApi, getStudentParentConnectionsApi, revokeParentConnectionApi, ConnectedParentConnection,
   getStudentPayments, getStudentBillingEvents, createStudentPayment, deleteStudentPayment,
@@ -225,6 +231,7 @@ function DashboardTab() {
 function ScheduleTab({ profile }: { profile: any }) {
   const [schedules, setSchedules] = useState<any[]>([]);
   const [academicEvents, setAcademicEvents] = useState<any[]>([]);
+  const [masterBellConfig, setMasterBellConfig] = useState<MasterBellConfigInput | null>(null);
   const [classes, setClasses] = useState<any[]>([]);
   const [selectedClassId, setSelectedClassId] = useState<string>('');
   const [loading, setLoading] = useState(true);
@@ -233,7 +240,11 @@ function ScheduleTab({ profile }: { profile: any }) {
     const fetchData = async () => {
       setLoading(true);
       try {
-        const clsRes = await getStudentClasses();
+        const [clsRes, calRes, masterRes] = await Promise.all([
+          getStudentClasses(),
+          getAcademicCalendar(),
+          getCurriculumMasterResult().catch(() => null),
+        ]);
         const clsList = clsRes.isSuccess ? clsRes.getValue() : [];
         setClasses(clsList);
         
@@ -244,9 +255,11 @@ function ScheduleTab({ profile }: { profile: any }) {
            setSelectedClassId(clsList[0].id);
         }
 
-        const calRes = await getAcademicCalendar();
         if (calRes.isSuccess && calRes.getValue()?.academic_calendar) {
           setAcademicEvents(calRes.getValue()!.academic_calendar);
+        }
+        if (masterRes && masterRes.isSuccess && masterRes.getValue()) {
+          setMasterBellConfig(masterRes.getValue());
         }
       } catch (e) {
         console.error(e);
@@ -295,20 +308,34 @@ function ScheduleTab({ profile }: { profile: any }) {
         <div className="text-center py-8 text-gray-500">Memuat jadwal...</div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {days.map(day => {
-            const daySchedules = schedules.filter(s => s.day === day).sort((a,b) => a.startTime.localeCompare(b.startTime));
+          {days.map((day, dayIdx) => {
+            const toFiniteIdx = (val: unknown): number | null => {
+              if (val === undefined || val === null || val === '') return null;
+              const n = Number(val);
+              return Number.isFinite(n) ? n : null;
+            };
+            const daySchedules = schedules
+              .filter((s) => s.day === day || toFiniteIdx(s.dayIndex) === dayIdx)
+              .sort((a, b) => {
+                const aP = toFiniteIdx(a.periodIndex);
+                const bP = toFiniteIdx(b.periodIndex);
+                if (aP !== null && bP !== null) return aP - bP;
+                return String(a.startTime || '').localeCompare(String(b.startTime || ''));
+              });
             
             // Generate exact date for this weekday in current week
             const curr = new Date();
             const currentDayIndex = curr.getDay() === 0 ? 7 : curr.getDay(); // Mon=1, Sun=7
             const first = curr.getDate() - currentDayIndex + 1; 
             const d = new Date(curr);
-            d.setDate(first + days.indexOf(day));
+            d.setDate(first + dayIdx);
             
             const yyyy = d.getFullYear();
             const mm = String(d.getMonth() + 1).padStart(2, '0');
             const dd = String(d.getDate()).padStart(2, '0');
             const dateStr = `${yyyy}-${mm}-${dd}`;
+            const dayBell = resolveEffectiveBellConfig(masterBellConfig, { dateIso: dateStr });
+            const isFriday = dayIdx === 4;
             
             let holidayName = null;
             for (const ev of academicEvents) {
@@ -329,9 +356,17 @@ function ScheduleTab({ profile }: { profile: any }) {
 
             return (
               <div key={day} className="border border-gray-200 rounded-xl overflow-hidden">
-                <div className="bg-gray-50 px-4 py-2 border-b border-gray-200 flex justify-between items-center">
-                  <span className="font-bold text-gray-700">{day}</span>
-                  <span className="text-xs font-medium text-gray-500 bg-white px-2 py-1 rounded shadow-sm border border-gray-100">{dateStr}</span>
+                <div className="bg-gray-50 px-4 py-2 border-b border-gray-200 flex justify-between items-center gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="font-bold text-gray-700">{day}</span>
+                    {dayBell.isSpecialActive && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 truncate">
+                        <Moon className="w-2.5 h-2.5 shrink-0" />
+                        {dayBell.activeLabel}
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-xs font-medium text-gray-500 bg-white px-2 py-1 rounded shadow-sm border border-gray-100 shrink-0">{dateStr}</span>
                 </div>
                 <div className="p-4 space-y-3">
                   {holidayName ? (
@@ -342,17 +377,29 @@ function ScheduleTab({ profile }: { profile: any }) {
                       <h5 className="font-bold text-blue-900 mb-1">Kegiatan Diliburkan</h5>
                       <p className="text-sm text-blue-700">{holidayName}</p>
                     </div>
-                  ) : daySchedules.length > 0 ? daySchedules.map(sched => (
-                    <div key={sched.id} className="flex justify-between items-start border-b border-gray-100 pb-2 last:border-0 last:pb-0">
-                      <div>
-                        <div className="font-semibold text-gray-900 text-sm">{sched.subject}</div>
-                        <div className="text-xs text-gray-500">{sched.teacherName}</div>
+                  ) : daySchedules.length > 0 ? daySchedules.map(sched => {
+                    const pIdx = toFiniteIdx(sched.periodIndex);
+                    const hasLegacyClock = Boolean(sched.startTime && sched.endTime);
+                    const computedClock =
+                      pIdx !== null && (masterBellConfig || !hasLegacyClock)
+                        ? getPeriodClockRange(dayBell.bell, {
+                            isFriday,
+                            startPeriodIndex: pIdx,
+                            endPeriodIndex: pIdx + Math.max(0, Number(sched.duration || 1) - 1),
+                          })
+                        : `${sched.startTime || ''} - ${sched.endTime || ''}`;
+                    return (
+                      <div key={sched.id} className="flex justify-between items-start border-b border-gray-100 pb-2 last:border-0 last:pb-0 gap-2">
+                        <div>
+                          <div className="font-semibold text-gray-900 text-sm">{sched.subject}</div>
+                          <div className="text-xs text-gray-500">{sched.teacherName || (pIdx !== null ? `Jam ke-${pIdx + 1}` : '')}</div>
+                        </div>
+                        <div className={`text-xs font-medium px-2 py-1 rounded shrink-0 ${dayBell.isSpecialActive ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-blue-50 text-blue-700'}`}>
+                          {computedClock}
+                        </div>
                       </div>
-                      <div className="text-xs font-medium bg-blue-50 text-blue-700 px-2 py-1 rounded">
-                        {sched.startTime} - {sched.endTime}
-                      </div>
-                    </div>
-                  )) : (
+                    );
+                  }) : (
                     <div className="text-center text-sm text-gray-400 italic py-2">Tidak ada jadwal</div>
                   )}
                 </div>

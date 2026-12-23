@@ -6,16 +6,20 @@ import { admissionVerificationService } from '../../../domains/admission/service
 import { admissionSelectionService } from '../../../domains/admission/services/AdmissionSelectionService';
 import { admissionAuditService } from '../../../domains/admission/services/AdmissionAuditService';
 import { admissionConversionService } from '../../../domains/admission/services/AdmissionConversionService';
-import { Applicant } from '../../../domains/admission/entities/Applicant';
+import { ppdbSettingsService } from '../../../domains/admission/services/PpdbSettingsService';
+import { formatDateIdShort } from '../../../domains/admission/ppdbUtils';
+import { Applicant, ApplicantStatus } from '../../../domains/admission/entities/Applicant';
 import { AdmissionAudit } from '../../../domains/admission/entities/AdmissionAudit';
 import { DocumentItem } from '../../../domains/document/types';
 import { FinanceInvoice, FinancePayment } from '../../../domains/finance/types';
 import { useAuth } from '../../../contexts/AuthContext';
-import { X, CheckCircle, AlertCircle, Eye, FileText, DollarSign, Clock, Download, ChevronRight, Award, Activity, MessageCircle } from 'lucide-react';
+import { useTenant } from '../../../foundation/tenant/TenantContext';
+import { X, CheckCircle, AlertCircle, Eye, FileText, DollarSign, Clock, Download, ChevronRight, Award, Activity, MessageCircle, Ticket, ExternalLink } from 'lucide-react';
 import { PermissionGuard } from '../../../components/PermissionGuard';
 
 export default function ApplicantDetailModal({ applicantId, onClose, onUpdate }: { applicantId: string, onClose: () => void, onUpdate: () => void }) {
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
+  const { activeTenant } = useTenant();
   const [applicant, setApplicant] = useState<Applicant | null>(null);
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
   const [invoice, setInvoice] = useState<FinanceInvoice | null>(null);
@@ -24,9 +28,15 @@ export default function ApplicantDetailModal({ applicantId, onClose, onUpdate }:
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'profile' | 'registration' | 'docs' | 'payment' | 'verification' | 'selection' | 'conversion' | 'audit'>('profile');
   const [notes, setNotes] = useState('');
+  const [acceptanceMessage, setAcceptanceMessage] = useState('');
+  const [issueVoucher, setIssueVoucher] = useState(false);
+  const [voucherTitle, setVoucherTitle] = useState('');
+  const [voucherValidityDays, setVoucherValidityDays] = useState('');
   const [verifying, setVerifying] = useState(false);
+  const [redeemingVoucher, setRedeemingVoucher] = useState(false);
   const [isConverted, setIsConverted] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [waNotice, setWaNotice] = useState<{ sent: boolean; text: string; fallbackUrl?: string } | null>(null);
 
   useEffect(() => {
     fetchDetail();
@@ -43,6 +53,28 @@ export default function ApplicantDetailModal({ applicantId, onClose, onUpdate }:
     ]);
     if (appRes) {
       setApplicant(appRes);
+      const resolvedTenantId = appRes.tenantId || activeTenant?.id || '';
+      if (appRes.acceptanceMessage) setAcceptanceMessage(appRes.acceptanceMessage);
+      if (appRes.voucherCode) {
+        setIssueVoucher(true);
+        setVoucherTitle(appRes.voucherTitle || '');
+      } else if (resolvedTenantId) {
+        ppdbSettingsService.getByTenant(resolvedTenantId).then((sRes) => {
+          if (sRes.isSuccess && sRes.getValue()) {
+            const s = sRes.getValue()!;
+            if (!appRes.acceptanceMessage && s.defaultAcceptanceMessage) {
+              setAcceptanceMessage(s.defaultAcceptanceMessage);
+            }
+            if (s.defaultVoucherTitle || s.defaultAcceptanceMessage) {
+              setIssueVoucher(Boolean(s.defaultVoucherTitle));
+              setVoucherTitle(s.defaultVoucherTitle || '');
+              if (s.defaultVoucherValidityDays) {
+                setVoucherValidityDays(String(s.defaultVoucherValidityDays));
+              }
+            }
+          }
+        });
+      }
       if (appRes.createdBy) {
         import('../../../domains/academic/services').then(({ usersService }) => {
           usersService.getByIdResult(appRes.createdBy).then(u => {
@@ -61,17 +93,53 @@ export default function ApplicantDetailModal({ applicantId, onClose, onUpdate }:
   };
 
 
+  const notifyApplicantStatusViaApi = async () => {
+    const tenantId = applicant?.tenantId || activeTenant?.id || '';
+    if (!tenantId) return;
+    try {
+      const resp = await fetch('/api/ppdb/notify-status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          tenantId,
+          applicantId,
+        }),
+      });
+      const json = await resp.json().catch(() => null);
+      if (resp.ok && json?.success) {
+        if (json.waSent) {
+          setWaNotice({
+            sent: true,
+            text: 'Notifikasi WhatsApp otomatis berhasil dikirim ke calon siswa.',
+            fallbackUrl: json.waFallbackUrl,
+          });
+        } else {
+          setWaNotice({
+            sent: false,
+            text: `Status tersimpan. WA otomatis belum terkirim (${json.waError || 'Token Fonnte belum diatur'}) — gunakan tombol Kirim WA Manual di sebelah kanan.`,
+            fallbackUrl: json.waFallbackUrl,
+          });
+        }
+      }
+    } catch {
+      // Non-blocking: status update already succeeded
+    }
+  };
+
   const handleVerify = async () => {
     if (!user) return;
     setVerifying(true);
     setErrorMsg('');
+    setWaNotice(null);
     const res = await admissionVerificationService.verifyApplicant(applicantId, user.uid, notes);
     setVerifying(false);
     if (res.isFailure) {
       setErrorMsg(res.getError()!);
     } else {
       onUpdate();
-      fetchDetail();
+      await fetchDetail();
+      await notifyApplicantStatusViaApi();
     }
   };
 
@@ -83,13 +151,71 @@ export default function ApplicantDetailModal({ applicantId, onClose, onUpdate }:
     }
     setVerifying(true);
     setErrorMsg('');
+    setWaNotice(null);
     const res = await admissionVerificationService.requestRevision(applicantId, user.uid, notes);
     setVerifying(false);
     if (res.isFailure) {
       setErrorMsg(res.getError()!);
     } else {
       onUpdate();
-      fetchDetail();
+      await fetchDetail();
+      await notifyApplicantStatusViaApi();
+    }
+  };
+
+  const handleSelectionDecision = async (
+    targetStatus: ApplicantStatus.SELECTED | ApplicantStatus.NOT_SELECTED | ApplicantStatus.WAITLISTED
+  ) => {
+    if (!user) return;
+    setVerifying(true);
+    setErrorMsg('');
+    setWaNotice(null);
+    const parsedDays = parseInt(voucherValidityDays, 10);
+    const res = await admissionSelectionService.manuallySelectApplicant(
+      applicantId,
+      user.uid,
+      targetStatus,
+      notes,
+      false,
+      targetStatus === ApplicantStatus.SELECTED
+        ? {
+            acceptanceMessage,
+            issueVoucher,
+            voucherTitle,
+            voucherValidityDays: Number.isFinite(parsedDays) && parsedDays > 0 ? parsedDays : null,
+          }
+        : undefined
+    );
+    setVerifying(false);
+    if (res.isFailure) {
+      setErrorMsg(res.getError()!);
+    } else {
+      onUpdate();
+      await fetchDetail();
+      await notifyApplicantStatusViaApi();
+    }
+  };
+
+  const handleRedeemVoucher = async () => {
+    if (!user || !applicant?.voucherCode) return;
+    if (!window.confirm(`Tandai kupon ${applicant.voucherCode} (${applicant.voucherTitle || 'Manfaat Penerimaan'}) sudah diambil oleh ${applicant.fullName}?`)) {
+      return;
+    }
+    setRedeemingVoucher(true);
+    setErrorMsg('');
+    const actorName = profile?.name || user.displayName || user.email || 'Petugas TU';
+    const res = await admissionSelectionService.redeemAcceptanceVoucher(
+      applicantId,
+      user.uid,
+      actorName,
+      applicant.tenantId || activeTenant?.id
+    );
+    setRedeemingVoucher(false);
+    if (res.isFailure) {
+      setErrorMsg(res.getError()!);
+    } else {
+      onUpdate();
+      await fetchDetail();
     }
   };
 
@@ -186,6 +312,32 @@ export default function ApplicantDetailModal({ applicantId, onClose, onUpdate }:
             <div className="mb-6 p-4 bg-red-50 text-red-700 rounded-xl flex items-start border border-red-100 shadow-sm">
               <AlertCircle className="w-5 h-5 mr-3 mt-0.5 flex-shrink-0" />
               <p className="text-sm font-medium">{errorMsg}</p>
+            </div>
+          )}
+
+          {waNotice && (
+            <div
+              className={`mb-6 p-4 rounded-xl flex flex-wrap items-center justify-between gap-3 border shadow-sm ${
+                waNotice.sent
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                  : 'bg-amber-50 text-amber-900 border-amber-200'
+              }`}
+            >
+              <div className="flex items-start gap-2.5 text-sm">
+                <MessageCircle className="w-5 h-5 mt-0.5 shrink-0" />
+                <span>{waNotice.text}</span>
+              </div>
+              {waNotice.fallbackUrl && (
+                <a
+                  href={waNotice.fallbackUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>{waNotice.sent ? 'Buka Chat WA' : 'Kirim WA Manual'}</span>
+                </a>
+              )}
             </div>
           )}
 
@@ -630,9 +782,67 @@ export default function ApplicantDetailModal({ applicantId, onClose, onUpdate }:
                 </div>
               </div>
 
+              {applicant.voucherCode && (
+                <div className="bg-white p-6 rounded-xl border border-indigo-200 shadow-sm space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-indigo-100 pb-3">
+                    <div className="flex items-center gap-2">
+                      <Ticket className="w-5 h-5 text-indigo-600" />
+                      <h3 className="text-base font-bold text-gray-900">
+                        Kupon Manfaat Diterima
+                      </h3>
+                    </div>
+                    {applicant.voucherRedeemedAt ? (
+                      <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
+                        SUDAH DIAMBIL • {formatDateIdShort(applicant.voucherRedeemedAt)}
+                      </span>
+                    ) : (
+                      <span className="px-3 py-1 rounded-full text-xs font-bold bg-indigo-100 text-indigo-800">
+                        AKTIF (BELUM DIAMBIL)
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
+                    <div>
+                      <span className="text-xs text-gray-500 block">Kode Kupon</span>
+                      <strong className="font-mono text-indigo-700 text-base">{applicant.voucherCode}</strong>
+                    </div>
+                    <div>
+                      <span className="text-xs text-gray-500 block">Manfaat</span>
+                      <strong className="text-gray-900">{applicant.voucherTitle || 'Manfaat Penerimaan'}</strong>
+                    </div>
+                    <div>
+                      <span className="text-xs text-gray-500 block">Berlaku s/d</span>
+                      <strong className="text-gray-900">
+                        {applicant.voucherExpiresAt ? formatDateIdShort(applicant.voucherExpiresAt) : 'Tanpa batas'}
+                      </strong>
+                    </div>
+                  </div>
+                  {applicant.acceptanceMessage && (
+                    <p className="text-xs text-gray-700 bg-slate-50 border border-slate-200 rounded-lg p-3 whitespace-pre-line">
+                      {applicant.acceptanceMessage}
+                    </p>
+                  )}
+                  {applicant.voucherRedeemedAt ? (
+                    <p className="text-xs text-emerald-700 font-medium">
+                      Diserahkan oleh {applicant.voucherRedeemedBy || 'Petugas TU'} pada {formatDateIdShort(applicant.voucherRedeemedAt)}.
+                    </p>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleRedeemVoucher}
+                      disabled={redeemingVoucher}
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                    >
+                      <CheckCircle className="w-4 h-4" />
+                      <span>{redeemingVoucher ? 'Memproses...' : 'Tandai Kupon Sudah Diambil'}</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
               <PermissionGuard permission="admission:select" fallback={<div className="bg-gray-50 p-4 rounded-xl text-gray-500 text-center border border-gray-200">Anda tidak memiliki izin untuk melakukan seleksi.</div>}>
-                <div className="bg-white p-6 rounded-xl border border-gray-100 shadow-sm">
-                  <h3 className="text-lg font-bold text-gray-900 mb-4 border-b pb-4">Keputusan Seleksi Manual</h3>
+                <div className="bg-white p-6 rounded-xl border border-gray-100 shadow-sm space-y-5">
+                  <h3 className="text-lg font-bold text-gray-900 border-b pb-4">Keputusan Seleksi Manual</h3>
                   
                   {!['VERIFIED', 'SELECTED', 'NOT_SELECTED', 'WAITLISTED'].includes(applicant.status) ? (
                     <div className="bg-yellow-50 text-yellow-700 p-4 rounded-xl flex items-center border border-yellow-200">
@@ -644,58 +854,87 @@ export default function ApplicantDetailModal({ applicantId, onClose, onUpdate }:
                     </div>
                   ) : (
                     <>
-                      <div className="mb-6">
-                        <label className="block text-sm font-semibold text-gray-900 mb-2">Catatan Seleksi (Internal)</label>
+                      <div>
+                        <label className="block text-sm font-semibold text-gray-900 mb-2">Catatan Seleksi</label>
                         <textarea 
                           value={notes}
                           onChange={e => setNotes(e.target.value)}
-                          className="w-full border border-gray-300 rounded-xl p-4 outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 text-sm transition-all shadow-sm"
-                          rows={3}
-                          placeholder="Tambahkan catatan khusus terkait keputusan seleksi..."
+                          className="w-full border border-gray-300 rounded-xl p-3.5 outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 text-sm transition-all shadow-sm"
+                          rows={2}
+                          placeholder="Catatan singkat panitia (opsional)..."
                         />
                       </div>
+
+                      <div className="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-3">
+                        <label className="block text-sm font-bold text-emerald-900">
+                          Pesan Khusus &amp; Kupon jika Diterima (Opsional)
+                        </label>
+                        <textarea
+                          value={acceptanceMessage}
+                          onChange={(e) => setAcceptanceMessage(e.target.value)}
+                          rows={3}
+                          placeholder="Contoh: Selamat! Anda berhak mendapatkan GRATIS 1 Stel Seragam. Tunjukkan kupon ini ke ruang TU saat daftar ulang."
+                          className="w-full border border-emerald-200 bg-white rounded-lg p-3 text-sm outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                        />
+                        <label className="flex items-center gap-2 text-xs font-semibold text-emerald-900 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={issueVoucher}
+                            onChange={(e) => setIssueVoucher(e.target.checked)}
+                            className="rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
+                          />
+                          <span>Terbitkan Kupon Manfaat Digital (1 kode kupon unik + QR untuk siswa ini)</span>
+                        </label>
+                        {issueVoucher && (
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                            <div className="sm:col-span-2">
+                              <input
+                                type="text"
+                                value={voucherTitle}
+                                onChange={(e) => setVoucherTitle(e.target.value)}
+                                placeholder="Judul Kupon (mis. Gratis 1 Stel Seragam)"
+                                className="w-full border border-emerald-200 bg-white rounded-lg px-3 py-2 text-xs outline-none focus:border-emerald-500"
+                              />
+                            </div>
+                            <div>
+                              <input
+                                type="number"
+                                min={1}
+                                max={365}
+                                value={voucherValidityDays}
+                                onChange={(e) => setVoucherValidityDays(e.target.value)}
+                                placeholder="Berlaku (hari)"
+                                className="w-full border border-emerald-200 bg-white rounded-lg px-3 py-2 text-xs outline-none focus:border-emerald-500"
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
                       <div className="flex flex-col sm:flex-row gap-3">
                         <button 
-                          onClick={async () => {
-                             if (!user) return;
-                             setVerifying(true);
-                             const res = await admissionSelectionService.manuallySelectApplicant(applicantId, user.uid, 'NOT_SELECTED' as any, notes);
-                             setVerifying(false);
-                             if (res.isFailure) setErrorMsg(res.getError()!);
-                             else { onUpdate(); fetchDetail(); }
-                          }}
+                          type="button"
+                          onClick={() => handleSelectionDecision(ApplicantStatus.NOT_SELECTED)}
                           disabled={verifying}
-                          className="flex-1 flex justify-center items-center px-6 py-3 border border-red-200 text-red-700 bg-red-50 hover:bg-red-100 rounded-xl font-bold text-sm transition-colors shadow-sm disabled:opacity-50"
+                          className="flex-1 flex justify-center items-center px-6 py-3 border border-red-200 text-red-700 bg-red-50 hover:bg-red-100 rounded-xl font-bold text-sm transition-colors shadow-sm disabled:opacity-50 cursor-pointer"
                         >
                           {verifying ? <div className="w-4 h-4 border-2 border-red-700 border-t-transparent rounded-full animate-spin mr-2"></div> : <X className="w-5 h-5 mr-2" />}
                           Tolak (Tidak Lulus)
                         </button>
                         <button 
-                          onClick={async () => {
-                             if (!user) return;
-                             setVerifying(true);
-                             const res = await admissionSelectionService.manuallySelectApplicant(applicantId, user.uid, 'WAITLISTED' as any, notes);
-                             setVerifying(false);
-                             if (res.isFailure) setErrorMsg(res.getError()!);
-                             else { onUpdate(); fetchDetail(); }
-                          }}
+                          type="button"
+                          onClick={() => handleSelectionDecision(ApplicantStatus.WAITLISTED)}
                           disabled={verifying}
-                          className="flex-1 flex justify-center items-center px-6 py-3 border border-yellow-200 text-yellow-700 bg-yellow-50 hover:bg-yellow-100 rounded-xl font-bold text-sm transition-colors shadow-sm disabled:opacity-50"
+                          className="flex-1 flex justify-center items-center px-6 py-3 border border-yellow-200 text-yellow-700 bg-yellow-50 hover:bg-yellow-100 rounded-xl font-bold text-sm transition-colors shadow-sm disabled:opacity-50 cursor-pointer"
                         >
                           {verifying ? <div className="w-4 h-4 border-2 border-yellow-700 border-t-transparent rounded-full animate-spin mr-2"></div> : <Clock className="w-5 h-5 mr-2" />}
                           Daftar Tunggu
                         </button>
                         <button 
-                          onClick={async () => {
-                             if (!user) return;
-                             setVerifying(true);
-                             const res = await admissionSelectionService.manuallySelectApplicant(applicantId, user.uid, 'SELECTED' as any, notes);
-                             setVerifying(false);
-                             if (res.isFailure) setErrorMsg(res.getError()!);
-                             else { onUpdate(); fetchDetail(); }
-                          }}
+                          type="button"
+                          onClick={() => handleSelectionDecision(ApplicantStatus.SELECTED)}
                           disabled={verifying}
-                          className="flex-1 flex justify-center items-center px-6 py-3 border border-transparent text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl font-bold text-sm transition-colors shadow-sm disabled:opacity-50"
+                          className="flex-1 flex justify-center items-center px-6 py-3 border border-transparent text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl font-bold text-sm transition-colors shadow-sm disabled:opacity-50 cursor-pointer"
                         >
                           {verifying ? <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin mr-2"></div> : <Award className="w-5 h-5 mr-2" />}
                           Terima (Lulus)

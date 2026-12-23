@@ -1,12 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { Calendar, Save, X, Clock, BookOpen, Settings, Plus, FileText, Trash2, CheckCircle2, AlertCircle, CalendarDays, RefreshCw, Edit, Edit2, UserCircle, Upload, Image as ImageIcon, FileDown, Sparkles, Search, Lock, ClipboardCheck } from 'lucide-react';
+import { Calendar, Save, X, Clock, BookOpen, Settings, Plus, FileText, Trash2, CheckCircle2, AlertCircle, CalendarDays, RefreshCw, Edit, Edit2, UserCircle, Upload, Image as ImageIcon, FileDown, Sparkles, Search, Lock, ClipboardCheck, Moon } from 'lucide-react';
 import { collection, addDoc, doc, getDoc, deleteDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { 
   getMasterCurriculumConfig, updateMasterCurriculumConfig,
   getAcademicCalendar, updateAcademicCalendar,
   replaceAllSchedules, getUsersByRoles, getStudents,
-  createUser, updateUser, updateUserClassName, getSchedules
+  createUser, updateUser, updateUserClassName, batchUpdateUsersClassName, getSchedules
 } from '../../domains/academic/services';
 import { useVirtualMode } from '../../contexts/VirtualModeContext';
 import { useAuth } from '../../contexts/AuthContext';
@@ -30,6 +30,14 @@ import {
   normalizeCalendarDateToIso,
   normalizeCalendarEvent,
 } from '../../lib/academicCalendarUtils';
+import {
+  SpecialTimeModeConfig,
+  createRamadhanPreset,
+  resolveEffectiveBellConfig,
+  buildDayBellTimeline,
+  getPeriodClockRange,
+  shouldInsertBreakAfterPeriod,
+} from '../../lib/bellScheduleUtils';
 
 interface Teacher {
   uid: string;
@@ -86,6 +94,7 @@ export default function CurriculumDashboard() {
   const [fridayBreakDuration, setFridayBreakDuration] = useState(15);
   const [fridayBreak1AfterPeriod, setFridayBreak1AfterPeriod] = useState(4);
   const [fridayBreak2AfterPeriod, setFridayBreak2AfterPeriod] = useState(6);
+  const [specialTimeMode, setSpecialTimeMode] = useState<SpecialTimeModeConfig | null>(null);
   const [isTimeOffSubmissionOpen, setIsTimeOffSubmissionOpen] = useState(false);
   
   // States Guru
@@ -173,7 +182,7 @@ export default function CurriculumDashboard() {
           if (data.startTime) setStartTime(data.startTime);
           if (data.periodDuration) setPeriodDuration(data.periodDuration);
           if (data.breakCount !== undefined) setBreakCount(data.breakCount);
-          if (data.breakDuration) setBreakDuration(data.breakDuration);
+          if (data.breakDuration !== undefined) setBreakDuration(data.breakDuration);
           if (data.break1AfterPeriod) setBreak1AfterPeriod(data.break1AfterPeriod);
           if (data.break2AfterPeriod) setBreak2AfterPeriod(data.break2AfterPeriod);
           if (data.fridayStartTime) setFridayStartTime(data.fridayStartTime);
@@ -182,6 +191,7 @@ export default function CurriculumDashboard() {
           if (data.fridayBreakDuration !== undefined) setFridayBreakDuration(data.fridayBreakDuration);
           if (data.fridayBreak1AfterPeriod !== undefined) setFridayBreak1AfterPeriod(data.fridayBreak1AfterPeriod);
           if (data.fridayBreak2AfterPeriod !== undefined) setFridayBreak2AfterPeriod(data.fridayBreak2AfterPeriod);
+          if (data.specialTimeMode !== undefined) setSpecialTimeMode(data.specialTimeMode || null);
           if (data.isTimeOffSubmissionOpen !== undefined) setIsTimeOffSubmissionOpen(data.isTimeOffSubmissionOpen);
         }
       } catch (error) {
@@ -249,6 +259,7 @@ export default function CurriculumDashboard() {
     if (updates.fridayBreakDuration !== undefined) setFridayBreakDuration(updates.fridayBreakDuration);
     if (updates.fridayBreak1AfterPeriod !== undefined) setFridayBreak1AfterPeriod(updates.fridayBreak1AfterPeriod);
     if (updates.fridayBreak2AfterPeriod !== undefined) setFridayBreak2AfterPeriod(updates.fridayBreak2AfterPeriod);
+    if (updates.specialTimeMode !== undefined) setSpecialTimeMode(updates.specialTimeMode || null);
     if (updates.isTimeOffSubmissionOpen !== undefined) setIsTimeOffSubmissionOpen(updates.isTimeOffSubmissionOpen);
 
     if (isTestingMode) {
@@ -335,6 +346,7 @@ export default function CurriculumDashboard() {
               fridayStartTime={fridayStartTime} fridayPeriodDuration={fridayPeriodDuration}
               fridayBreakCount={fridayBreakCount} fridayBreakDuration={fridayBreakDuration}
               fridayBreak1AfterPeriod={fridayBreak1AfterPeriod} fridayBreak2AfterPeriod={fridayBreak2AfterPeriod}
+              specialTimeMode={specialTimeMode} periodsPerDay={periodsPerDay}
               piketTeachers={piketTeachers} teachers={teachers}
               updateMasterData={updateMasterData} loading={loadingData} isReadOnly={isReadOnly}
             />
@@ -379,6 +391,7 @@ export default function CurriculumDashboard() {
               fridayStartTime={fridayStartTime} fridayPeriodDuration={fridayPeriodDuration}
               fridayBreakCount={fridayBreakCount} fridayBreakDuration={fridayBreakDuration}
               fridayBreak1AfterPeriod={fridayBreak1AfterPeriod} fridayBreak2AfterPeriod={fridayBreak2AfterPeriod}
+              specialTimeMode={specialTimeMode}
               isTimeOffSubmissionOpen={isTimeOffSubmissionOpen}
               updateMasterData={updateMasterData}
             />
@@ -411,6 +424,7 @@ export default function CurriculumDashboard() {
               fridayBreakCount={fridayBreakCount}
               startTime={startTime} periodDuration={periodDuration} breakDuration={breakDuration}
               fridayStartTime={fridayStartTime} fridayPeriodDuration={fridayPeriodDuration} fridayBreakDuration={fridayBreakDuration}
+              specialTimeMode={specialTimeMode}
             />
           )}
           {activeTab === 'exam' && (
@@ -445,11 +459,23 @@ export default function CurriculumDashboard() {
 function StrukturWaktuPanel({ 
   startTime, periodDuration, breakCount, breakDuration, 
   break1AfterPeriod, break2AfterPeriod,
-  fridayStartTime, fridayPeriodDuration, fridayBreakCount, fridayBreakDuration, fridayBreak1AfterPeriod, fridayBreak2AfterPeriod, updateMasterData, loading, isReadOnly
+  fridayStartTime, fridayPeriodDuration, fridayBreakCount, fridayBreakDuration, fridayBreak1AfterPeriod, fridayBreak2AfterPeriod,
+  specialTimeMode, periodsPerDay, updateMasterData, loading, isReadOnly
 }: any) {
+  const buildDefaultSpecial = (): SpecialTimeModeConfig => ({
+    ...createRamadhanPreset({
+      startTime, periodDuration, breakCount, breakDuration, break1AfterPeriod, break2AfterPeriod,
+      fridayStartTime, fridayPeriodDuration, fridayBreakCount, fridayBreakDuration, fridayBreak1AfterPeriod, fridayBreak2AfterPeriod,
+    }),
+    mode: 'off',
+  });
+
   const [localState, setLocalState] = useState({
     startTime, periodDuration, breakCount, breakDuration, break1AfterPeriod, break2AfterPeriod, fridayStartTime, fridayPeriodDuration, fridayBreakCount, fridayBreakDuration, fridayBreak1AfterPeriod, fridayBreak2AfterPeriod
   });
+  const [localSpecial, setLocalSpecial] = useState<SpecialTimeModeConfig>(
+    specialTimeMode ? { ...buildDefaultSpecial(), ...specialTimeMode } : buildDefaultSpecial()
+  );
 
   const [saving, setSaving] = useState(false);
 
@@ -457,11 +483,51 @@ function StrukturWaktuPanel({
     setLocalState({ startTime, periodDuration, breakCount, breakDuration, break1AfterPeriod, break2AfterPeriod, fridayStartTime, fridayPeriodDuration, fridayBreakCount, fridayBreakDuration, fridayBreak1AfterPeriod, fridayBreak2AfterPeriod });
   }, [startTime, periodDuration, breakCount, breakDuration, break1AfterPeriod, break2AfterPeriod, fridayStartTime, fridayPeriodDuration, fridayBreakCount, fridayBreakDuration, fridayBreak1AfterPeriod, fridayBreak2AfterPeriod]);
 
+  useEffect(() => {
+    setLocalSpecial(
+      specialTimeMode ? { ...buildDefaultSpecial(), ...specialTimeMode } : buildDefaultSpecial()
+    );
+  }, [specialTimeMode]);
+
+  const handleApplyRamadhanPreset = () => {
+    const preset = createRamadhanPreset(localState);
+    setLocalSpecial((prev) => ({
+      ...preset,
+      mode: prev.mode === 'off' ? 'date_range' : prev.mode,
+      startDate: prev.startDate || '',
+      endDate: prev.endDate || '',
+    }));
+  };
+
   const handleSave = async () => {
+    if (localSpecial.mode === 'date_range') {
+      if (!localSpecial.startDate || !localSpecial.endDate) {
+        alert('Isi Tanggal Mulai dan Tanggal Selesai untuk aktivasi otomatis Mode Waktu Khusus.');
+        return;
+      }
+      if (localSpecial.startDate > localSpecial.endDate) {
+        alert('Tanggal Mulai tidak boleh lebih besar dari Tanggal Selesai.');
+        return;
+      }
+    }
     setSaving(true);
-    await updateMasterData(localState);
+    await updateMasterData({
+      ...localState,
+      specialTimeMode: localSpecial,
+    });
     setSaving(false);
   };
+
+  const effectivePreview = resolveEffectiveBellConfig({ ...localState, specialTimeMode: localSpecial });
+  const forcedSpecialPreview = resolveEffectiveBellConfig(
+    { ...localState, specialTimeMode: localSpecial },
+    { forceMode: 'special' }
+  );
+  const samplePeriods = Number(periodsPerDay) || 8;
+  const normalRegTimeline = buildDayBellTimeline(localState, { isFriday: false, periodsPerDay: samplePeriods });
+  const specialRegTimeline = buildDayBellTimeline(forcedSpecialPreview.bell, { isFriday: false, periodsPerDay: samplePeriods });
+  const normalFriTimeline = buildDayBellTimeline(localState, { isFriday: true, periodsPerDay: samplePeriods });
+  const specialFriTimeline = buildDayBellTimeline(forcedSpecialPreview.bell, { isFriday: true, periodsPerDay: samplePeriods });
 
   if (loading) {
     return <div className="text-center py-10"><div className="animate-spin w-8 h-8 border-4 border-blue-500 border-t-transparent rounded-full mx-auto"></div></div>;
@@ -610,6 +676,275 @@ function StrukturWaktuPanel({
               onChange={(e) => setLocalState({ ...localState, fridayPeriodDuration: Number(e.target.value) })}
               className="w-full border border-blue-300 rounded-lg px-3 py-2 bg-white outline-none focus:border-blue-500"
             />
+          </div>
+        </div>
+      </div>
+
+      {/* Mode Waktu Khusus: Ramadhan / Pengurangan Durasi JP & Pergeseran Istirahat */}
+      <div className="bg-emerald-50/60 p-5 rounded-xl border border-emerald-200 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-emerald-200 pb-3">
+          <div className="flex items-start gap-2.5">
+            <div className="p-2 rounded-lg bg-emerald-100 text-emerald-700 shrink-0">
+              <Moon className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h4 className="font-semibold text-emerald-950">Mode Waktu Khusus (Ramadhan / Pengurangan Jam)</h4>
+                <span
+                  className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
+                    effectivePreview.isSpecialActive
+                      ? 'bg-emerald-600 text-white'
+                      : localSpecial.mode === 'date_range'
+                        ? 'bg-amber-100 text-amber-800 border border-amber-200'
+                        : 'bg-gray-200 text-gray-600'
+                  }`}
+                >
+                  {effectivePreview.isSpecialActive
+                    ? 'Aktif Hari Ini'
+                    : localSpecial.mode === 'date_range'
+                      ? 'Terjadwal Otomatis'
+                      : 'Nonaktif'}
+                </span>
+              </div>
+              <p className="text-xs text-emerald-800 mt-0.5">
+                Jumlah JP per hari &amp; susunan jadwal utama tetap aman. Hanya mengurangi durasi menit per JP serta mengatur jam masuk &amp; letak/durasi istirahat.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={isReadOnly}
+            onClick={handleApplyRamadhanPreset}
+            className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-100 transition-colors disabled:opacity-50"
+          >
+            Isi Preset Ramadhan
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div>
+            <label className="block text-xs font-semibold text-emerald-950 mb-1">Status Aktivasi</label>
+            <select
+              value={localSpecial.mode}
+              disabled={isReadOnly}
+              onChange={(e) => setLocalSpecial({ ...localSpecial, mode: e.target.value as any })}
+              className="w-full border border-emerald-300 rounded-lg px-3 py-2 text-sm bg-white outline-none focus:border-emerald-600"
+            >
+              <option value="off">Nonaktif (Gunakan Jam Normal)</option>
+              <option value="date_range">Otomatis Sesuai Rentang Tanggal</option>
+              <option value="manual">Aktifkan Manual Sekarang</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-emerald-950 mb-1">Nama Mode / Kejadian</label>
+            <input
+              type="text"
+              disabled={isReadOnly}
+              value={localSpecial.label}
+              onChange={(e) => setLocalSpecial({ ...localSpecial, label: e.target.value })}
+              placeholder="Contoh: Mode Ramadhan 1448 H"
+              className="w-full border border-emerald-300 rounded-lg px-3 py-2 text-sm bg-white outline-none focus:border-emerald-600"
+            />
+          </div>
+
+          {localSpecial.mode === 'date_range' ? (
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-semibold text-emerald-950 mb-1">Mulai Tanggal</label>
+                <input
+                  type="date"
+                  disabled={isReadOnly}
+                  value={localSpecial.startDate || ''}
+                  onChange={(e) => setLocalSpecial({ ...localSpecial, startDate: e.target.value })}
+                  className="w-full border border-emerald-300 rounded-lg px-2.5 py-2 text-xs bg-white outline-none focus:border-emerald-600"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-emerald-950 mb-1">Sampai Tanggal</label>
+                <input
+                  type="date"
+                  disabled={isReadOnly}
+                  value={localSpecial.endDate || ''}
+                  onChange={(e) => setLocalSpecial({ ...localSpecial, endDate: e.target.value })}
+                  className="w-full border border-emerald-300 rounded-lg px-2.5 py-2 text-xs bg-white outline-none focus:border-emerald-600"
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-end">
+              <div className="w-full text-xs text-emerald-900 bg-white/80 border border-emerald-200 rounded-lg px-3 py-2">
+                {localSpecial.mode === 'manual'
+                  ? 'Mode ini langsung aktif di PDF Jadwal, Dashboard Guru, dan Dashboard Siswa hingga dinonaktifkan.'
+                  : 'Pengaturan di bawah tetap tersimpan dan bisa dicetak lebih awal melalui Pratinjau Jadwal.'}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+          {/* Special Regular Days */}
+          <div className="bg-white p-4 rounded-xl border border-emerald-200 space-y-3">
+            <h5 className="text-sm font-bold text-gray-800 border-b border-gray-100 pb-1.5">
+              Hari Reguler Khusus (Senin - Kamis &amp; Sabtu)
+            </h5>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1">Jam Masuk</label>
+                <input
+                  type="time"
+                  disabled={isReadOnly}
+                  value={localSpecial.startTime || localState.startTime}
+                  onChange={(e) => setLocalSpecial({ ...localSpecial, startTime: e.target.value })}
+                  className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1">Durasi 1 JP (Menit)</label>
+                <input
+                  type="number" min="10" max="120"
+                  disabled={isReadOnly}
+                  value={localSpecial.periodDuration ?? 30}
+                  onChange={(e) => setLocalSpecial({ ...localSpecial, periodDuration: Number(e.target.value) })}
+                  className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1">Jumlah Istirahat</label>
+                <input
+                  type="number" min="0" max="2"
+                  disabled={isReadOnly}
+                  value={localSpecial.breakCount ?? 1}
+                  onChange={(e) => setLocalSpecial({ ...localSpecial, breakCount: Number(e.target.value) })}
+                  className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1">Durasi Istirahat (Menit)</label>
+                <input
+                  type="number" min="0" max="60"
+                  disabled={isReadOnly}
+                  value={localSpecial.breakDuration ?? 10}
+                  onChange={(e) => setLocalSpecial({ ...localSpecial, breakDuration: Number(e.target.value) })}
+                  className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white"
+                />
+              </div>
+              {(localSpecial.breakCount ?? 1) >= 1 && (
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">Istirahat 1 (Setelah JP Ke-)</label>
+                  <input
+                    type="number" min="1" max="12"
+                    disabled={isReadOnly}
+                    value={localSpecial.break1AfterPeriod ?? 4}
+                    onChange={(e) => setLocalSpecial({ ...localSpecial, break1AfterPeriod: Number(e.target.value) })}
+                    className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white"
+                  />
+                </div>
+              )}
+              {(localSpecial.breakCount ?? 1) >= 2 && (
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">Istirahat 2 (Setelah JP Ke-)</label>
+                  <input
+                    type="number" min="1" max="12"
+                    disabled={isReadOnly}
+                    value={localSpecial.break2AfterPeriod ?? 6}
+                    onChange={(e) => setLocalSpecial({ ...localSpecial, break2AfterPeriod: Number(e.target.value) })}
+                    className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white"
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Special Friday */}
+          <div className="bg-white p-4 rounded-xl border border-emerald-200 space-y-3">
+            <h5 className="text-sm font-bold text-blue-900 border-b border-gray-100 pb-1.5">
+              Hari Jumat Khusus
+            </h5>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1">Jam Masuk (Jumat)</label>
+                <input
+                  type="time"
+                  disabled={isReadOnly}
+                  value={localSpecial.fridayStartTime || localState.fridayStartTime}
+                  onChange={(e) => setLocalSpecial({ ...localSpecial, fridayStartTime: e.target.value })}
+                  className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1">Durasi 1 JP Jumat (Menit)</label>
+                <input
+                  type="number" min="10" max="120"
+                  disabled={isReadOnly}
+                  value={localSpecial.fridayPeriodDuration ?? 25}
+                  onChange={(e) => setLocalSpecial({ ...localSpecial, fridayPeriodDuration: Number(e.target.value) })}
+                  className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1">Jumlah Istirahat (Jumat)</label>
+                <input
+                  type="number" min="0" max="2"
+                  disabled={isReadOnly}
+                  value={localSpecial.fridayBreakCount ?? 1}
+                  onChange={(e) => setLocalSpecial({ ...localSpecial, fridayBreakCount: Number(e.target.value) })}
+                  className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1">Durasi Istirahat (Menit)</label>
+                <input
+                  type="number" min="0" max="60"
+                  disabled={isReadOnly}
+                  value={localSpecial.fridayBreakDuration ?? 10}
+                  onChange={(e) => setLocalSpecial({ ...localSpecial, fridayBreakDuration: Number(e.target.value) })}
+                  className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white"
+                />
+              </div>
+              {(localSpecial.fridayBreakCount ?? 1) >= 1 && (
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">Istirahat 1 (Setelah JP Ke-)</label>
+                  <input
+                    type="number" min="1" max="12"
+                    disabled={isReadOnly}
+                    value={localSpecial.fridayBreak1AfterPeriod ?? 4}
+                    onChange={(e) => setLocalSpecial({ ...localSpecial, fridayBreak1AfterPeriod: Number(e.target.value) })}
+                    className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white"
+                  />
+                </div>
+              )}
+              {(localSpecial.fridayBreakCount ?? 1) >= 2 && (
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">Istirahat 2 (Setelah JP Ke-)</label>
+                  <input
+                    type="number" min="1" max="12"
+                    disabled={isReadOnly}
+                    value={localSpecial.fridayBreak2AfterPeriod ?? 6}
+                    onChange={(e) => setLocalSpecial({ ...localSpecial, fridayBreak2AfterPeriod: Number(e.target.value) })}
+                    className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white"
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Live Dismissal Comparison Preview */}
+        <div className="bg-white/90 border border-emerald-200 rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-950">
+          <div className="font-semibold flex items-center gap-1.5">
+            <Clock className="w-4 h-4 text-emerald-600" />
+            <span>Estimasi Jam Pulang ({samplePeriods} JP):</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-4">
+            <span>
+              Reguler: <span className="text-gray-500 line-through">{normalRegTimeline.endTime}</span>{' '}
+              <strong className="text-emerald-700">{specialRegTimeline.endTime}</strong>
+            </span>
+            <span>
+              Jumat: <span className="text-gray-500 line-through">{normalFriTimeline.endTime}</span>{' '}
+              <strong className="text-emerald-700">{specialFriTimeline.endTime}</strong>
+            </span>
           </div>
         </div>
       </div>
@@ -771,9 +1106,11 @@ function ParameterMasterPanel({
               const affectedStudents = (studentsRes.getValue() || []).filter(
                 (s: any) => s.className === oldName && (s.uid || s.id)
               );
-              await Promise.all(
-                affectedStudents.map((s: any) => updateUserClassName(s.uid || s.id, trimmedName))
-              );
+              const affectedUids = affectedStudents.map((s: any) => s.uid || s.id);
+              const syncRes = await batchUpdateUsersClassName(affectedUids, trimmedName);
+              if (syncRes.isFailure) {
+                throw new Error(syncRes.getError());
+              }
             }
           } catch (err) {
             console.warn('Failed to sync renamed class to students:', err);
@@ -1016,7 +1353,7 @@ function KetersediaanGuruPanel({
   teachers, setTeachers, loading, daysPerWeek, periodsPerDay, isTestingMode, isReadOnly, tenantId, teachingLoads,
   startTime, periodDuration, breakCount, breakDuration, break1AfterPeriod, break2AfterPeriod, fridayStartTime, fridayPeriodDuration,
   fridayBreakCount, fridayBreakDuration, fridayBreak1AfterPeriod, fridayBreak2AfterPeriod,
-  isTimeOffSubmissionOpen, updateMasterData
+  specialTimeMode, isTimeOffSubmissionOpen, updateMasterData
 }: any) {
   const [editingTeacher, setEditingTeacher] = useState<Teacher | null>(null);
   const [tempMaxHours, setTempMaxHours] = useState(24);
@@ -1082,34 +1419,17 @@ function KetersediaanGuruPanel({
 
   const days = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'].slice(0, daysPerWeek);
 
-  const parseTime = (timeStr: string) => {
-    const [h, m] = (timeStr || '00:00').split(':').map(Number);
-    return (h || 0) * 60 + (m || 0);
-  };
+  const effectiveBell = resolveEffectiveBellConfig({
+    startTime, periodDuration, breakCount, breakDuration, break1AfterPeriod, break2AfterPeriod,
+    fridayStartTime, fridayPeriodDuration, fridayBreakCount, fridayBreakDuration, fridayBreak1AfterPeriod, fridayBreak2AfterPeriod,
+    specialTimeMode,
+  });
 
-  const formatTime = (totalMin: number) => {
-    const h = Math.floor((totalMin % 1440) / 60).toString().padStart(2, '0');
-    const m = (totalMin % 60).toString().padStart(2, '0');
-    return `${h}:${m}`;
-  };
-
-  const getTimeRange = (dayName: string, periodIdx: number) => {
-    const isFriday = dayName === 'Jumat';
-    let currentMinutes = isFriday ? parseTime(fridayStartTime || '07:00') : parseTime(startTime || '07:00');
-    const pDuration = isFriday ? (fridayPeriodDuration || 35) : (periodDuration || 45);
-    const bCount = isFriday ? (fridayBreakCount ?? breakCount ?? 0) : (breakCount || 0);
-    const bDuration = isFriday ? (fridayBreakDuration ?? breakDuration ?? 15) : (breakDuration || 15);
-
-    for (let i = 0; i < periodIdx; i++) {
-      currentMinutes += pDuration;
-      if (i === ((isFriday ? (fridayBreak1AfterPeriod ?? break1AfterPeriod) : break1AfterPeriod) - 1) && bCount >= 1) currentMinutes += bDuration;
-      if (i === ((isFriday ? (fridayBreak2AfterPeriod ?? break2AfterPeriod) : break2AfterPeriod) - 1) && bCount >= 2) currentMinutes += bDuration;
-    }
-    
-    const startStr = formatTime(currentMinutes);
-    const endStr = formatTime(currentMinutes + pDuration);
-    return `${startStr} - ${endStr}`;
-  };
+  const getTimeRange = (dayName: string, periodIdx: number) =>
+    getPeriodClockRange(effectiveBell.bell, {
+      isFriday: dayName === 'Jumat',
+      startPeriodIndex: periodIdx,
+    });
 
   const openEditor = (teacher: Teacher) => {
     setEditingTeacher(teacher);
@@ -1605,7 +1925,7 @@ function BebanMengajarPanel({ classes, teachers, loads, updateMasterData, daysPe
 }
 
 // 4. PANEL OTOMATISASI JADWAL
-function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay, isTestingMode, isReadOnly, tenantId, activeYearId, viewingYear, viewingSemester, schoolProfile, break1AfterPeriod, break2AfterPeriod, breakCount, fridayBreak1AfterPeriod, fridayBreak2AfterPeriod, fridayBreakCount, startTime, periodDuration, breakDuration, fridayStartTime, fridayPeriodDuration, fridayBreakDuration }: any) {
+function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay, isTestingMode, isReadOnly, tenantId, activeYearId, viewingYear, viewingSemester, schoolProfile, break1AfterPeriod, break2AfterPeriod, breakCount, fridayBreak1AfterPeriod, fridayBreak2AfterPeriod, fridayBreakCount, startTime, periodDuration, breakDuration, fridayStartTime, fridayPeriodDuration, fridayBreakDuration, specialTimeMode }: any) {
   const { vSchedules, setVSchedules } = useVirtualMode();
   const [status, setStatus] = useState<'idle' | 'loading' | 'success'>('idle');
   const [schedule, setSchedule] = useState<any[]>([]);
@@ -1614,6 +1934,19 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
   const [draggedItem, setDraggedItem] = useState<any>(null);
   const [unplacedCount, setUnplacedCount] = useState(0);
   const [dragWarning, setDragWarning] = useState<string>('');
+  const [printTimeMode, setPrintTimeMode] = useState<'auto' | 'normal' | 'special'>('auto');
+
+  const resolvedPrintSchedule = resolveEffectiveBellConfig(
+    {
+      startTime, periodDuration, breakCount, breakDuration, break1AfterPeriod, break2AfterPeriod,
+      fridayStartTime, fridayPeriodDuration, fridayBreakCount, fridayBreakDuration, fridayBreak1AfterPeriod, fridayBreak2AfterPeriod,
+      specialTimeMode,
+    },
+    { forceMode: printTimeMode === 'auto' ? undefined : printTimeMode }
+  );
+  const printBell = resolvedPrintSchedule.bell;
+  const regularPrintTimeline = buildDayBellTimeline(printBell, { isFriday: false, periodsPerDay, separator: '.' });
+  const fridayPrintTimeline = buildDayBellTimeline(printBell, { isFriday: true, periodsPerDay, separator: '.' });
 
   useEffect(() => {
     const fetchInitialData = async () => {
@@ -1940,6 +2273,20 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
             <button onClick={handleSave} disabled={saving || isReadOnly} className="bg-white border-2 border-green-600 text-green-700 px-6 py-2.5 rounded-lg font-bold hover:bg-green-50 transition-colors disabled:opacity-50">
               {saving ? "Menyimpan..." : isTestingMode ? "Simpan (Mode Virtual)" : "Simpan ke Database"}
             </button>
+            {specialTimeMode && (
+              <select
+                value={printTimeMode}
+                onChange={(e) => setPrintTimeMode(e.target.value as any)}
+                title="Pilih struktur waktu untuk Cetak PDF"
+                className="bg-emerald-50 border-2 border-emerald-300 text-emerald-900 px-3 py-2.5 rounded-lg text-sm font-semibold outline-none"
+              >
+                <option value="auto">
+                  PDF: Otomatis ({resolvedPrintSchedule.isSpecialActive ? resolvedPrintSchedule.activeLabel : 'Jam Normal'})
+                </option>
+                <option value="normal">PDF: Jam Normal</option>
+                <option value="special">PDF: {specialTimeMode.label || 'Mode Ramadhan'}</option>
+              </select>
+            )}
             <button 
               onClick={() => window.print()}
               className="bg-white border-2 border-blue-600 text-blue-700 px-6 py-2.5 rounded-lg font-bold hover:bg-blue-50 transition-colors"
@@ -2067,15 +2414,12 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                       <tbody>
                         {Array.from({length: periodsPerDay}).map((_, p) => {
                           const pIndex = p + 1;
-                          let isBreak = false;
-                          let isBreak2 = false;
-                          if (d === 4) { // Jumat
-                             if (fridayBreakCount > 0 && pIndex === fridayBreak1AfterPeriod) isBreak = true;
-                             if (fridayBreakCount > 1 && pIndex === fridayBreak2AfterPeriod) isBreak2 = true;
-                          } else {
-                             if (breakCount > 0 && pIndex === break1AfterPeriod) isBreak = true;
-                             if (breakCount > 1 && pIndex === break2AfterPeriod) isBreak2 = true;
-                          }
+                          const isBreak = shouldInsertBreakAfterPeriod(printBell, {
+                            isFriday: d === 4,
+                            periodNumber: pIndex,
+                            periodsPerDay,
+                          });
+                          const isBreak2 = false;
                           return (
                             <React.Fragment key={p}>
                               <tr>
@@ -2182,6 +2526,7 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
               </h2>
               <h3 className="font-bold text-lg uppercase tracking-wider leading-tight">
                 Tahun Pelajaran {viewingYear?.name || new Date().getFullYear()}
+                {resolvedPrintSchedule.isSpecialActive ? ` • ${resolvedPrintSchedule.activeLabel.toUpperCase()}` : ''}
               </h3>
             </div>
             
@@ -2190,9 +2535,6 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                 <div className="grid grid-cols-3 gap-2">
                   {['Senin', 'Selasa', 'Rabu', 'Kamis', "Jum'at", 'Sabtu'].slice(0, daysPerWeek).map((dayName, d) => {
                     const isJumat = d === 4;
-                    const bCount = isJumat ? fridayBreakCount : breakCount;
-                    const b1 = isJumat ? fridayBreak1AfterPeriod : break1AfterPeriod;
-                    const b2 = isJumat ? fridayBreak2AfterPeriod : break2AfterPeriod;
                     
                     return (
                       <div key={d} className="border-2 border-black p-0.5">
@@ -2209,10 +2551,12 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                           <tbody>
                             {Array.from({length: periodsPerDay}).map((_, p) => {
                               const pIndex = p + 1;
-                              let isBreak = false;
-                              let isBreak2 = false;
-                              if (bCount > 0 && pIndex === b1) isBreak = true;
-                              if (bCount > 1 && pIndex === b2) isBreak2 = true;
+                              const isBreak = shouldInsertBreakAfterPeriod(printBell, {
+                                isFriday: isJumat,
+                                periodNumber: pIndex,
+                                periodsPerDay,
+                              });
+                              const isBreak2 = false;
                               
                               return (
                                 <React.Fragment key={p}>
@@ -2305,90 +2649,52 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                   <div className="flex-1">
                     <table className="w-full text-[9px] border-collapse border-2 border-black">
                       <thead>
-                        <tr><th colSpan={2} className="border-b border-black bg-green-200 py-0.5">WAKTU (SENIN-KAMIS)</th></tr>
+                        <tr>
+                          <th colSpan={2} className="border-b border-black bg-green-200 py-0.5">
+                            WAKTU (SENIN-KAMIS){resolvedPrintSchedule.isSpecialActive ? ` • ${printBell.periodDuration}M` : ''}
+                          </th>
+                        </tr>
                       </thead>
                       <tbody>
-                        {(() => {
-                          let time = 7 * 60;
-                          if (startTime) {
-                            const [h, m] = startTime.split(':').map(Number);
-                            time = h * 60 + m;
-                          }
-                          const ft = (t) => {
-                            const hh = Math.floor(t/60).toString().padStart(2, '0');
-                            const mm = (t%60).toString().padStart(2, '0');
-                            return hh + '.' + mm;
-                          };
-                          const rows = [];
-                          for(let p = 1; p <= periodsPerDay; p++) {
-                            const st = ft(time);
-                            time += periodDuration || 45;
-                            const en = ft(time);
-                            rows.push(
-                              <tr key={p}>
-                                <td className="border border-black text-center font-bold w-6">{p}</td>
-                                <td className="border border-black text-center">{st} - {en}</td>
-                              </tr>
-                            );
-                            if ((breakCount > 0 && p === break1AfterPeriod) || (breakCount > 1 && p === break2AfterPeriod)) {
-                              const bst = ft(time);
-                              time += breakDuration || 15;
-                              const ben = ft(time);
-                              rows.push(
-                                <tr key={"b"+p} className="bg-yellow-100">
-                                  <td className="border border-black text-center font-bold">IST</td>
-                                  <td className="border border-black text-center">{bst} - {ben}</td>
-                                </tr>
-                              );
-                            }
-                          }
-                          return rows;
-                        })()}
+                        {regularPrintTimeline.rows.map((row, idx) =>
+                          row.type === 'period' ? (
+                            <tr key={`reg-p-${row.periodNumber}`}>
+                              <td className="border border-black text-center font-bold w-6">{row.periodNumber}</td>
+                              <td className="border border-black text-center">{row.startTime} - {row.endTime}</td>
+                            </tr>
+                          ) : (
+                            <tr key={`reg-b-${idx}`} className="bg-yellow-100">
+                              <td className="border border-black text-center font-bold">IST</td>
+                              <td className="border border-black text-center">{row.startTime} - {row.endTime}</td>
+                            </tr>
+                          )
+                        )}
                       </tbody>
                     </table>
                   </div>
                   <div className="flex-1">
                     <table className="w-full text-[9px] border-collapse border-2 border-black">
                       <thead>
-                        <tr><th colSpan={2} className="border-b border-black bg-green-200 py-0.5">WAKTU (JUM'AT)</th></tr>
+                        <tr>
+                          <th colSpan={2} className="border-b border-black bg-green-200 py-0.5">
+                            WAKTU (JUM'AT){resolvedPrintSchedule.isSpecialActive ? ` • ${printBell.fridayPeriodDuration}M` : ''}
+                          </th>
+                        </tr>
                       </thead>
                       <tbody>
-                        {(() => {
-                          let time = 7 * 60;
-                          if (fridayStartTime) {
-                            const [h, m] = fridayStartTime.split(':').map(Number);
-                            time = h * 60 + m;
-                          }
-                          const ft = (t) => {
-                            const hh = Math.floor(t/60).toString().padStart(2, '0');
-                            const mm = (t%60).toString().padStart(2, '0');
-                            return hh + '.' + mm;
-                          };
-                          const rows = [];
-                          for(let p = 1; p <= periodsPerDay; p++) {
-                            const st = ft(time);
-                            time += fridayPeriodDuration || 35;
-                            const en = ft(time);
-                            rows.push(
-                              <tr key={p}>
-                                <td className="border border-black text-center font-bold w-6">{p}</td>
-                                <td className="border border-black text-center">{st} - {en}</td>
-                              </tr>
-                            );
-                            if ((fridayBreakCount > 0 && p === fridayBreak1AfterPeriod) || (fridayBreakCount > 1 && p === fridayBreak2AfterPeriod)) {
-                              const bst = ft(time);
-                              time += fridayBreakDuration || 15;
-                              const ben = ft(time);
-                              rows.push(
-                                <tr key={"b"+p} className="bg-yellow-100">
-                                  <td className="border border-black text-center font-bold">IST</td>
-                                  <td className="border border-black text-center">{bst} - {ben}</td>
-                                </tr>
-                              );
-                            }
-                          }
-                          return rows;
-                        })()}
+                        {fridayPrintTimeline.rows.map((row, idx) =>
+                          row.type === 'period' ? (
+                            <tr key={`fri-p-${row.periodNumber}`}>
+                              <td className="border border-black text-center font-bold w-6">{row.periodNumber}</td>
+                              <td className="border border-black text-center">{row.startTime} - {row.endTime}</td>
+                            </tr>
+                          ) : (
+                            <tr key={`fri-b-${idx}`} className="bg-yellow-100">
+                              <td className="border border-black text-center font-bold">IST</td>
+                              <td className="border border-black text-center">{row.startTime} - {row.endTime}</td>
+                            </tr>
+                          )
+                        )}
                       </tbody>
                     </table>
                   </div>
@@ -2494,10 +2800,13 @@ function ManajemenSiswaPanel({ classes, isTestingMode, isReadOnly, tenantId, act
       if (isTestingMode) {
         setStudents(students.map(s => s.className === promotionSourceClass ? { ...s, className: promotionTargetClass === 'LULUS' ? undefined : promotionTargetClass } : s));
       } else {
-        const promises = studentsToPromote.map(s => {
-           return updateUserClassName(s.uid, promotionTargetClass === 'LULUS' ? null : promotionTargetClass);
-        });
-        await Promise.all(promises);
+        const promoteRes = await batchUpdateUsersClassName(
+          studentsToPromote.map((s) => s.uid),
+          promotionTargetClass === 'LULUS' ? null : promotionTargetClass
+        );
+        if (promoteRes.isFailure) {
+          throw new Error(promoteRes.getError());
+        }
         // Record promotion audit trail for corporate RBAC traceability
         try {
           const now = Date.now();
