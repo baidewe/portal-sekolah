@@ -11,6 +11,7 @@ import { sendTenantWhatsAppSystem } from './aiGateway';
 import {
   computeNextPpdbAcademicYear,
   getPpdbTargetStartYear,
+  resolveEffectivePpdbWaveDisplay,
   normalizeWaPhoneToIntl,
   buildWhatsAppFallbackUrl,
   buildPpdbStatusCheckUrl,
@@ -420,22 +421,31 @@ async function loadPpdbTenantContext(
 
   try {
     const [ayRows] = await pool.query<RowDataPacket[]>(
-      `SELECT data FROM app_documents WHERE collection_path = 'academic_years' AND tenant_id = ?`,
+      `SELECT tenant_id, data FROM app_documents WHERE collection_path = 'academic_years' AND (tenant_id = ? OR tenant_id IS NULL)`,
       [tenantId]
     );
+    let fallbackGlobalYear: string | null = null;
     for (const row of ayRows) {
       try {
         const ay = JSON.parse(row.data);
         if (ay?.isActive || String(ay?.state || ay?.status || '').toUpperCase() === 'ACTIVE') {
           const candidate = String(ay.name || ay.academicYear || ay.year || '').trim();
           if (/^\d{4}\s*\/\s*\d{4}$/.test(candidate)) {
-            activeAcademicYear = candidate.replace(/\s+/g, '');
-            break;
+            const clean = candidate.replace(/\s+/g, '');
+            if (sanitizeTenantId(row.tenant_id || ay.tenantId) === tenantId) {
+              activeAcademicYear = clean;
+              break;
+            } else if (!row.tenant_id && !ay.tenantId && !fallbackGlobalYear) {
+              fallbackGlobalYear = clean;
+            }
           }
         }
       } catch {
         // ignore
       }
+    }
+    if (!activeAcademicYear && fallbackGlobalYear) {
+      activeAcademicYear = fallbackGlobalYear;
     }
   } catch {
     // ignore
@@ -693,9 +703,10 @@ export function createPpdbRouter(): Router {
       const now = Date.now();
       const applicantId = `app_${now}_${crypto.randomBytes(5).toString('hex')}`;
       const requestedYear = sanitizeText(req.body?.academicYear, 20);
-      const academicYear = /^\d{4}\/\d{4}$/.test(requestedYear)
-        ? requestedYear
-        : computeNextPpdbAcademicYear(tenantCtx.activeAcademicYear);
+      const academicYear = resolveEffectivePpdbWaveDisplay({
+        waveAcademicYear: requestedYear,
+        activeAcademicYear: tenantCtx.activeAcademicYear,
+      }).effectiveAcademicYear;
       const registrationNumber = generateRegNumber(getPpdbTargetStartYear(academicYear));
       const waveId = sanitizeText(req.body?.waveId, 80) || 'DEFAULT';
       const applicantType = sanitizeText(req.body?.applicantType, 60) || 'REGULER';

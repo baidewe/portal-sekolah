@@ -7,6 +7,8 @@ import { admissionSelectionService } from '../../../domains/admission/services/A
 import { ppdbSettingsService } from '../../../domains/admission/services/PpdbSettingsService';
 import {
   computeNextPpdbAcademicYear,
+  syncWaveNameAcademicYear,
+  resolveEffectivePpdbWaveDisplay,
   collectAdmissionStaffWaRecipients,
   type AdmissionStaffWaRecipient,
 } from '../../../domains/admission/ppdbUtils';
@@ -198,9 +200,7 @@ export default function SelectionConfigTab() {
 
   const handleSyncWaveToNextAcademicYear = async () => {
     if (!selectedWaveId) return;
-    const updatedName = /\d{4}\/\d{4}/.test(waveName)
-      ? waveName.replace(/\d{4}\/\d{4}/g, nextPpdbAcademicYear)
-      : `${waveName.trim() || 'Gelombang 1 PPDB'} ${nextPpdbAcademicYear}`;
+    const updatedName = syncWaveNameAcademicYear(waveName, nextPpdbAcademicYear);
     setWaveName(updatedName);
     setWaveAcademicYear(nextPpdbAcademicYear);
     const res = await admissionWaveService.updateResult(selectedWaveId, {
@@ -208,7 +208,7 @@ export default function SelectionConfigTab() {
       academicYear: nextPpdbAcademicYear,
     });
     if (res.isSuccess) {
-      setMessage(`Tahun ajaran gelombang disesuaikan otomatis ke ${nextPpdbAcademicYear}.`);
+      setMessage(`Nama & tahun ajaran gelombang disesuaikan otomatis ke ${nextPpdbAcademicYear}.`);
       setTimeout(() => setMessage(''), 4000);
       fetchWaves();
     }
@@ -216,9 +216,16 @@ export default function SelectionConfigTab() {
 
   const handleSaveConfig = async () => {
     if (!selectedWaveId) return;
+    const resolved = resolveEffectivePpdbWaveDisplay({
+      waveName,
+      waveAcademicYear: waveAcademicYear.trim() || nextPpdbAcademicYear,
+      activeAcademicYear: activeYear?.name,
+    });
+    setWaveName(resolved.effectiveWaveName);
+    setWaveAcademicYear(resolved.effectiveAcademicYear);
     const res = await admissionWaveService.updateResult(selectedWaveId, {
-      name: waveName.trim() || `Gelombang PPDB ${nextPpdbAcademicYear}`,
-      academicYear: waveAcademicYear.trim() || nextPpdbAcademicYear,
+      name: resolved.effectiveWaveName,
+      academicYear: resolved.effectiveAcademicYear,
       quota: parseInt(quota) || 0,
       selectionConfig: {
         method,
@@ -490,12 +497,19 @@ export default function SelectionConfigTab() {
               </select>
             </div>
 
-            {waveAcademicYear && waveAcademicYear !== nextPpdbAcademicYear && (
+            {(() => {
+              const previewCheck = resolveEffectivePpdbWaveDisplay({
+                waveName,
+                waveAcademicYear,
+                activeAcademicYear: activeYear?.name,
+              });
+              if (!previewCheck.wasAdjusted) return null;
+              return (
               <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2 text-xs text-amber-900">
                   <CalendarClock className="w-4 h-4 text-amber-600 shrink-0" />
                   <span>
-                    Gelombang ini masih tercatat untuk TA <strong>{waveAcademicYear}</strong>, sedangkan PPDB periode ini seharusnya untuk TA berikutnya <strong>{nextPpdbAcademicYear}</strong>.
+                    Nama/tahun ajaran gelombang masih memuat tahun lama (<strong>{waveName || waveAcademicYear}</strong>), sedangkan PPDB periode ini seharusnya untuk TA berikutnya <strong>{previewCheck.effectiveAcademicYear}</strong>.
                   </span>
                 </div>
                 <button
@@ -506,7 +520,8 @@ export default function SelectionConfigTab() {
                   Sesuaikan ke {nextPpdbAcademicYear}
                 </button>
               </div>
-            )}
+              );
+            })()}
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
@@ -523,7 +538,13 @@ export default function SelectionConfigTab() {
                 <input
                   type="text"
                   value={waveAcademicYear}
-                  onChange={e => setWaveAcademicYear(e.target.value)}
+                  onChange={e => {
+                    const nextVal = e.target.value;
+                    setWaveAcademicYear(nextVal);
+                    if (/^\d{4}\/\d{4}$/.test(nextVal.trim())) {
+                      setWaveName((prev) => syncWaveNameAcademicYear(prev, nextVal.trim()));
+                    }
+                  }}
                   placeholder={nextPpdbAcademicYear}
                   className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-blue-500"
                 />

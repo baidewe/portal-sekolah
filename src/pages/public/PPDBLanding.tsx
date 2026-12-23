@@ -25,11 +25,14 @@ import {
   Ticket,
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
+import { collection, getDocs } from 'firebase/firestore';
+import { db } from '../../lib/firebase';
 import { TenantPublicProfile } from '../../domains/website/types';
 import { admissionWaveService } from '../../domains/admission/services/AdmissionWaveService';
 import { AdmissionWave, WaveStatus } from '../../domains/admission/entities/AdmissionWave';
 import {
-  computeNextPpdbAcademicYear,
+  getPpdbTargetStartYear,
+  resolveEffectivePpdbWaveDisplay,
   buildWhatsAppFallbackUrl,
   formatPpdbCommitteeNewApplicantWa,
   formatDateIdShort,
@@ -135,6 +138,7 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
 
   const [activeTab, setActiveTab] = useState<'register' | 'status'>('register');
   const [activeWave, setActiveWave] = useState<AdmissionWave | null>(null);
+  const [activeSchoolYear, setActiveSchoolYear] = useState<string | null>(null);
   const [loadingWave, setLoadingWave] = useState(true);
 
   // Registration Form State
@@ -183,11 +187,45 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
       setLoadingWave(false);
       return;
     }
-    admissionWaveService.getAllByTenantResult(tenantId).then((res) => {
-      if (res.isSuccess) {
-        const waves = res.getValue() || [];
-        const openWaves = waves.filter((w) => w.status === WaveStatus.OPEN);
-        const chosen = openWaves[0] || waves[waves.length - 1] || null;
+    let cancelled = false;
+    Promise.all([
+      admissionWaveService.getAllByTenantResult(tenantId),
+      getDocs(collection(db, 'academic_years')).catch(() => null),
+    ]).then(([waveRes, aySnap]) => {
+      if (cancelled) return;
+
+      let resolvedSchoolYear: string | null = null;
+      let fallbackGlobalYear: string | null = null;
+      if (aySnap) {
+        aySnap.docs.forEach((d) => {
+          const ay = d.data() as Record<string, any>;
+          const isAct =
+            Boolean(ay?.isActive) ||
+            String(ay?.state || ay?.status || '').toUpperCase() === 'ACTIVE';
+          if (!isAct) return;
+          const candidate = String(ay?.name || ay?.academicYear || ay?.year || '').trim();
+          if (!/^\d{4}\s*\/\s*\d{4}$/.test(candidate)) return;
+          const clean = candidate.replace(/\s+/g, '');
+          if (ay?.tenantId === tenantId) {
+            resolvedSchoolYear = clean;
+          } else if (!ay?.tenantId && !fallbackGlobalYear) {
+            fallbackGlobalYear = clean;
+          }
+        });
+      }
+      setActiveSchoolYear(resolvedSchoolYear || fallbackGlobalYear);
+
+      if (waveRes.isSuccess) {
+        const waves = waveRes.getValue() || [];
+        const sortNewest = (list: AdmissionWave[]) =>
+          [...list].sort((a, b) => {
+            const yearDiff =
+              getPpdbTargetStartYear(b.academicYear) - getPpdbTargetStartYear(a.academicYear);
+            if (yearDiff !== 0) return yearDiff;
+            return (Number(b.updatedAt || b.createdAt) || 0) - (Number(a.updatedAt || a.createdAt) || 0);
+          });
+        const openWaves = sortNewest(waves.filter((w) => w.status === WaveStatus.OPEN));
+        const chosen = openWaves[0] || sortNewest(waves)[0] || null;
         setActiveWave(chosen);
         if (chosen?.paths && chosen.paths.length > 0) {
           setFormData((prev) => ({ ...prev, applicantType: chosen.paths![0] }));
@@ -195,7 +233,16 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
       }
       setLoadingWave(false);
     });
+    return () => {
+      cancelled = true;
+    };
   }, [tenantId]);
+
+  const waveDisplay = resolveEffectivePpdbWaveDisplay({
+    waveName: activeWave?.name,
+    waveAcademicYear: activeWave?.academicYear,
+    activeAcademicYear: activeSchoolYear,
+  });
 
   const scrollToForm = (tab: 'register' | 'status' = 'register') => {
     setActiveTab(tab);
@@ -272,7 +319,7 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
           tenantId,
           basePath,
           waveId: activeWave?.id || 'DEFAULT',
-          academicYear: activeWave?.academicYear || computeNextPpdbAcademicYear(),
+          academicYear: waveDisplay.effectiveAcademicYear,
           ...formData,
           kkUrl: kkDoc.url,
           ktpUrl: ktpDoc.url,
@@ -285,7 +332,7 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
 
       setReceipt({
         registrationNumber: json.registrationNumber,
-        academicYear: json.academicYear || activeWave?.academicYear || computeNextPpdbAcademicYear(),
+        academicYear: json.academicYear || waveDisplay.effectiveAcademicYear,
         applicantType: formData.applicantType,
         fullName: json.fullName,
         schoolOrigin: json.schoolOrigin,
@@ -514,8 +561,8 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
             {loadingWave
               ? 'Memuat gelombang PPDB...'
               : activeWave
-                ? `${activeWave.name} • Tahun Ajaran ${activeWave.academicYear}`
-                : `Penerimaan Peserta Didik Baru • ${schoolName}`}
+                ? `${waveDisplay.effectiveWaveName} • Tahun Ajaran ${waveDisplay.effectiveAcademicYear}`
+                : `Penerimaan Peserta Didik Baru TA ${waveDisplay.effectiveAcademicYear} • ${schoolName}`}
           </div>
 
           <h1 className="font-serif text-3xl sm:text-5xl font-bold tracking-tight leading-tight mb-4">
@@ -1013,7 +1060,7 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
                   required
                   value={checkRegNo}
                   onChange={(e) => setCheckRegNo(e.target.value.toUpperCase())}
-                  placeholder={`Contoh: PPDB-${computeNextPpdbAcademicYear().split('/')[0]}-8F4K2A`}
+                  placeholder={`Contoh: PPDB-${getPpdbTargetStartYear(waveDisplay.effectiveAcademicYear)}-8F4K2A`}
                   className="w-full px-3.5 py-2.5 border border-gray-300 rounded-xl text-sm font-mono uppercase focus:ring-2 focus:ring-blue-500 outline-none"
                 />
               </div>
@@ -1244,7 +1291,12 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
                 <Calendar className="w-5 h-5" />
               </div>
               <div>
-                <div className="text-xs font-bold uppercase tracking-wider text-blue-700">{activeWave.name}</div>
+                <div className="text-xs font-bold uppercase tracking-wider text-blue-700">
+                  {waveDisplay.effectiveWaveName}
+                  {!waveDisplay.effectiveWaveName.includes(waveDisplay.effectiveAcademicYear)
+                    ? ` • TA ${waveDisplay.effectiveAcademicYear}`
+                    : ''}
+                </div>
                 <div className="font-bold text-gray-900">
                   Periode: {formatDate(activeWave.startDate)} – {formatDate(activeWave.endDate)}
                 </div>

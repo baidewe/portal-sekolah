@@ -54,6 +54,72 @@ export function getPpdbTargetStartYear(
   return Number(computed.split('/')[0]);
 }
 
+/**
+ * Replaces any embedded YYYY/YYYY academic year token inside a wave name
+ * (e.g. "Gelombang 1 PPDB 2026/2027" -> "Gelombang 1 PPDB 2027/2028").
+ * Preserves custom names without an embedded year string.
+ */
+export function syncWaveNameAcademicYear(
+  waveName: string | null | undefined,
+  targetAcademicYear: string
+): string {
+  const cleanTarget = String(targetAcademicYear || '').trim();
+  const cleanName = String(waveName || '').trim();
+  if (!cleanName) {
+    return cleanTarget ? `Gelombang 1 PPDB ${cleanTarget}` : 'Gelombang 1 PPDB';
+  }
+  if (!cleanTarget) return cleanName;
+  if (/\d{4}\s*\/\s*\d{4}/.test(cleanName)) {
+    return cleanName.replace(/\d{4}\s*\/\s*\d{4}/g, cleanTarget);
+  }
+  return cleanName;
+}
+
+/**
+ * Resolves the effective PPDB target academic year and wave display name.
+ * PPDB always recruits for AT LEAST the next academic year relative to the
+ * school's running academic year (never the currently running or past year),
+ * and automatically reconciles any stale embedded year inside `waveName`.
+ */
+export function resolveEffectivePpdbWaveDisplay(input: {
+  waveName?: string | null;
+  waveAcademicYear?: string | null;
+  activeAcademicYear?: string | null;
+  now?: Date;
+}): {
+  effectiveAcademicYear: string;
+  effectiveWaveName: string;
+  minTargetAcademicYear: string;
+  wasAdjusted: boolean;
+} {
+  const now = input.now || new Date();
+  const minTargetAcademicYear = computeNextPpdbAcademicYear(input.activeAcademicYear, now);
+  const minStartYear = getPpdbTargetStartYear(minTargetAcademicYear, now);
+
+  const rawWaveYear = String(input.waveAcademicYear || '').trim().replace(/\s+/g, '');
+  const yearMatch = rawWaveYear.match(/^(\d{4})\/(\d{4})$/);
+  const waveStartYear = yearMatch ? Number(yearMatch[1]) : NaN;
+
+  const effectiveAcademicYear =
+    Number.isFinite(waveStartYear) && waveStartYear >= minStartYear
+      ? rawWaveYear
+      : minTargetAcademicYear;
+
+  const rawWaveName = String(input.waveName || '').trim();
+  const effectiveWaveName = syncWaveNameAcademicYear(rawWaveName, effectiveAcademicYear);
+
+  const wasAdjusted =
+    effectiveAcademicYear !== rawWaveYear ||
+    (Boolean(rawWaveName) && effectiveWaveName !== rawWaveName);
+
+  return {
+    effectiveAcademicYear,
+    effectiveWaveName,
+    minTargetAcademicYear,
+    wasAdjusted,
+  };
+}
+
 export function generatePpdbVoucherCode(
   targetAcademicYear?: string | null,
   randomToken?: string

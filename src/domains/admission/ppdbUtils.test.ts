@@ -13,6 +13,8 @@ import {
   formatPpdbStatusUpdateWa,
   collectAdmissionStaffWaRecipients,
   buildPpdbCommitteeWaTargets,
+  syncWaveNameAcademicYear,
+  resolveEffectivePpdbWaveDisplay,
 } from './ppdbUtils';
 
 test('computeNextPpdbAcademicYear increments activeAcademicYear when provided', () => {
@@ -371,4 +373,51 @@ test('buildPpdbCommitteeWaTargets always preserves configured hotlineWaPhone eve
   assert.equal(res.targets.length, 10);
   assert.ok(res.targets.includes('6285599998888'), 'hotlineWaPhone must be included in Fonnte targets under cap');
   assert.equal(res.primaryFallbackPhone, '0855-9999-8888');
+});
+
+test('syncWaveNameAcademicYear replaces stale embedded year in wave name without altering year-less names', () => {
+  assert.equal(
+    syncWaveNameAcademicYear('Gelombang 1 PPDB 2026/2027', '2027/2028'),
+    'Gelombang 1 PPDB 2027/2028'
+  );
+  assert.equal(
+    syncWaveNameAcademicYear('Gelombang 2 Jalur Prestasi', '2027/2028'),
+    'Gelombang 2 Jalur Prestasi'
+  );
+  assert.equal(
+    syncWaveNameAcademicYear('', '2027/2028'),
+    'Gelombang 1 PPDB 2027/2028'
+  );
+});
+
+test('resolveEffectivePpdbWaveDisplay forces PPDB to next academic year and reconciles stale wave name year', () => {
+  // Case 1: wave academicYear already 2027/2028, but wave name still says 2026/2027
+  const staleNameOnly = resolveEffectivePpdbWaveDisplay({
+    waveName: 'Gelombang 1 PPDB 2026/2027',
+    waveAcademicYear: '2027/2028',
+    activeAcademicYear: '2026/2027',
+  });
+  assert.equal(staleNameOnly.effectiveAcademicYear, '2027/2028');
+  assert.equal(staleNameOnly.effectiveWaveName, 'Gelombang 1 PPDB 2027/2028');
+  assert.equal(staleNameOnly.wasAdjusted, true);
+
+  // Case 2: wave still stuck on current active year 2026/2027 -> auto-advance to 2027/2028
+  const stuckOnCurrentYear = resolveEffectivePpdbWaveDisplay({
+    waveName: 'Gelombang 1 PPDB 2026/2027',
+    waveAcademicYear: '2026/2027',
+    activeAcademicYear: '2026/2027',
+  });
+  assert.equal(stuckOnCurrentYear.effectiveAcademicYear, '2027/2028');
+  assert.equal(stuckOnCurrentYear.effectiveWaveName, 'Gelombang 1 PPDB 2027/2028');
+  assert.equal(stuckOnCurrentYear.wasAdjusted, true);
+
+  // Case 3: intentionally configured further ahead (2028/2029) -> preserve
+  const futureYear = resolveEffectivePpdbWaveDisplay({
+    waveName: 'Gelombang Inden 2028/2029',
+    waveAcademicYear: '2028/2029',
+    activeAcademicYear: '2026/2027',
+  });
+  assert.equal(futureYear.effectiveAcademicYear, '2028/2029');
+  assert.equal(futureYear.effectiveWaveName, 'Gelombang Inden 2028/2029');
+  assert.equal(futureYear.wasAdjusted, false);
 });
