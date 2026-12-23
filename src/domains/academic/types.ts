@@ -1,3 +1,5 @@
+import type { SpecialTimeModeConfig } from '../../lib/bellScheduleUtils';
+
 export interface AcademicSubject {
   id?: string;
   code?: string;
@@ -101,12 +103,18 @@ export interface AcademicConfig {
   teachingLoads?: { subject: string; class: string; load: number }[];
   startTime?: string;
   periodDuration?: number;
+  breakCount?: number;
   breakDuration?: number;
   break1AfterPeriod?: number;
   break2AfterPeriod?: number;
   isFridaySpecial?: boolean;
+  fridayStartTime?: string;
+  fridayPeriodDuration?: number;
+  fridayBreakCount?: number;
+  fridayBreakDuration?: number;
   fridayBreak1AfterPeriod?: number;
   fridayBreak2AfterPeriod?: number;
+  specialTimeMode?: SpecialTimeModeConfig | null;
   isTimeOffSubmissionOpen?: boolean;
   isAcademicFrozen?: boolean;
 }
