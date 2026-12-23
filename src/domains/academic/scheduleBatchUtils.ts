@@ -43,12 +43,22 @@ export function buildReplaceSchedulesPlan(input: ReplaceSchedulesPlanInput): Rep
   const createPayloads: Array<Record<string, any>> = (input.newSchedules || [])
     .filter((s): s is Record<string, any> => Boolean(s) && typeof s === 'object')
     .map((s) => {
-      const { source: _ignoredSource, id: _ignoredId, ...rest } = s;
+      const {
+        source: _ignoredSource,
+        id: _ignoredId,
+        combinedGroupId: rawGroupId,
+        combinedNote: rawNote,
+        ...rest
+      } = s;
       const parsedDuration = Number(rest.duration);
       const duration = Number.isFinite(parsedDuration) && parsedDuration > 0 ? parsedDuration : 1;
+      const cleanGroupId = String(rawGroupId || '').trim();
+      const cleanNote = String(rawNote || '').trim();
       return {
         ...rest,
         duration,
+        ...(cleanGroupId ? { combinedGroupId: cleanGroupId } : {}),
+        ...(cleanGroupId && cleanNote ? { combinedNote: cleanNote } : {}),
         ...(targetTenantId ? { tenantId: targetTenantId } : {}),
         ...(targetYearId ? { academicYearId: targetYearId } : {}),
         ...(targetSemesterId ? { semesterId: targetSemesterId } : {}),
@@ -65,10 +75,113 @@ export interface ScheduleRestAreaItem {
   className: string;
   subject: string;
   teacherId: string;
+  combinedGroupId?: string;
+  combinedNote?: string;
 }
 
 function makeLoadMatchKey(className: unknown, subject: unknown, teacherId: unknown): string {
   return `${String(className || '').trim().toLowerCase()}||${String(subject || '').trim().toLowerCase()}||${String(teacherId || '').trim()}`;
+}
+
+/**
+ * Returns true ONLY when two schedule entries explicitly belong to the same
+ * combined-class group (same non-empty combinedGroupId, same teacherId, same
+ * subject, and different className). All other overlaps are genuine conflicts.
+ */
+export function canShareTeacherSlot(
+  itemA: Record<string, any> | null | undefined,
+  itemB: Record<string, any> | null | undefined
+): boolean {
+  if (!itemA || !itemB) return false;
+  const gA = String(itemA.combinedGroupId || '').trim();
+  const gB = String(itemB.combinedGroupId || '').trim();
+  if (!gA || gA !== gB) return false;
+
+  const tA = String(itemA.teacherId || '').trim();
+  const tB = String(itemB.teacherId || '').trim();
+  if (!tA || tA !== tB) return false;
+
+  const sA = String(itemA.subject || '').trim().toLowerCase();
+  const sB = String(itemB.subject || '').trim().toLowerCase();
+  if (!sA || sA !== sB) return false;
+
+  const cA = String(itemA.className || '').trim().toLowerCase();
+  const cB = String(itemB.className || '').trim().toLowerCase();
+  if (!cA || !cB || cA === cB) return false;
+
+  return true;
+}
+
+/**
+ * Removes combinedGroupId & combinedNote from any group that has fewer than
+ * 2 distinct classes remaining (e.g. after deleting a class or ungrouping).
+ */
+export function cleanupOrphanCombinedGroups<T extends Record<string, any>>(loads: T[]): T[] {
+  if (!Array.isArray(loads) || loads.length === 0) return [];
+  const classesByGroup = new Map<string, Set<string>>();
+  for (const l of loads) {
+    const gid = String(l?.combinedGroupId || '').trim();
+    const cls = String(l?.className || '').trim().toLowerCase();
+    if (!gid || !cls) continue;
+    if (!classesByGroup.has(gid)) classesByGroup.set(gid, new Set());
+    classesByGroup.get(gid)!.add(cls);
+  }
+
+  return loads.map((l) => {
+    const gid = String(l?.combinedGroupId || '').trim();
+    if (!gid) return l;
+    const distinctCount = classesByGroup.get(gid)?.size || 0;
+    if (distinctCount >= 2) return l;
+    const copy = { ...l };
+    delete copy.combinedGroupId;
+    delete copy.combinedNote;
+    return copy;
+  });
+}
+
+/**
+ * Propagates current combinedGroupId & combinedNote metadata from teachingLoads
+ * onto loaded schedule items so newly marked combined groups work immediately
+ * without requiring a full regenerate.
+ */
+export function attachCombinedMetadataToSchedules<T extends Record<string, any>>(
+  schedules: T[],
+  loads: Array<Record<string, any>>
+): Array<T & { combinedGroupId?: string; combinedNote?: string }> {
+  if (!Array.isArray(schedules) || schedules.length === 0) return [];
+  if (!Array.isArray(loads) || loads.length === 0) return schedules;
+
+  const metaByKey = new Map<string, { combinedGroupId: string; combinedNote?: string }>();
+  for (const l of loads) {
+    if (!l || typeof l !== 'object') continue;
+    const gid = String(l.combinedGroupId || '').trim();
+    if (!gid) continue;
+    const key = makeLoadMatchKey(l.className, l.subject, l.teacherId);
+    const note = String(l.combinedNote || '').trim();
+    metaByKey.set(key, {
+      combinedGroupId: gid,
+      ...(note ? { combinedNote: note } : {}),
+    });
+  }
+
+  return schedules.map((s) => {
+    if (!s || typeof s !== 'object') return s;
+    const key = makeLoadMatchKey(s.className, s.subject, s.teacherId);
+    const meta = metaByKey.get(key);
+    if (meta) {
+      const next: any = { ...s, combinedGroupId: meta.combinedGroupId };
+      if (meta.combinedNote) next.combinedNote = meta.combinedNote;
+      else delete next.combinedNote;
+      return next;
+    }
+    if (s.combinedGroupId || s.combinedNote) {
+      const next: any = { ...s };
+      delete next.combinedGroupId;
+      delete next.combinedNote;
+      return next;
+    }
+    return s;
+  });
 }
 
 /**
@@ -99,7 +212,16 @@ export function sanitizeRestAreaItems(
       } while (seenIds.has(id));
     }
     seenIds.add(id);
-    clean.push({ id, className, subject, teacherId });
+    const combinedGroupId = String(raw.combinedGroupId || '').trim();
+    const combinedNote = String(raw.combinedNote || '').trim();
+    clean.push({
+      id,
+      className,
+      subject,
+      teacherId,
+      ...(combinedGroupId ? { combinedGroupId } : {}),
+      ...(combinedGroupId && combinedNote ? { combinedNote } : {}),
+    });
   }
 
   return clean;
@@ -156,6 +278,8 @@ export function reconcileRestAreaItems(input: {
     subject: string;
     teacherId: string;
     requiredHours: number;
+    combinedGroupId?: string;
+    combinedNote?: string;
   }
 
   const aggregatedLoads: AggregatedLoad[] = [];
@@ -169,10 +293,16 @@ export function reconcileRestAreaItems(input: {
     const hours = Math.max(0, Math.floor(Number(l.hours) || 0));
     if (!className || !subject || !teacherId || hours <= 0) continue;
 
+    const combinedGroupId = String(l.combinedGroupId || '').trim();
+    const combinedNote = String(l.combinedNote || '').trim();
     const key = makeLoadMatchKey(className, subject, teacherId);
     const existing = loadByKey.get(key);
     if (existing) {
       existing.requiredHours += hours;
+      if (!existing.combinedGroupId && combinedGroupId) {
+        existing.combinedGroupId = combinedGroupId;
+        if (combinedNote) existing.combinedNote = combinedNote;
+      }
     } else {
       const entry: AggregatedLoad = {
         key,
@@ -181,6 +311,8 @@ export function reconcileRestAreaItems(input: {
         subject,
         teacherId,
         requiredHours: hours,
+        ...(combinedGroupId ? { combinedGroupId } : {}),
+        ...(combinedGroupId && combinedNote ? { combinedNote } : {}),
       };
       loadByKey.set(key, entry);
       aggregatedLoads.push(entry);
@@ -218,6 +350,8 @@ export function reconcileRestAreaItems(input: {
         className: load.className,
         subject: load.subject,
         teacherId: load.teacherId,
+        ...(load.combinedGroupId ? { combinedGroupId: load.combinedGroupId } : {}),
+        ...(load.combinedGroupId && load.combinedNote ? { combinedNote: load.combinedNote } : {}),
       });
     }
   }

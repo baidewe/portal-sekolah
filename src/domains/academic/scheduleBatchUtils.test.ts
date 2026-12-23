@@ -5,6 +5,9 @@ import {
   buildBulkClassNameTargets,
   sanitizeRestAreaItems,
   reconcileRestAreaItems,
+  canShareTeacherSlot,
+  cleanupOrphanCombinedGroups,
+  attachCombinedMetadataToSchedules,
 } from './scheduleBatchUtils';
 
 test('buildReplaceSchedulesPlan deletes only matching tenant+year schedules and prepares sanitized new records', () => {
@@ -185,4 +188,74 @@ test('reconcileRestAreaItems returns sanitized savedRestArea when loads is empty
     savedRestArea: [{ id: 'keep-1', className: 'X', subject: 'IPA', teacherId: 't1' }],
   });
   assert.deepEqual(restArea, [{ id: 'keep-1', className: 'X', subject: 'IPA', teacherId: 't1' }]);
+});
+
+test('canShareTeacherSlot allows identical combinedGroupId with same teacher+subject in different classes, rejects all other overlaps', () => {
+  const a = { className: 'XI-IPA', subject: 'ASWAJA', teacherId: 't1', combinedGroupId: 'grp-1' };
+  const b = { className: 'XI-IPS', subject: ' aswaja ', teacherId: 't1', combinedGroupId: 'grp-1' };
+  const sameClass = { className: 'XI-IPA', subject: 'ASWAJA', teacherId: 't1', combinedGroupId: 'grp-1' };
+  const diffGroup = { className: 'XII-IPA', subject: 'ASWAJA', teacherId: 't1', combinedGroupId: 'grp-2' };
+  const noGroup = { className: 'XI-IPS', subject: 'ASWAJA', teacherId: 't1' };
+  const diffSubject = { className: 'XI-IPS', subject: 'PAI', teacherId: 't1', combinedGroupId: 'grp-1' };
+  const diffTeacher = { className: 'XI-IPS', subject: 'ASWAJA', teacherId: 't2', combinedGroupId: 'grp-1' };
+
+  assert.equal(canShareTeacherSlot(a, b), true);
+  assert.equal(canShareTeacherSlot(a, sameClass), false);
+  assert.equal(canShareTeacherSlot(a, diffGroup), false);
+  assert.equal(canShareTeacherSlot(a, noGroup), false);
+  assert.equal(canShareTeacherSlot(a, diffSubject), false);
+  assert.equal(canShareTeacherSlot(a, diffTeacher), false);
+});
+
+test('cleanupOrphanCombinedGroups strips combinedGroupId and combinedNote when fewer than 2 distinct classes remain in a group', () => {
+  const cleaned = cleanupOrphanCombinedGroups([
+    { id: '1', className: 'XI-IPA', subject: 'ASWAJA', teacherId: 't1', hours: 2, combinedGroupId: 'grp-valid', combinedNote: 'Aula' },
+    { id: '2', className: 'XI-IPS', subject: 'ASWAJA', teacherId: 't1', hours: 2, combinedGroupId: 'grp-valid', combinedNote: 'Aula' },
+    { id: '3', className: 'X', subject: 'Seni Budaya', teacherId: 't2', hours: 2, combinedGroupId: 'grp-orphan', combinedNote: 'Lab' },
+  ]);
+
+  assert.equal(cleaned[0].combinedGroupId, 'grp-valid');
+  assert.equal(cleaned[1].combinedGroupId, 'grp-valid');
+  assert.equal(cleaned[2].combinedGroupId, undefined);
+  assert.equal(cleaned[2].combinedNote, undefined);
+});
+
+test('reconcileRestAreaItems and attachCombinedMetadataToSchedules sync combinedGroupId and combinedNote from latest teachingLoads', () => {
+  const loads = [
+    { id: 'l1', className: 'XI-IPA', subject: 'Seni Budaya', teacherId: 't1', hours: 2, combinedGroupId: 'grp-seni', combinedNote: 'Ruang Aula' },
+    { id: 'l2', className: 'XI-IPS', subject: 'Seni Budaya', teacherId: 't1', hours: 2, combinedGroupId: 'grp-seni', combinedNote: 'Ruang Aula' },
+  ];
+  const savedSchedules = [
+    { id: 's1', className: 'XI-IPA', subject: 'Seni Budaya', teacherId: 't1', dayIndex: 0, periodIndex: 0 },
+  ];
+
+  const enriched = attachCombinedMetadataToSchedules(savedSchedules, loads);
+  assert.equal(enriched[0].combinedGroupId, 'grp-seni');
+  assert.equal(enriched[0].combinedNote, 'Ruang Aula');
+
+  // Reconcile should carry combinedGroupId & combinedNote onto Rest Area items (including manual template mode with schedule=[])
+  const restArea = reconcileRestAreaItems({ loads, schedule: savedSchedules, savedRestArea: [] });
+  assert.equal(restArea.length, 3);
+  assert.ok(restArea.every((r) => r.combinedGroupId === 'grp-seni' && r.combinedNote === 'Ruang Aula'));
+
+  const fullManualRest = reconcileRestAreaItems({ loads, schedule: [], savedRestArea: [] });
+  assert.equal(fullManualRest.length, 4);
+  assert.ok(fullManualRest.every((r) => r.combinedGroupId === 'grp-seni'));
+});
+
+test('buildReplaceSchedulesPlan preserves clean combinedGroupId and combinedNote while omitting empty strings', () => {
+  const plan = buildReplaceSchedulesPlan({
+    existingSchedules: [],
+    newSchedules: [
+      { className: 'XI-IPA', subject: 'ASWAJA', teacherId: 't1', dayIndex: 0, periodIndex: 0, combinedGroupId: ' grp-1 ', combinedNote: ' Ruang Aula ' },
+      { className: 'X', subject: 'MTK', teacherId: 't2', dayIndex: 0, periodIndex: 1, combinedGroupId: '  ', combinedNote: '' },
+    ],
+    targetTenantId: 'school-a',
+    targetYearId: 'ay-2026',
+  });
+
+  assert.equal(plan.createPayloads[0].combinedGroupId, 'grp-1');
+  assert.equal(plan.createPayloads[0].combinedNote, 'Ruang Aula');
+  assert.equal(plan.createPayloads[1].combinedGroupId, undefined);
+  assert.equal(plan.createPayloads[1].combinedNote, undefined);
 });

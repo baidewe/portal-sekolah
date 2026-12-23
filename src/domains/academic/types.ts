@@ -34,6 +34,8 @@ export interface AcademicSchedule {
   startTime: string;
   endTime: string;
   semesterId?: string;
+  combinedGroupId?: string;
+  combinedNote?: string;
 }
 
 export interface AcademicAttendance {
@@ -100,8 +102,25 @@ export interface AcademicConfig {
   classes?: string[];
   homeroomTeachers?: { className: string; teacherId: string; teacherName: string; }[];
   piketTeachers?: { dayIndex: number; teacherId: string; teacherName: string; }[];
-  teachingLoads?: { subject: string; class: string; load: number }[];
-  scheduleRestArea?: { id: string; className: string; subject: string; teacherId: string }[];
+  teachingLoads?: {
+    id?: string;
+    subject: string;
+    class?: string;
+    className?: string;
+    teacherId?: string;
+    load?: number;
+    hours?: number;
+    combinedGroupId?: string;
+    combinedNote?: string;
+  }[];
+  scheduleRestArea?: {
+    id: string;
+    className: string;
+    subject: string;
+    teacherId: string;
+    combinedGroupId?: string;
+    combinedNote?: string;
+  }[];
   startTime?: string;
   periodDuration?: number;
   breakCount?: number;
