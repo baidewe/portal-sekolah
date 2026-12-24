@@ -37,6 +37,7 @@ import {
   formatPpdbCommitteeNewApplicantWa,
   formatDateIdShort,
 } from '../../domains/admission/ppdbUtils';
+import { preparePpdbDocumentFile } from '../../lib/clientImageCompress';
 import SponsoredAdSlot from '../../components/ads/SponsoredAdSlot';
 
 interface UploadedDocState {
@@ -252,21 +253,17 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
   };
 
   const handleUploadDoc = async (e: React.ChangeEvent<HTMLInputElement>, docType: 'kk' | 'ktp') => {
-    const file = e.target.files?.[0];
-    if (!file || !tenantId) return;
-
-    if (file.size > 5 * 1024 * 1024) {
-      setFormError(`Ukuran file ${docType.toUpperCase()} melebihi batas maksimal 5 MB.`);
-      return;
-    }
+    const rawFile = e.target.files?.[0];
+    if (!rawFile || !tenantId) return;
 
     setFormError(null);
     setUploadingDoc(docType);
     try {
+      const prepared = await preparePpdbDocumentFile(rawFile);
       const body = new FormData();
       body.append('tenantId', tenantId);
       body.append('docType', docType);
-      body.append('file', file);
+      body.append('file', prepared.file);
 
       const resp = await fetch('/api/ppdb/upload', {
         method: 'POST',
@@ -279,7 +276,7 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
 
       const uploaded: UploadedDocState = {
         url: json.url,
-        fileName: file.name,
+        fileName: prepared.file.name,
         mimeType: json.mimeType,
         size: json.size,
       };
@@ -354,19 +351,16 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
   };
 
   const handleUploadRevisionDoc = async (e: React.ChangeEvent<HTMLInputElement>, docType: 'kk' | 'ktp') => {
-    const file = e.target.files?.[0];
-    if (!file || !tenantId) return;
-    if (file.size > 5 * 1024 * 1024) {
-      setStatusError(`Ukuran file ${docType.toUpperCase()} melebihi batas maksimal 5 MB.`);
-      return;
-    }
+    const rawFile = e.target.files?.[0];
+    if (!rawFile || !tenantId) return;
     setStatusError(null);
     setUploadingRevDoc(docType);
     try {
+      const prepared = await preparePpdbDocumentFile(rawFile);
       const body = new FormData();
       body.append('tenantId', tenantId);
       body.append('docType', docType);
-      body.append('file', file);
+      body.append('file', prepared.file);
       const resp = await fetch('/api/ppdb/upload', { method: 'POST', body });
       const json = await resp.json();
       if (!resp.ok || !json.success) {
@@ -374,7 +368,7 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
       }
       const uploaded: UploadedDocState = {
         url: json.url,
-        fileName: file.name,
+        fileName: prepared.file.name,
         mimeType: json.mimeType,
         size: json.size,
       };
@@ -893,11 +887,13 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
 
                 {/* Mandatory Document Uploads: KK & KTP */}
                 <div className="pt-2">
-                  <div className="flex items-center justify-between mb-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 mb-3">
                     <h3 className="text-sm font-bold text-gray-900 uppercase tracking-wider">
-                      Unggah Berkas Wajib (KK & KTP)
+                      Unggah Foto Berkas Wajib (KK &amp; KTP)
                     </h3>
-                    <span className="text-xs text-gray-500">Format: JPG, PNG, WEBP, atau PDF (Maks. 5 MB)</span>
+                    <span className="text-xs text-emerald-700 font-medium">
+                      Cukup foto langsung dari kamera HP atau Galeri (JPG/PNG) — file PDF juga diterima. Foto besar otomatis diperkecil.
+                    </span>
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -913,7 +909,7 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
                         </span>
                         {kkDoc && (
                           <span className="inline-flex items-center text-xs font-bold text-emerald-700">
-                            <Check className="w-3.5 h-3.5 mr-1" /> Terunggah
+                            <Check className="w-3.5 h-3.5 mr-1" /> Terunggah ({Math.max(1, Math.round(kkDoc.size / 1024))} KB)
                           </span>
                         )}
                       </div>
@@ -924,10 +920,10 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
                             <img src={kkDoc.url} alt="Preview KK" className="h-24 w-full object-cover rounded-lg border border-emerald-200" />
                           )}
                           <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-700 cursor-pointer hover:underline">
-                            Ganti File KK
+                            Ganti Foto / File KK
                             <input
                               type="file"
-                              accept="image/jpeg,image/png,image/webp,application/pdf"
+                              accept="image/*,.pdf"
                               className="hidden"
                               disabled={uploadingDoc !== null}
                               onChange={(e) => handleUploadDoc(e, 'kk')}
@@ -942,11 +938,12 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
                             <Upload className="w-7 h-7 text-gray-400 mb-2" />
                           )}
                           <span className="text-xs font-semibold text-blue-700">
-                            {uploadingDoc === 'kk' ? 'Mengunggah KK...' : 'Klik untuk Pilih Foto / PDF KK'}
+                            {uploadingDoc === 'kk' ? 'Memperkecil & mengunggah foto KK...' : 'Ambil Foto Kamera / Pilih Gambar KK'}
                           </span>
+                          <span className="text-[11px] text-gray-500 mt-1">Bisa langsung foto dari HP (tidak harus PDF)</span>
                           <input
                             type="file"
-                            accept="image/jpeg,image/png,image/webp,application/pdf"
+                            accept="image/*,.pdf"
                             className="hidden"
                             disabled={uploadingDoc !== null}
                             onChange={(e) => handleUploadDoc(e, 'kk')}
@@ -967,7 +964,7 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
                         </span>
                         {ktpDoc && (
                           <span className="inline-flex items-center text-xs font-bold text-emerald-700">
-                            <Check className="w-3.5 h-3.5 mr-1" /> Terunggah
+                            <Check className="w-3.5 h-3.5 mr-1" /> Terunggah ({Math.max(1, Math.round(ktpDoc.size / 1024))} KB)
                           </span>
                         )}
                       </div>
@@ -978,10 +975,10 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
                             <img src={ktpDoc.url} alt="Preview KTP" className="h-24 w-full object-cover rounded-lg border border-emerald-200" />
                           )}
                           <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-700 cursor-pointer hover:underline">
-                            Ganti File KTP
+                            Ganti Foto / File KTP
                             <input
                               type="file"
-                              accept="image/jpeg,image/png,image/webp,application/pdf"
+                              accept="image/*,.pdf"
                               className="hidden"
                               disabled={uploadingDoc !== null}
                               onChange={(e) => handleUploadDoc(e, 'ktp')}
@@ -996,11 +993,12 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
                             <Upload className="w-7 h-7 text-gray-400 mb-2" />
                           )}
                           <span className="text-xs font-semibold text-blue-700">
-                            {uploadingDoc === 'ktp' ? 'Mengunggah KTP...' : 'Klik untuk Pilih Foto / PDF KTP'}
+                            {uploadingDoc === 'ktp' ? 'Memperkecil & mengunggah foto KTP...' : 'Ambil Foto Kamera / Pilih Gambar KTP'}
                           </span>
+                          <span className="text-[11px] text-gray-500 mt-1">Bisa langsung foto dari HP (tidak harus PDF)</span>
                           <input
                             type="file"
-                            accept="image/jpeg,image/png,image/webp,application/pdf"
+                            accept="image/*,.pdf"
                             className="hidden"
                             disabled={uploadingDoc !== null}
                             onChange={(e) => handleUploadDoc(e, 'ktp')}
@@ -1153,7 +1151,7 @@ export default function PPDBLanding({ tenantProfile }: { tenantProfile?: TenantP
                       <div>
                         <h3 className="text-sm font-bold text-orange-950">Unggah Ulang Berkas Perbaikan</h3>
                         <p className="text-xs text-orange-800 mt-0.5">
-                          Unggah berkas yang diminta panitia (KK dan/atau KTP, format JPG/PNG/PDF maks 5MB), lalu klik kirim perbaikan.
+                          Cukup foto langsung dari kamera HP atau pilih dari Galeri (PDF juga diterima, foto besar otomatis diperkecil), lalu klik kirim perbaikan.
                         </p>
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

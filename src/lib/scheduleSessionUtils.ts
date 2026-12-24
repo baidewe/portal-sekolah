@@ -90,7 +90,9 @@ export function groupConsecutiveScheduleSessions(rawSchedules: any[]): GroupedTe
   }
 
   // 3. Merge consecutive periods for the same (dayIndex, className, subject)
+  // Using a bucket map ensures parallel combined-class slots at the same periodIndex do not break merging.
   const sessions: GroupedTeachingSession[] = [];
+  const lastSessionByBucket = new Map<string, GroupedTeachingSession>();
 
   for (const s of deduped) {
     const dayIdx = Number(s.dayIndex ?? 0);
@@ -98,14 +100,10 @@ export function groupConsecutiveScheduleSessions(rawSchedules: any[]): GroupedTe
     const cls = String(s.className || '').trim();
     const subj = String(s.subject || '').trim();
     const slotId = String(s.id || `slot_${dayIdx}_${pIdx}_${norm(cls)}_${norm(subj)}`);
+    const bucketKey = `${dayIdx}::${norm(cls)}::${norm(subj)}`;
 
-    const prev = sessions[sessions.length - 1];
-    const canMergeWithPrev =
-      prev &&
-      prev.dayIndex === dayIdx &&
-      norm(prev.className) === norm(cls) &&
-      norm(prev.subject) === norm(subj) &&
-      pIdx === prev.endPeriodIndex + 1;
+    const prev = lastSessionByBucket.get(bucketKey);
+    const canMergeWithPrev = prev && pIdx === prev.endPeriodIndex + 1;
 
     if (canMergeWithPrev) {
       prev.endPeriodIndex = pIdx;
@@ -117,7 +115,7 @@ export function groupConsecutiveScheduleSessions(rawSchedules: any[]): GroupedTe
       prev.displayTime = prev.startTime || prev.periodRangeLabel;
     } else {
       const rangeLabel = formatPeriodRange(pIdx, pIdx);
-      sessions.push({
+      const nextSession: GroupedTeachingSession = {
         id: slotId,
         sessionKey: `d${dayIdx}_p${pIdx}-${pIdx}_${norm(cls)}_${norm(subj)}`,
         slotIds: [slotId],
@@ -135,9 +133,19 @@ export function groupConsecutiveScheduleSessions(rawSchedules: any[]): GroupedTe
         endTime: s.endTime,
         displayTime: s.startTime || rangeLabel,
         isExam: false,
-      });
+      };
+      sessions.push(nextSession);
+      lastSessionByBucket.set(bucketKey, nextSession);
     }
   }
+
+  sessions.sort((a, b) => {
+    if (a.dayIndex !== b.dayIndex) return a.dayIndex - b.dayIndex;
+    if (a.startPeriodIndex !== b.startPeriodIndex) return a.startPeriodIndex - b.startPeriodIndex;
+    const clsCmp = a.className.localeCompare(b.className);
+    if (clsCmp !== 0) return clsCmp;
+    return a.subject.localeCompare(b.subject);
+  });
 
   return sessions;
 }

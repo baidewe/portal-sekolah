@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Calendar, Save, X, Clock, BookOpen, Settings, Plus, FileText, Trash2, CheckCircle2, AlertCircle, CalendarDays, RefreshCw, Edit, Edit2, UserCircle, Upload, Image as ImageIcon, FileDown, Sparkles, Search, Lock, ClipboardCheck, Moon } from 'lucide-react';
+import { Calendar, Save, X, Clock, BookOpen, Settings, Plus, FileText, Trash2, CheckCircle2, AlertCircle, CalendarDays, RefreshCw, Edit, Edit2, UserCircle, Upload, Image as ImageIcon, FileDown, Sparkles, Search, Lock, ClipboardCheck, Moon, Users, Unlink, RotateCcw } from 'lucide-react';
 import { collection, addDoc, doc, getDoc, deleteDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { 
@@ -15,6 +15,11 @@ import { getCurriculumConfig, updateCurriculumConfig } from '../../domains/acade
 import {
   reconcileRestAreaItems,
   sanitizeRestAreaItems,
+  canShareTeacherSlot,
+  cleanupOrphanCombinedGroups,
+  attachCombinedMetadataToSchedules,
+  sortSchoolClassNames,
+  sortRestAreaItems,
   ScheduleRestAreaItem,
 } from '../../domains/academic/scheduleBatchUtils';
 import { generateSchedule } from '../../lib/scheduleGenerator';
@@ -58,6 +63,8 @@ interface TeachingLoad {
   subject: string;
   teacherId: string;
   hours: number;
+  combinedGroupId?: string;
+  combinedNote?: string;
 }
 
 export default function CurriculumDashboard() {
@@ -1040,7 +1047,9 @@ function ParameterMasterPanel({
       updates.homeroomTeachers = homeroomTeachers.filter((ht: any) => ht.className !== clsToRemove);
     }
     if (affectedLoads > 0 && Array.isArray(teachingLoads)) {
-      updates.teachingLoads = teachingLoads.filter((l: any) => l.className !== clsToRemove);
+      updates.teachingLoads = cleanupOrphanCombinedGroups(
+        teachingLoads.filter((l: any) => l.className !== clsToRemove)
+      );
     }
     updateMasterData(updates);
   };
@@ -1705,6 +1714,10 @@ function KetersediaanGuruPanel({
 // 3. PANEL BEBAN MENGAJAR (TEACHING LOAD)
 function BebanMengajarPanel({ classes, teachers, loads, updateMasterData, daysPerWeek = 6, periodsPerDay = 6, isReadOnly = false, loading }: any) {
   const [formData, setFormData] = useState({ className: '', subject: '', teacherId: '', hours: 2 });
+  const [isCombinedMode, setIsCombinedMode] = useState(false);
+  const [selectedClasses, setSelectedClasses] = useState<string[]>([]);
+  const [combinedNote, setCombinedNote] = useState('');
+  const [selectedLoadIds, setSelectedLoadIds] = useState<string[]>([]);
   const [filterClass, setFilterClass] = useState('');
   const [filterTeacher, setFilterTeacher] = useState('');
 
@@ -1712,45 +1725,87 @@ function BebanMengajarPanel({ classes, teachers, loads, updateMasterData, daysPe
 
   const teacherLoadTotals: Record<string, number> = {};
   const classLoadTotals: Record<string, number> = {};
+  const combinedGroupClasses: Record<string, string[]> = {};
   (loads || []).forEach((l: TeachingLoad) => {
     teacherLoadTotals[l.teacherId] = (teacherLoadTotals[l.teacherId] || 0) + Number(l.hours || 0);
     classLoadTotals[l.className] = (classLoadTotals[l.className] || 0) + Number(l.hours || 0);
+    if (l.combinedGroupId) {
+      if (!combinedGroupClasses[l.combinedGroupId]) combinedGroupClasses[l.combinedGroupId] = [];
+      if (!combinedGroupClasses[l.combinedGroupId].includes(l.className)) {
+        combinedGroupClasses[l.combinedGroupId].push(l.className);
+      }
+    }
   });
+
+  const toggleClassSelection = (cls: string) => {
+    setSelectedClasses((prev) =>
+      prev.includes(cls) ? prev.filter((c) => c !== cls) : [...prev, cls]
+    );
+  };
 
   const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();
     if (isReadOnly) return;
     const cleanSubj = formData.subject.trim();
-    if (!formData.className || !cleanSubj || !formData.teacherId || formData.hours <= 0) return;
+    if (!cleanSubj || !formData.teacherId || formData.hours <= 0) return;
 
-    const dup = loads.find(
-      (l: TeachingLoad) =>
-        l.className === formData.className &&
-        l.subject.trim().toLowerCase() === cleanSubj.toLowerCase() &&
-        l.teacherId === formData.teacherId
+    const targetClasses = isCombinedMode ? selectedClasses : (formData.className ? [formData.className] : []);
+    if (isCombinedMode && targetClasses.length < 2) {
+      alert('Untuk Kelas Gabungan, pilih minimal 2 kelas.');
+      return;
+    }
+    if (targetClasses.length === 0) return;
+
+    const dupClasses = targetClasses.filter((cls) =>
+      loads.some(
+        (l: TeachingLoad) =>
+          l.className === cls &&
+          l.subject.trim().toLowerCase() === cleanSubj.toLowerCase() &&
+          l.teacherId === formData.teacherId
+      )
     );
-    if (dup) {
-      alert(`Beban mengajar "${cleanSubj}" di kelas ${formData.className} untuk guru ini sudah ada. Anda bisa langsung mengubah angka Jam/Minggu pada barisnya.`);
+    if (dupClasses.length > 0) {
+      alert(`Beban mengajar "${cleanSubj}" di kelas ${dupClasses.join(', ')} untuk guru ini sudah ada. Anda bisa langsung mengubah jam atau menggabungkannya pada daftar di bawah.`);
       return;
     }
 
     const teacherObj = teachers.find((t: Teacher) => t.uid === formData.teacherId);
-    const nextTeacherHours = (teacherLoadTotals[formData.teacherId] || 0) + Number(formData.hours);
+    const nextTeacherHours = (teacherLoadTotals[formData.teacherId] || 0) + Number(formData.hours) * targetClasses.length;
     if (teacherObj && nextTeacherHours > (teacherObj.maxHours || 24)) {
       if (!window.confirm(`Peringatan: Total jam ${teacherObj.name} akan menjadi ${nextTeacherHours} JP (melebihi batas ${teacherObj.maxHours || 24} JP/minggu). Tetap tambahkan?`)) {
         return;
       }
     }
 
-    const nextClassHours = (classLoadTotals[formData.className] || 0) + Number(formData.hours);
-    if (nextClassHours > maxSlotsPerClass) {
-      if (!window.confirm(`Peringatan: Total jam kelas ${formData.className} akan menjadi ${nextClassHours} JP (melebihi kapasitas ${maxSlotsPerClass} slot/minggu). Tetap tambahkan?`)) {
+    const overCapClasses = targetClasses.filter(
+      (cls) => (classLoadTotals[cls] || 0) + Number(formData.hours) > maxSlotsPerClass
+    );
+    if (overCapClasses.length > 0) {
+      if (!window.confirm(`Peringatan: Total jam kelas ${overCapClasses.join(', ')} akan melebihi kapasitas ${maxSlotsPerClass} slot/minggu. Tetap tambahkan?`)) {
         return;
       }
     }
 
-    updateMasterData({ teachingLoads: [...loads, { id: Date.now().toString(), ...formData, subject: cleanSubj }] });
-    setFormData({ ...formData, subject: '', hours: 2 }); // reset partial
+    const nowBase = Date.now();
+    const cleanNote = combinedNote.trim();
+    const groupId = isCombinedMode ? `comb-${nowBase}-${Math.random().toString(36).slice(2, 6)}` : undefined;
+
+    const newEntries: TeachingLoad[] = targetClasses.map((cls, idx) => ({
+      id: `${nowBase}-${idx}`,
+      className: cls,
+      subject: cleanSubj,
+      teacherId: formData.teacherId,
+      hours: Number(formData.hours),
+      ...(groupId ? { combinedGroupId: groupId } : {}),
+      ...(groupId && cleanNote ? { combinedNote: cleanNote } : {}),
+    }));
+
+    updateMasterData({ teachingLoads: [...loads, ...newEntries] });
+    setFormData({ ...formData, subject: '', hours: 2 });
+    if (isCombinedMode) {
+      setSelectedClasses([]);
+      setCombinedNote('');
+    }
   };
 
   const handleInlineHoursChange = (loadId: string, newHours: number) => {
@@ -1758,6 +1813,82 @@ function BebanMengajarPanel({ classes, teachers, loads, updateMasterData, daysPe
     updateMasterData({
       teachingLoads: loads.map((l: TeachingLoad) => (l.id === loadId ? { ...l, hours: newHours } : l)),
     });
+  };
+
+  const handleDeleteLoad = (loadId: string) => {
+    if (isReadOnly) return;
+    const nextLoads = cleanupOrphanCombinedGroups(loads.filter((l: TeachingLoad) => l.id !== loadId));
+    setSelectedLoadIds((prev) => prev.filter((id) => id !== loadId));
+    updateMasterData({ teachingLoads: nextLoads });
+  };
+
+  const handleUngroupLoad = (loadId: string) => {
+    if (isReadOnly) return;
+    const nextLoads = cleanupOrphanCombinedGroups(
+      loads.map((l: TeachingLoad) => {
+        if (l.id !== loadId) return l;
+        const copy = { ...l };
+        delete copy.combinedGroupId;
+        delete copy.combinedNote;
+        return copy;
+      })
+    );
+    updateMasterData({ teachingLoads: nextLoads });
+  };
+
+  const handleEditGroupNote = (groupId: string, currentNote: string) => {
+    if (isReadOnly) return;
+    const nextNote = window.prompt('Keterangan Kelas Gabungan (opsional, mis. Gabung di Aula / Lab Seni):', currentNote || '');
+    if (nextNote === null) return;
+    const trimmed = nextNote.trim();
+    updateMasterData({
+      teachingLoads: loads.map((l: TeachingLoad) => {
+        if (l.combinedGroupId !== groupId) return l;
+        const copy = { ...l };
+        if (trimmed) copy.combinedNote = trimmed;
+        else delete copy.combinedNote;
+        return copy;
+      }),
+    });
+  };
+
+  const selectedLoads = (loads || []).filter((l: TeachingLoad) => selectedLoadIds.includes(l.id));
+  const canCombineSelected = (() => {
+    if (selectedLoads.length < 2) return false;
+    const first = selectedLoads[0];
+    const distinctClasses = new Set(selectedLoads.map((l: TeachingLoad) => l.className.trim().toLowerCase()));
+    if (distinctClasses.size < 2) return false;
+    return selectedLoads.every(
+      (l: TeachingLoad) =>
+        l.teacherId === first.teacherId &&
+        l.subject.trim().toLowerCase() === first.subject.trim().toLowerCase()
+    );
+  })();
+
+  const handleCombineSelected = () => {
+    if (isReadOnly || !canCombineSelected) return;
+    const existingGroupId = selectedLoads.find((l: TeachingLoad) => l.combinedGroupId)?.combinedGroupId;
+    const existingNote = selectedLoads.find((l: TeachingLoad) => l.combinedNote)?.combinedNote || '';
+    const noteInput = window.prompt(
+      `Tandai ${selectedLoads.map((l: TeachingLoad) => l.className).join(' + ')} (${selectedLoads[0].subject}) sebagai Kelas Gabungan.\n\nMasukkan keterangan opsional (mis. Ruang Aula / Keterbatasan Kelas):`,
+      existingNote
+    );
+    if (noteInput === null) return;
+    const cleanNote = noteInput.trim();
+    const targetGroupId = existingGroupId || `comb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const idSet = new Set(selectedLoadIds);
+
+    const nextLoads = cleanupOrphanCombinedGroups(
+      loads.map((l: TeachingLoad) => {
+        if (!idSet.has(l.id)) return l;
+        const copy: TeachingLoad = { ...l, combinedGroupId: targetGroupId };
+        if (cleanNote) copy.combinedNote = cleanNote;
+        else delete copy.combinedNote;
+        return copy;
+      })
+    );
+    updateMasterData({ teachingLoads: nextLoads });
+    setSelectedLoadIds([]);
   };
 
   const filteredLoads = (loads || []).filter((l: TeachingLoad) => {
@@ -1830,45 +1961,140 @@ function BebanMengajarPanel({ classes, teachers, loads, updateMasterData, daysPe
         </div>
       </div>
 
-      <div className="bg-blue-50/50 p-6 rounded-xl border border-blue-100">
-        <h3 className="text-lg font-bold text-gray-900 mb-4">Tambah Beban Mengajar (Teaching Load)</h3>
-        <form onSubmit={handleAdd} className="grid grid-cols-1 md:grid-cols-5 gap-4 items-end">
-          <div className="space-y-1 md:col-span-1">
-            <label className="text-sm font-medium text-gray-700">Kelas</label>
-            <select disabled={isReadOnly} required value={formData.className} onChange={e => setFormData({...formData, className: e.target.value})} className="w-full border border-gray-300 rounded-lg px-3 py-2 bg-white disabled:opacity-60">
-              <option value="">Pilih...</option>
-              {classes.map((c: string) => <option key={c} value={c}>{c}</option>)}
-            </select>
-          </div>
-          <div className="space-y-1 md:col-span-1">
-            <label className="text-sm font-medium text-gray-700">Mata Pelajaran</label>
-            <input disabled={isReadOnly} required type="text" value={formData.subject} onChange={e => setFormData({...formData, subject: e.target.value})} placeholder="Misal: Fisika" className="w-full border border-gray-300 rounded-lg px-3 py-2 bg-white disabled:opacity-60" />
-          </div>
-          <div className="space-y-1 md:col-span-2">
-            <label className="text-sm font-medium text-gray-700">Guru Pengampu</label>
-            <select disabled={isReadOnly} required value={formData.teacherId} onChange={e => setFormData({...formData, teacherId: e.target.value})} className="w-full border border-gray-300 rounded-lg px-3 py-2 bg-white disabled:opacity-60">
-              <option value="">Pilih Guru...</option>
-              {teachers.map((t: Teacher) => (
-                <option key={t.uid} value={t.uid}>
-                  {t.name} ({teacherLoadTotals[t.uid] || 0}/{t.maxHours || 24} JP)
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="space-y-1 md:col-span-1">
-            <label className="text-sm font-medium text-gray-700">Jam/Mgg</label>
-            <div className="flex space-x-2">
-              <input disabled={isReadOnly} required type="number" min="1" max="20" value={formData.hours} onChange={e => setFormData({...formData, hours: Number(e.target.value)})} className="w-full border border-gray-300 rounded-lg px-3 py-2 bg-white disabled:opacity-60" />
-              <button disabled={isReadOnly} type="submit" className="bg-green-600 text-white px-4 py-2 rounded-lg font-medium hover:bg-green-700 disabled:opacity-50">Add</button>
+      <div className="bg-blue-50/50 p-6 rounded-xl border border-blue-100 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <h3 className="text-lg font-bold text-gray-900">Tambah Beban Mengajar (Teaching Load)</h3>
+          <label className="inline-flex items-center gap-2 text-sm font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 px-3 py-1.5 rounded-lg cursor-pointer select-none">
+            <input
+              type="checkbox"
+              disabled={isReadOnly}
+              checked={isCombinedMode}
+              onChange={(e) => {
+                setIsCombinedMode(e.target.checked);
+                setSelectedClasses([]);
+                setCombinedNote('');
+              }}
+              className="rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500"
+            />
+            <Users className="w-4 h-4 text-indigo-600" />
+            <span>Mode Kelas Gabungan (Mapel Umum / Ruang Terbatas)</span>
+          </label>
+        </div>
+
+        <form onSubmit={handleAdd} className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-5 gap-4 items-end">
+            {!isCombinedMode && (
+              <div className="space-y-1 md:col-span-1">
+                <label className="text-sm font-medium text-gray-700">Kelas</label>
+                <select disabled={isReadOnly} required value={formData.className} onChange={e => setFormData({...formData, className: e.target.value})} className="w-full border border-gray-300 rounded-lg px-3 py-2 bg-white disabled:opacity-60">
+                  <option value="">Pilih...</option>
+                  {classes.map((c: string) => <option key={c} value={c}>{c}</option>)}
+                </select>
+              </div>
+            )}
+            <div className={`space-y-1 ${isCombinedMode ? 'md:col-span-2' : 'md:col-span-1'}`}>
+              <label className="text-sm font-medium text-gray-700">Mata Pelajaran</label>
+              <input disabled={isReadOnly} required type="text" value={formData.subject} onChange={e => setFormData({...formData, subject: e.target.value})} placeholder={isCombinedMode ? 'Misal: ASWAJA / Seni Budaya / PAI' : 'Misal: Fisika'} className="w-full border border-gray-300 rounded-lg px-3 py-2 bg-white disabled:opacity-60" />
+            </div>
+            <div className="space-y-1 md:col-span-2">
+              <label className="text-sm font-medium text-gray-700">Guru Pengampu</label>
+              <select disabled={isReadOnly} required value={formData.teacherId} onChange={e => setFormData({...formData, teacherId: e.target.value})} className="w-full border border-gray-300 rounded-lg px-3 py-2 bg-white disabled:opacity-60">
+                <option value="">Pilih Guru...</option>
+                {teachers.map((t: Teacher) => (
+                  <option key={t.uid} value={t.uid}>
+                    {t.name} ({teacherLoadTotals[t.uid] || 0}/{t.maxHours || 24} JP)
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-1 md:col-span-1">
+              <label className="text-sm font-medium text-gray-700">Jam/Mgg</label>
+              <div className="flex space-x-2">
+                <input disabled={isReadOnly} required type="number" min="1" max="20" value={formData.hours} onChange={e => setFormData({...formData, hours: Number(e.target.value)})} className="w-full border border-gray-300 rounded-lg px-3 py-2 bg-white disabled:opacity-60" />
+                <button disabled={isReadOnly} type="submit" className="bg-green-600 text-white px-4 py-2 rounded-lg font-medium hover:bg-green-700 disabled:opacity-50">Add</button>
+              </div>
             </div>
           </div>
+
+          {isCombinedMode && (
+            <div className="bg-indigo-50/70 border border-indigo-200 rounded-xl p-4 space-y-3">
+              <div>
+                <label className="text-xs font-bold text-indigo-900 uppercase tracking-wide block mb-2">
+                  Pilih Minimal 2 Kelas yang Digabung ({selectedClasses.length} dipilih)
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {classes.map((cls: string) => {
+                    const active = selectedClasses.includes(cls);
+                    return (
+                      <button
+                        key={cls}
+                        type="button"
+                        disabled={isReadOnly}
+                        onClick={() => toggleClassSelection(cls)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
+                          active
+                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                            : 'bg-white text-gray-700 border-gray-300 hover:border-indigo-400'
+                        }`}
+                      >
+                        {active ? '✓ ' : ''}{cls}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-center">
+                <div>
+                  <label className="text-xs font-semibold text-indigo-900 block mb-1">
+                    Keterangan Gabungan (Opsional)
+                  </label>
+                  <input
+                    type="text"
+                    disabled={isReadOnly}
+                    value={combinedNote}
+                    onChange={(e) => setCombinedNote(e.target.value)}
+                    placeholder="Misal: Gabung di Aula / Keterbatasan Ruang Kelas"
+                    className="w-full border border-indigo-200 rounded-lg px-3 py-1.5 text-sm bg-white disabled:opacity-60"
+                  />
+                </div>
+                <p className="text-xs text-indigo-800 leading-relaxed">
+                  Hitungan JP guru dan absensi tetap normal per rombel. Penanda <strong>Kelas Gabungan</strong> memberi tahu matriks jadwal &amp; generator otomatis bahwa guru ini diizinkan mengajar kelas-kelas tersebut pada hari &amp; jam yang sama.
+                </p>
+              </div>
+            </div>
+          )}
         </form>
       </div>
 
       <div>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
-          <h3 className="text-lg font-bold text-gray-900">Daftar Beban Mengajar ({filteredLoads.length})</h3>
-          <div className="flex flex-wrap gap-2">
+          <div>
+            <h3 className="text-lg font-bold text-gray-900">Daftar Beban Mengajar ({filteredLoads.length})</h3>
+            <p className="text-xs text-gray-500">Centang 2+ baris dengan Mapel &amp; Guru yang sama untuk menandainya sebagai Kelas Gabungan.</p>
+          </div>
+          <div className="flex flex-wrap gap-2 items-center">
+            {selectedLoadIds.length > 0 && !isReadOnly && (
+              <div className="flex items-center gap-2 bg-indigo-50 border border-indigo-200 px-3 py-1.5 rounded-lg">
+                <span className="text-xs font-semibold text-indigo-900">{selectedLoadIds.length} dipilih</span>
+                <button
+                  type="button"
+                  disabled={!canCombineSelected}
+                  onClick={handleCombineSelected}
+                  title={canCombineSelected ? 'Gabungkan baris terpilih' : 'Pilih minimal 2 kelas berbeda dengan Mata Pelajaran dan Guru yang sama'}
+                  className="bg-indigo-600 text-white px-2.5 py-1 rounded text-xs font-bold hover:bg-indigo-700 disabled:opacity-40 inline-flex items-center gap-1"
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  Gabungkan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedLoadIds([])}
+                  className="text-xs text-indigo-700 hover:text-indigo-900 font-medium"
+                >
+                  Batal
+                </button>
+              </div>
+            )}
             <select
               value={filterClass}
               onChange={(e) => setFilterClass(e.target.value)}
@@ -1892,6 +2118,7 @@ function BebanMengajarPanel({ classes, teachers, loads, updateMasterData, daysPe
             <table className="w-full text-left text-sm">
               <thead className="bg-gray-50 border-b border-gray-200">
                 <tr>
+                  {!isReadOnly && <th className="px-3 py-3 w-10 text-center font-semibold text-gray-500">Pilih</th>}
                   <th className="px-4 py-3 font-semibold text-gray-600">Kelas</th>
                   <th className="px-4 py-3 font-semibold text-gray-600">Mata Pelajaran</th>
                   <th className="px-4 py-3 font-semibold text-gray-600">Guru</th>
@@ -1900,10 +2127,42 @@ function BebanMengajarPanel({ classes, teachers, loads, updateMasterData, daysPe
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {filteredLoads.map((load: TeachingLoad) => (
-                  <tr key={load.id} className="hover:bg-gray-50">
-                    <td className="px-4 py-3 font-bold text-gray-900">{load.className}</td>
-                    <td className="px-4 py-3 text-gray-700">{load.subject}</td>
+                {filteredLoads.map((load: TeachingLoad) => {
+                  const isChecked = selectedLoadIds.includes(load.id);
+                  const partners = load.combinedGroupId
+                    ? (combinedGroupClasses[load.combinedGroupId] || []).filter((c) => c !== load.className)
+                    : [];
+                  return (
+                  <tr key={load.id} className={`hover:bg-gray-50 ${load.combinedGroupId ? 'bg-indigo-50/20' : ''}`}>
+                    {!isReadOnly && (
+                      <td className="px-3 py-3 text-center">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() =>
+                            setSelectedLoadIds((prev) =>
+                              prev.includes(load.id) ? prev.filter((id) => id !== load.id) : [...prev, load.id]
+                            )
+                          }
+                          className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                        />
+                      </td>
+                    )}
+                    <td className="px-4 py-3 font-bold text-gray-900">
+                      <div>{load.className}</div>
+                      {load.combinedGroupId && partners.length > 0 && (
+                        <div className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 border border-indigo-200">
+                          <Users className="w-3 h-3" />
+                          <span>Gabung + {partners.join(', ')}</span>
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-gray-700">
+                      <div className="font-medium">{load.subject}</div>
+                      {load.combinedGroupId && load.combinedNote && (
+                        <div className="text-xs text-indigo-700 italic mt-0.5">Ket: {load.combinedNote}</div>
+                      )}
+                    </td>
                     <td className="px-4 py-3 font-medium text-blue-700">{teachers.find((t: Teacher) => t.uid === load.teacherId)?.name || 'Unknown'}</td>
                     <td className="px-4 py-3 text-center">
                       <input
@@ -1916,15 +2175,38 @@ function BebanMengajarPanel({ classes, teachers, loads, updateMasterData, daysPe
                         className="w-16 text-center font-bold text-gray-700 border border-gray-200 rounded px-2 py-1 bg-white disabled:opacity-60"
                       />
                     </td>
-                    <td className="px-4 py-3 text-right">
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
                       {!isReadOnly && (
-                        <button onClick={() => updateMasterData({ teachingLoads: loads.filter((l: TeachingLoad) => l.id !== load.id) })} className="text-red-500 hover:text-red-700 p-1">
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        <div className="inline-flex items-center gap-1">
+                          {load.combinedGroupId && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleEditGroupNote(load.combinedGroupId!, load.combinedNote || '')}
+                                title="Ubah Keterangan Gabungan"
+                                className="text-indigo-600 hover:text-indigo-800 p-1"
+                              >
+                                <Edit2 className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleUngroupLoad(load.id)}
+                                title="Lepas dari Kelas Gabungan"
+                                className="text-amber-600 hover:text-amber-800 p-1"
+                              >
+                                <Unlink className="w-4 h-4" />
+                              </button>
+                            </>
+                          )}
+                          <button onClick={() => handleDeleteLoad(load.id)} title="Hapus Beban Mengajar" className="text-red-500 hover:text-red-700 p-1">
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1948,9 +2230,25 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
   const [restAreaItems, setRestAreaItems] = useState<any[]>([]);
   const [draggedItem, setDraggedItem] = useState<any>(null);
   const [dragWarning, setDragWarning] = useState<string>('');
+  const [dragInfo, setDragInfo] = useState<string>('');
+  const [restAreaClassFilter, setRestAreaClassFilter] = useState<string>('ALL');
   const [printTimeMode, setPrintTimeMode] = useState<'auto' | 'normal' | 'special'>('auto');
   const hasUserEditedRef = useRef(false);
+  const rawLoadedScheduleRef = useRef<any[]>([]);
   const unplacedCount = restAreaItems.length;
+  const sortedClasses = sortSchoolClassNames(classes);
+  const isReady = sortedClasses.length > 0 && teachers.length > 0 && loads.length > 0;
+  const isManualEmptyTemplate = schedule.length === 0 && restAreaItems.length > 0;
+
+  const combinedGroupClassesMap: Record<string, string[]> = {};
+  (loads || []).forEach((l: TeachingLoad) => {
+    if (l?.combinedGroupId && l.className) {
+      if (!combinedGroupClassesMap[l.combinedGroupId]) combinedGroupClassesMap[l.combinedGroupId] = [];
+      if (!combinedGroupClassesMap[l.combinedGroupId].includes(l.className)) {
+        combinedGroupClassesMap[l.combinedGroupId].push(l.className);
+      }
+    }
+  });
 
   const resolvedPrintSchedule = resolveEffectiveBellConfig(
     {
@@ -1967,12 +2265,15 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
   useEffect(() => {
     let cancelled = false;
     hasUserEditedRef.current = false;
+    rawLoadedScheduleRef.current = [];
     setScheduleLoaded(false);
 
     const fetchInitialData = async () => {
       if (isTestingMode) {
         if (!cancelled) {
-          setSchedule(Array.isArray(vSchedules) ? vSchedules : []);
+          const loaded = Array.isArray(vSchedules) ? vSchedules : [];
+          rawLoadedScheduleRef.current = loaded;
+          setSchedule(loaded);
           setScheduleLoaded(true);
         }
         return;
@@ -1980,17 +2281,15 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
       try {
         const res = await getSchedules(tenantId || undefined, activeYearId && activeYearId !== 'master' ? activeYearId : undefined);
         if (!cancelled) {
-          if (res.isSuccess) {
-            const data = res.getValue();
-            setSchedule(Array.isArray(data) ? data : []);
-          } else {
-            setSchedule([]);
-          }
+          const loaded = res.isSuccess && Array.isArray(res.getValue()) ? res.getValue() : [];
+          rawLoadedScheduleRef.current = loaded;
+          setSchedule(loaded);
           setScheduleLoaded(true);
         }
       } catch (error) {
         console.error("Error loading schedules", error);
         if (!cancelled) {
+          rawLoadedScheduleRef.current = [];
           setSchedule([]);
           setScheduleLoaded(true);
         }
@@ -2004,20 +2303,35 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
 
   useEffect(() => {
     if (!scheduleLoaded || loadingMasterData || hasUserEditedRef.current) return;
+    const rawLoaded = rawLoadedScheduleRef.current;
+    const enrichedSchedule = attachCombinedMetadataToSchedules(rawLoaded, loads);
     const cleanSaved = sanitizeRestAreaItems(savedRestArea);
-    if (schedule.length > 0 || cleanSaved.length > 0) {
+
+    if (enrichedSchedule.length > 0 || cleanSaved.length > 0) {
       const reconciled = reconcileRestAreaItems({
         loads,
-        schedule,
+        schedule: enrichedSchedule,
         savedRestArea: cleanSaved,
       });
+      setSchedule(enrichedSchedule);
       setRestAreaItems(reconciled);
       setStatus('success');
+    } else if (isReady) {
+      // Mode Manual Template Awal: matriks kosong langsung tampil dengan seluruh beban mengajar siap di Rest Area
+      const allInRestArea = reconcileRestAreaItems({
+        loads,
+        schedule: [],
+        savedRestArea: [],
+      });
+      setSchedule([]);
+      setRestAreaItems(allInRestArea);
+      setStatus('success');
     } else {
+      setSchedule([]);
       setRestAreaItems([]);
       setStatus('idle');
     }
-  }, [scheduleLoaded, loadingMasterData, schedule, loads, savedRestArea]);
+  }, [scheduleLoaded, loadingMasterData, loads, savedRestArea, isReady]);
 
   const handleDragStart = (e: any, item: any, source: string) => {
     setDraggedItem({ ...item, source });
@@ -2028,6 +2342,8 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
     if (isReadOnly) return;
     if (draggedItem && draggedItem.source !== 'restArea') {
       hasUserEditedRef.current = true;
+      setDragWarning('');
+      setDragInfo('');
       setSchedule(schedule.filter((s: any) => s.id !== draggedItem.id));
       if (!restAreaItems.find(r => r.id === draggedItem.id)) {
         const { source: _ignoredSource, dayIndex: _ignoredDay, periodIndex: _ignoredPeriod, ...cleanDragged } = draggedItem;
@@ -2041,12 +2357,15 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
     e.preventDefault();
     if (!draggedItem || isReadOnly) return;
     setDragWarning('');
+    setDragInfo('');
 
     const dayLabels = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
     const existingItem = schedule.find((s: any) => s.className === cls && s.dayIndex === d && s.periodIndex === p);
+    const candidateDragged = { ...draggedItem, className: cls };
 
     // 1. Check teacher double-booking conflict at target slot (d, p)
-    const doubleBooked = schedule.find(
+    // Combined-class peers sharing identical combinedGroupId + teacherId + subject are explicitly permitted.
+    const sameTeacherAtTarget = schedule.filter(
       (s: any) =>
         s.id !== draggedItem.id &&
         (!existingItem || s.id !== existingItem.id) &&
@@ -2054,10 +2373,17 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
         s.dayIndex === d &&
         s.periodIndex === p
     );
+    const doubleBooked = sameTeacherAtTarget.find((s: any) => !canShareTeacherSlot(candidateDragged, s));
+    const sharedCombinedPeers = sameTeacherAtTarget.filter((s: any) => canShareTeacherSlot(candidateDragged, s));
+
     if (doubleBooked) {
       const tName = teachers.find((t: any) => t.uid === draggedItem.teacherId)?.name || 'Guru';
+      const sameSubjectHint =
+        String(doubleBooked.subject || '').trim().toLowerCase() === String(draggedItem.subject || '').trim().toLowerCase()
+          ? ' (Jika kelas ini memang digabung, tandai sebagai Kelas Gabungan di tab Beban Mengajar.)'
+          : '';
       setDragWarning(
-        `BENTROK DICEGAH: ${tName} sudah mengajar ${doubleBooked.subject} di kelas ${doubleBooked.className} pada ${dayLabels[d] || 'Hari ' + (d + 1)} Jam ke-${p + 1}.`
+        `BENTROK DICEGAH: ${tName} sudah mengajar ${doubleBooked.subject} di kelas ${doubleBooked.className} pada ${dayLabels[d] || 'Hari ' + (d + 1)} Jam ke-${p + 1}.${sameSubjectHint}`
       );
       setDraggedItem(null);
       return;
@@ -2065,13 +2391,15 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
 
     // 2. If swapping with existingItem, also verify existingItem's teacher doesn't double-book at draggedItem's old slot
     if (existingItem && draggedItem.source !== 'restArea') {
+      const candidateExisting = { ...existingItem, className: draggedItem.className };
       const swapDoubleBooked = schedule.find(
         (s: any) =>
           s.id !== existingItem.id &&
           s.id !== draggedItem.id &&
           s.teacherId === existingItem.teacherId &&
           s.dayIndex === draggedItem.dayIndex &&
-          s.periodIndex === draggedItem.periodIndex
+          s.periodIndex === draggedItem.periodIndex &&
+          !canShareTeacherSlot(candidateExisting, s)
       );
       if (swapDoubleBooked) {
         const tName = teachers.find((t: any) => t.uid === existingItem.teacherId)?.name || 'Guru';
@@ -2094,6 +2422,14 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
         return;
       }
       setDragWarning(`Catatan: ${draggedTeacher.name} ditempatkan di slot Time-Off (${dayLabels[d]} Jam ${p + 1}).`);
+    }
+
+    if (sharedCombinedPeers.length > 0) {
+      const peerList = Array.from(new Set([...sharedCombinedPeers.map((x: any) => x.className), cls])).join(' + ');
+      const noteText = draggedItem.combinedNote ? ` — ${draggedItem.combinedNote}` : '';
+      setDragInfo(
+        `Kelas Gabungan dikenali: ${draggedItem.subject} (${peerList}) pada ${dayLabels[d] || 'Hari ' + (d + 1)} Jam ke-${p + 1}${noteText}.`
+      );
     }
 
     hasUserEditedRef.current = true;
@@ -2128,8 +2464,6 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
     setDraggedItem(null);
   };
 
-
-  const isReady = classes.length > 0 && teachers.length > 0 && loads.length > 0;
   const totalHours = loads.reduce((acc: number, curr: any) => acc + curr.hours, 0);
 
   
@@ -2156,8 +2490,41 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
      teacherCodes[t.uid] = getTeacherCode(index);
   });
 
+  const sortedRestAreaItems = sortRestAreaItems(restAreaItems, teacherCodes, subjectCodes);
+  const restAreaGroupsByClass: Array<{ className: string; items: any[] }> = [];
+  const restAreaGroupMap = new Map<string, any[]>();
+  sortedRestAreaItems.forEach((item) => {
+    const cls = String(item.className || 'Lainnya');
+    if (!restAreaGroupMap.has(cls)) {
+      const bucket: any[] = [];
+      restAreaGroupMap.set(cls, bucket);
+      restAreaGroupsByClass.push({ className: cls, items: bucket });
+    }
+    restAreaGroupMap.get(cls)!.push(item);
+  });
+  const effectiveRestAreaFilter =
+    restAreaClassFilter !== 'ALL' && restAreaGroupMap.has(restAreaClassFilter)
+      ? restAreaClassFilter
+      : 'ALL';
+  const visibleRestAreaGroups =
+    effectiveRestAreaFilter === 'ALL'
+      ? restAreaGroupsByClass
+      : restAreaGroupsByClass.filter((g) => g.className === effectiveRestAreaFilter);
+
   const handleGenerate = () => {
+    if (isReadOnly) {
+      alert('Mode Read-Only / Arsip: jadwal tidak dapat diubah.');
+      return;
+    }
+    if (schedule.length > 0) {
+      const ok = window.confirm(
+        'Jadwal pada matriks saat ini akan disusun ulang secara otomatis oleh AI/algoritma. Lanjutkan?'
+      );
+      if (!ok) return;
+    }
     hasUserEditedRef.current = true;
+    setDragWarning('');
+    setDragInfo('');
     setStatus('loading');
     setTimeout(() => {
       try {
@@ -2183,6 +2550,19 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
         alert("Gagal menggenerate jadwal: " + err.message);
       }
     }, 1500); // Simulate some thought time
+  };
+
+  const handleResetToManualTemplate = () => {
+    if (isReadOnly) return;
+    if (schedule.length > 0 && !window.confirm('Kosongkan semua slot pada matriks dan kembalikan seluruh mata pelajaran ke Rest Area (belum mengubah database sampai Anda klik Simpan)?')) {
+      return;
+    }
+    hasUserEditedRef.current = true;
+    setDragWarning('');
+    setDragInfo('');
+    setSchedule([]);
+    setRestAreaItems(reconcileRestAreaItems({ loads, schedule: [], savedRestArea: [] }));
+    setStatus('success');
   };
 
   const handleSave = async () => {
@@ -2221,6 +2601,15 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
     }
   };
 
+  const buildItemTooltip = (item: any) => {
+    const teacherName = teachers.find((t: any) => t.uid === item.teacherId)?.name || 'Guru';
+    const base = `${item.className} — ${item.subject} (${teacherName})`;
+    if (!item.combinedGroupId) return base;
+    const peers = (combinedGroupClassesMap[item.combinedGroupId] || []).join(' + ');
+    const note = item.combinedNote ? ` • Ket: ${item.combinedNote}` : '';
+    return `${base} | Kelas Gabungan${peers ? `: ${peers}` : ''}${note}`;
+  };
+
   return (
     <>
     <div className="space-y-6 print:hidden">
@@ -2251,71 +2640,74 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
           <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
           <div>
             <h4 className="font-bold">Data Parameter Belum Lengkap!</h4>
-            <p className="text-sm mt-1">Anda harus mengisi setidaknya 1 Kelas, 1 Guru, dan 1 Beban Mengajar sebelum algoritma dapat dijalankan.</p>
+            <p className="text-sm mt-1">Anda harus mengisi setidaknya 1 Kelas, 1 Guru, dan 1 Beban Mengajar sebelum menyusun atau meng-generate jadwal.</p>
           </div>
-        </div>
-      )}
-
-      {scheduleLoaded && !loadingMasterData && status === 'idle' && isReady && (
-        <div className="bg-blue-50 p-8 rounded-xl border border-blue-200 text-center">
-          <Settings className="w-12 h-12 text-blue-500 mx-auto mb-3 animate-spin-slow" />
-          <h4 className="text-blue-900 font-bold mb-2">Engine Penjadwalan Siap Dijalankan</h4>
-          <p className="text-blue-700 font-medium mb-6 text-sm max-w-xl mx-auto">
-            Sistem akan mulai mengeksekusi algoritma *Genetic* untuk mencocokkan beban mengajar ({loads.length} entri) ke dalam slot waktu tanpa melanggar batasan *Time-Off* guru dan kapasitas maksimal jam mereka.
-          </p>
-          <button 
-            onClick={handleGenerate}
-            className="bg-blue-600 text-white px-8 py-3 rounded-xl font-bold text-lg hover:bg-blue-700 transition-colors shadow-md"
-          >
-            Eksekusi Algoritma (Generate)
-          </button>
         </div>
       )}
 
       {status === 'loading' && (
         <div className="bg-gray-50 p-10 rounded-xl border border-gray-200 text-center">
           <div className="animate-spin w-12 h-12 border-4 border-blue-500 border-t-transparent rounded-full mx-auto mb-4"></div>
-          <h4 className="text-gray-900 font-bold text-lg mb-2">Mengeksekusi Algoritma Genetik...</h4>
-          <p className="text-gray-500 font-medium text-sm">Sedang mengevaluasi generasi populasi, crossover, dan mutasi rute jadwal. Mohon tunggu.</p>
+          <h4 className="text-gray-900 font-bold text-lg mb-2">Mengeksekusi Algoritma Penjadwalan Otomatis...</h4>
+          <p className="text-gray-500 font-medium text-sm">Sedang mengevaluasi slot terbaik, batasan Time-Off guru, dan penyelarasan Kelas Gabungan. Mohon tunggu.</p>
         </div>
       )}
 
       {status === 'success' && (
-        <div className="bg-green-50 p-10 rounded-xl border border-green-200 text-center">
-          <div className="w-16 h-16 bg-green-500 text-white rounded-full flex items-center justify-center mx-auto mb-4 shadow-sm">
-            <CheckCircle2 className="w-8 h-8" />
+        <div className={`${isManualEmptyTemplate ? 'bg-blue-50/70 border-blue-200' : 'bg-green-50 border-green-200'} p-6 sm:p-8 rounded-xl border text-center`}>
+          <div className={`w-14 h-14 ${isManualEmptyTemplate ? 'bg-blue-600' : 'bg-green-500'} text-white rounded-full flex items-center justify-center mx-auto mb-3 shadow-sm`}>
+            {isManualEmptyTemplate ? <Settings className="w-7 h-7" /> : <CheckCircle2 className="w-7 h-7" />}
           </div>
-          <h4 className="text-green-900 font-bold text-xl mb-2">Jadwal Ditampilkan</h4>
-          {unplacedCount > 0 ? (
-            <div className="bg-red-100 text-red-800 p-3 rounded-lg mb-6 max-w-2xl mx-auto border border-red-200">
-              <span className="font-bold">Peringatan:</span> Terdapat {unplacedCount} jam pelajaran yang gagal dijadwalkan karena bentrok jadwal guru (Time-Off / Jam Mengajar Penuh). Jadwal di bawah ini mungkin tidak lengkap. Silakan edit manual dengan menggeser blok ke kolom yang kosong, atau longgarkan *Time-Off* guru.
+          <h4 className={`${isManualEmptyTemplate ? 'text-blue-900' : 'text-green-900'} font-bold text-xl mb-2`}>
+            {isManualEmptyTemplate ? 'Mode Manual — Matriks Template Siap Susun' : 'Jadwal Ditampilkan'}
+          </h4>
+          {isManualEmptyTemplate ? (
+            <p className="text-blue-800 font-medium mb-6 text-sm max-w-2xl mx-auto">
+              Seluruh beban mengajar ({restAreaItems.length} JP) sudah disiapkan di <strong>Rest Area</strong>. Anda dapat langsung menyusun jadwal secara <strong>Manual</strong> (drag &amp; drop ke matriks lalu simpan), atau klik <strong>Generate Otomatis (AI)</strong> untuk membiarkan sistem menyusunnya secara otomatis.
+            </p>
+          ) : unplacedCount > 0 ? (
+            <div className="bg-red-100 text-red-800 p-3 rounded-lg mb-6 max-w-2xl mx-auto border border-red-200 text-sm">
+              <span className="font-bold">Peringatan:</span> Terdapat {unplacedCount} jam pelajaran yang belum terdistribusi di Rest Area (gagal dijadwalkan otomatis atau belum dipasang manual). Silakan geser blok dari Rest Area ke kolom yang kosong, lalu klik <strong>Simpan ke Database</strong>.
             </div>
           ) : (
-            <p className="text-green-700 font-medium mb-8 text-sm">Berikut adalah hasil jadwal yang ada. Semua batasan Time-Off telah dipenuhi.</p>
+            <p className="text-green-700 font-medium mb-6 text-sm">Semua beban mengajar sudah terdistribusi pada matriks jadwal. Anda tetap dapat menggeser blok atau mencetak hasilnya.</p>
           )}
-          <div className="flex flex-wrap justify-center gap-4">
+          <div className="flex flex-wrap justify-center gap-3">
+            <button
+              onClick={handleGenerate}
+              disabled={saving || isReadOnly || !isReady}
+              className="bg-blue-600 text-white px-5 py-2.5 rounded-lg font-bold hover:bg-blue-700 transition-colors shadow-sm flex items-center disabled:opacity-50"
+            >
+              <Sparkles className="w-4 h-4 mr-2" />
+              Generate Otomatis (AI)
+            </button>
+            <button onClick={handleSave} disabled={saving || isReadOnly} className="bg-white border-2 border-green-600 text-green-700 px-5 py-2.5 rounded-lg font-bold hover:bg-green-50 transition-colors disabled:opacity-50">
+              {saving ? "Menyimpan..." : isTestingMode ? "Simpan (Mode Virtual)" : "Simpan ke Database"}
+            </button>
             <button 
               onClick={() => {
                 const days = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'].slice(0, daysPerWeek);
                 const csvData = schedule.map(s => {
                   const teacher = teachers.find((t: any) => t.uid === s.teacherId);
+                  const groupPeers = s.combinedGroupId ? (combinedGroupClassesMap[s.combinedGroupId] || []).join(' + ') : '';
+                  const noteLabel = s.combinedGroupId
+                    ? `Kelas Gabungan${groupPeers ? ` (${groupPeers})` : ''}${s.combinedNote ? ` - ${s.combinedNote}` : ''}`
+                    : '';
                   return {
                     'Kelas': s.className,
                     'Hari': days[s.dayIndex] || `Hari ${s.dayIndex + 1}`,
                     'Jam ke-': s.periodIndex + 1,
                     'Mata Pelajaran': s.subject,
-                    'Guru': teacher ? teacher.name : 'Unknown'
+                    'Guru': teacher ? teacher.name : 'Unknown',
+                    'Keterangan': noteLabel,
                   };
                 });
                 exportToCSV(csvData, 'Jadwal_Pelajaran_Lengkap');
               }}
-              className="bg-emerald-600 text-white px-6 py-2.5 rounded-lg font-bold hover:bg-emerald-700 transition-colors shadow-sm flex items-center"
+              className="bg-emerald-600 text-white px-5 py-2.5 rounded-lg font-bold hover:bg-emerald-700 transition-colors shadow-sm flex items-center"
             >
-              <FileDown className="w-5 h-5 mr-2" />
+              <FileDown className="w-4 h-4 mr-2" />
               Ekspor CSV
-            </button>
-            <button onClick={handleSave} disabled={saving || isReadOnly} className="bg-white border-2 border-green-600 text-green-700 px-6 py-2.5 rounded-lg font-bold hover:bg-green-50 transition-colors disabled:opacity-50">
-              {saving ? "Menyimpan..." : isTestingMode ? "Simpan (Mode Virtual)" : "Simpan ke Database"}
             </button>
             {specialTimeMode && (
               <select
@@ -2333,19 +2725,28 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
             )}
             <button 
               onClick={() => window.print()}
-              className="bg-white border-2 border-blue-600 text-blue-700 px-6 py-2.5 rounded-lg font-bold hover:bg-blue-50 transition-colors"
+              className="bg-white border-2 border-blue-600 text-blue-700 px-5 py-2.5 rounded-lg font-bold hover:bg-blue-50 transition-colors"
             >
               Cetak PDF
+            </button>
+            <button 
+              onClick={handleResetToManualTemplate}
+              disabled={saving || isReadOnly || schedule.length === 0}
+              className="bg-gray-100 text-gray-700 border-2 border-gray-200 px-4 py-2.5 rounded-lg font-bold hover:bg-gray-200 transition-colors disabled:opacity-50 inline-flex items-center"
+            >
+              <RotateCcw className="w-4 h-4 mr-1.5" />
+              Kosongkan Grid ke Rest Area
             </button>
             <button 
               disabled={saving || isReadOnly}
               onClick={async () => {
                 if (window.confirm("Apakah Anda yakin ingin menghapus jadwal periode ini dari database?")) {
                   hasUserEditedRef.current = true;
+                  const resetRestArea = isReady ? reconcileRestAreaItems({ loads, schedule: [], savedRestArea: [] }) : [];
                   if (isTestingMode) {
                     setSchedule([]);
-                    setRestAreaItems([]);
-                    setStatus('idle');
+                    setRestAreaItems(resetRestArea);
+                    setStatus(isReady ? 'success' : 'idle');
                     if (setVSchedules) setVSchedules([]);
                     if (updateMasterData) await updateMasterData({ scheduleRestArea: [] });
                     else if (onScheduleRestAreaSaved) onScheduleRestAreaSaved([]);
@@ -2364,8 +2765,8 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                     if (onScheduleRestAreaSaved) onScheduleRestAreaSaved([]);
                     
                     setSchedule([]);
-                    setRestAreaItems([]);
-                    setStatus('idle');
+                    setRestAreaItems(resetRestArea);
+                    setStatus(isReady ? 'success' : 'idle');
                     alert("Jadwal berhasil dihapus dari database!");
                   } catch (e) {
                     console.error(e);
@@ -2375,15 +2776,9 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                   }
                 }
               }}
-              className="bg-red-50 text-red-600 border-2 border-red-200 px-6 py-2.5 rounded-lg font-bold hover:bg-red-100 hover:border-red-300 transition-colors disabled:opacity-50"
+              className="bg-red-50 text-red-600 border-2 border-red-200 px-5 py-2.5 rounded-lg font-bold hover:bg-red-100 hover:border-red-300 transition-colors disabled:opacity-50"
             >
               Hapus Jadwal
-            </button>
-            <button 
-              onClick={() => { hasUserEditedRef.current = true; setStatus('idle'); setSchedule([]); setRestAreaItems([]); }}
-              className="bg-gray-100 text-gray-700 border-2 border-gray-200 px-6 py-2.5 rounded-lg font-bold hover:bg-gray-200 transition-colors"
-            >
-              Generate Ulang (Tanpa Simpan)
             </button>
           </div>
           
@@ -2402,40 +2797,105 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
               </div>
             )}
 
-            
+            {dragInfo && (
+              <div className="mb-4 p-3.5 rounded-xl bg-indigo-50 border border-indigo-300 text-indigo-900 text-sm font-medium flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Users className="w-5 h-5 text-indigo-600 shrink-0" />
+                  <span>{dragInfo}</span>
+                </div>
+                <button type="button" onClick={() => setDragInfo('')} className="text-indigo-700 hover:text-indigo-900">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
 
-            
             <div className="bg-blue-50 p-4 border-2 border-dashed border-blue-300 rounded-xl mb-8">
-              <h6 className="font-bold text-blue-900 mb-2 flex items-center flex-wrap gap-2">
-                <span className="inline-flex items-center">
-                  <Settings className="w-4 h-4 mr-2" /> Rest Area (Drag jadwal ke sini untuk mengosongkan slot sementara)
-                </span>
-                {restAreaItems.length > 0 && (
-                  <span className="px-2.5 py-0.5 text-xs rounded-full bg-amber-100 text-amber-800 border border-amber-300 font-bold">
-                    {restAreaItems.length} JP belum terdistribusi
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+                <h6 className="font-bold text-blue-900 flex items-center flex-wrap gap-2">
+                  <span className="inline-flex items-center">
+                    <Settings className="w-4 h-4 mr-2" /> Rest Area (Terurut otomatis: Kelas → Kode Guru → Kode Mapel)
                   </span>
+                  {restAreaItems.length > 0 && (
+                    <span className="px-2.5 py-0.5 text-xs rounded-full bg-amber-100 text-amber-800 border border-amber-300 font-bold">
+                      {restAreaItems.length} JP belum terdistribusi
+                    </span>
+                  )}
+                </h6>
+                {restAreaGroupsByClass.length > 1 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setRestAreaClassFilter('ALL')}
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
+                        effectiveRestAreaFilter === 'ALL'
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-white text-blue-800 border-blue-200 hover:bg-blue-100'
+                      }`}
+                    >
+                      Semua ({restAreaItems.length})
+                    </button>
+                    {restAreaGroupsByClass.map((group) => (
+                      <button
+                        key={group.className}
+                        type="button"
+                        onClick={() => setRestAreaClassFilter(group.className)}
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
+                          effectiveRestAreaFilter === group.className
+                            ? 'bg-blue-600 text-white border-blue-600'
+                            : 'bg-white text-blue-800 border-blue-200 hover:bg-blue-100'
+                        }`}
+                      >
+                        {group.className} ({group.items.length})
+                      </button>
+                    ))}
+                  </div>
                 )}
-              </h6>
+              </div>
               <div 
-                className="flex flex-wrap items-start content-start gap-2 min-h-[120px] max-h-[300px] overflow-y-auto bg-white p-3 rounded-lg border border-blue-100"
+                className="min-h-[120px] max-h-[340px] overflow-y-auto bg-white p-3 rounded-lg border border-blue-100 space-y-2.5"
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={handleDropToRestArea}
               >
-                {restAreaItems.map(item => {
-                   const teacherName = teachers.find((t: any) => t.uid === item.teacherId)?.name || 'Guru';
-                   return (
-                   <div 
-                     key={item.id} 
-                     draggable={!isReadOnly}
-                     title={`${item.className} — ${item.subject} (${teacherName})`}
-                     onDragStart={(e) => handleDragStart(e, item, 'restArea')} 
-                     className="bg-white border-2 border-blue-500 text-blue-800 px-3 py-1.5 rounded cursor-move text-xs font-bold shadow-sm"
-                   >
-                     {item.className} | {teacherCodes[item.teacherId] || '?'}{subjectCodes[item.subject] || '?'}
-                   </div>
-                   );
-                })}
-                {restAreaItems.length === 0 && <span className="text-gray-400 text-sm italic w-full flex items-center justify-center">Kosong. Tarik blok jadwal ke area ini...</span>}
+                {visibleRestAreaGroups.map((group) => (
+                  <div key={group.className} className="flex flex-col sm:flex-row sm:items-start gap-2 pb-2.5 last:pb-0 border-b last:border-b-0 border-slate-100">
+                    <div className="sm:w-24 shrink-0 pt-0.5">
+                      <span className="inline-flex items-center px-2.5 py-1 rounded-md text-xs font-extrabold bg-slate-100 text-slate-800 border border-slate-200">
+                        {group.className}
+                        <span className="ml-1 text-[10px] font-semibold text-slate-500">({group.items.length})</span>
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-start content-start gap-2 flex-1">
+                      {group.items.map(item => {
+                        const isCombined = Boolean(item.combinedGroupId);
+                        return (
+                        <div 
+                          key={item.id} 
+                          draggable={!isReadOnly}
+                          title={buildItemTooltip(item)}
+                          onDragStart={(e) => handleDragStart(e, item, 'restArea')} 
+                          className={`px-3 py-1.5 rounded cursor-move text-xs font-bold shadow-sm inline-flex items-center gap-1.5 ${
+                            isCombined
+                              ? 'bg-indigo-50 border-2 border-indigo-500 text-indigo-800'
+                              : 'bg-white border-2 border-blue-500 text-blue-800'
+                          }`}
+                        >
+                          <span>{item.className} | {teacherCodes[item.teacherId] || '?'}{subjectCodes[item.subject] || '?'}</span>
+                          {isCombined && (
+                            <span className="px-1 py-0.5 text-[10px] leading-none rounded bg-indigo-600 text-white font-bold">
+                              Gab
+                            </span>
+                          )}
+                        </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+                {restAreaItems.length === 0 && (
+                  <div className="min-h-[96px] flex items-center justify-center text-gray-400 text-sm italic">
+                    Kosong. Tarik blok jadwal ke area ini...
+                  </div>
+                )}
               </div>
             </div>
 
@@ -2468,7 +2928,7 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                       <thead>
                         <tr className="bg-green-100 text-green-900">
                           <th className="border border-gray-300 p-2 w-12">JAM</th>
-                          {classes.map((cls: string) => (
+                          {sortedClasses.map((cls: string) => (
                             <th key={cls} className="border border-gray-300 p-2">{cls}</th>
                           ))}
                         </tr>
@@ -2486,8 +2946,9 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                             <React.Fragment key={p}>
                               <tr>
                                 <td className="border border-gray-300 p-2 font-bold bg-gray-50">{p + 1}</td>
-                                {classes.map((cls: string) => { 
+                                {sortedClasses.map((cls: string) => { 
                                   const item = schedule.find((s: any) => s.className === cls && s.dayIndex === d && s.periodIndex === p);
+                                  const isCombined = Boolean(item?.combinedGroupId);
                                   return (
                                     <td 
                                       key={cls} 
@@ -2497,11 +2958,19 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                                     >
                                       {item ? (
                                         <div 
-                                          draggable
+                                          draggable={!isReadOnly}
+                                          title={buildItemTooltip(item)}
                                           onDragStart={(e) => handleDragStart(e, item, 'cell')}
-                                          className="bg-white border border-blue-200 text-blue-700 py-1 px-1 sm:px-2 rounded cursor-move font-bold shadow-sm whitespace-nowrap"
+                                          className={`py-1 px-1 sm:px-2 rounded cursor-move font-bold shadow-sm whitespace-nowrap inline-flex items-center justify-center gap-1 ${
+                                            isCombined
+                                              ? 'bg-indigo-50 border border-indigo-300 text-indigo-800'
+                                              : 'bg-white border border-blue-200 text-blue-700'
+                                          }`}
                                         >
-                                          {teacherCodes[item.teacherId] || '?'}{subjectCodes[item.subject] || '?'}
+                                          <span>{teacherCodes[item.teacherId] || '?'}{subjectCodes[item.subject] || '?'}</span>
+                                          {isCombined && (
+                                            <span className="text-[9px] leading-none px-1 py-0.5 rounded bg-indigo-600 text-white">Gab</span>
+                                          )}
                                         </div>
                                       ) : (
                                         <div className="h-6 w-full flex items-center justify-center text-gray-300 text-xs">
@@ -2514,7 +2983,7 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                               </tr>
                               {(isBreak || isBreak2) && (
                                 <tr>
-                                  <td colSpan={classes.length + 1} className="bg-orange-100 text-orange-800 font-bold py-1 border border-gray-300 tracking-widest text-center">
+                                  <td colSpan={sortedClasses.length + 1} className="bg-orange-100 text-orange-800 font-bold py-1 border border-gray-300 tracking-widest text-center">
                                     ISTIRAHAT
                                   </td>
                                 </tr>
@@ -2605,7 +3074,7 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                           <thead>
                             <tr className="bg-green-100 border-b border-black">
                               <th className="border-r border-black p-0.5 w-5">JAM</th>
-                              {classes.map((cls) => (
+                              {sortedClasses.map((cls) => (
                                 <th key={cls} className="border-r border-black p-0.5 last:border-r-0">{cls}</th>
                               ))}
                             </tr>
@@ -2624,7 +3093,7 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                                 <React.Fragment key={p}>
                                   <tr>
                                     <td className="border border-black p-0.5 font-bold">{p + 1}</td>
-                                    {classes.map((cls) => { 
+                                    {sortedClasses.map((cls) => { 
                                       const item = schedule.find((s) => s.className === cls && s.dayIndex === d && s.periodIndex === p);
                                       return (
                                         <td key={cls} className="border border-black p-0.5 font-bold">
@@ -2639,7 +3108,7 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                                   </tr>
                                   {(isBreak || isBreak2) && (
                                     <tr>
-                                      <td colSpan={classes.length + 1} className="bg-yellow-100 font-bold py-0.5 border border-black text-center text-[9px] tracking-widest italic">
+                                      <td colSpan={sortedClasses.length + 1} className="bg-yellow-100 font-bold py-0.5 border border-black text-center text-[9px] tracking-widest italic">
                                         ISTIRAHAT
                                       </td>
                                     </tr>

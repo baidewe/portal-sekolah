@@ -29,21 +29,105 @@ export function generateSchedule(loads: any[], teachers: any[], daysPerWeek: num
   });
 
   const blocks: any[] = [];
-  loads.forEach(load => {
-    let remaining = Number(load.hours);
+  let blockSeq = 0;
+
+  const pushBlocksForEntry = (
+    memberClasses: string[],
+    subject: string,
+    teacherId: string,
+    hours: number,
+    combinedGroupId?: string,
+    combinedNote?: string
+  ) => {
+    let remaining = Math.max(0, Math.floor(Number(hours) || 0));
     while (remaining > 0) {
       let blockSize = remaining;
       // Memaksa blok tidak lebih besar dari 3
       if (remaining > 3) {
         blockSize = remaining % 2 === 0 ? 2 : (remaining % 3 === 0 ? 3 : 2);
       }
-      blocks.push({ ...load, blockSize, blockId: Math.random().toString(36).substr(2, 9) });
+      blockSeq += 1;
+      blocks.push({
+        memberClasses,
+        className: memberClasses[0],
+        subject,
+        teacherId,
+        blockSize,
+        blockId: `blk${blockSeq}${Math.random().toString(36).slice(2, 7)}`,
+        ...(combinedGroupId ? { combinedGroupId } : {}),
+        ...(combinedGroupId && combinedNote ? { combinedNote } : {}),
+      });
       remaining -= blockSize;
+    }
+  };
+
+  // Group loads that share a valid combinedGroupId (same teacher & subject, >= 2 distinct classes)
+  const combinedGroups = new Map<string, any[]>();
+  const regularLoads: any[] = [];
+
+  loads.forEach(load => {
+    if (!load || !load.className || !load.subject || !load.teacherId) return;
+    const gid = String(load.combinedGroupId || '').trim();
+    if (gid) {
+      const groupKey = `${gid}||${String(load.teacherId).trim()}||${String(load.subject).trim().toLowerCase()}`;
+      const bucket = combinedGroups.get(groupKey) || [];
+      bucket.push(load);
+      combinedGroups.set(groupKey, bucket);
+    } else {
+      regularLoads.push(load);
     }
   });
 
-  // Sort blocks: largest blocks first, then prioritize subjects with tight constraints (like PE)
+  combinedGroups.forEach((groupLoads) => {
+    // Deduplicate classes inside the group while summing hours if duplicated
+    const hoursByClass = new Map<string, number>();
+    let combinedGroupId = '';
+    let combinedNote = '';
+    for (const l of groupLoads) {
+      const cls = String(l.className).trim();
+      hoursByClass.set(cls, (hoursByClass.get(cls) || 0) + Math.max(0, Math.floor(Number(l.hours) || 0)));
+      if (!combinedGroupId && l.combinedGroupId) combinedGroupId = String(l.combinedGroupId).trim();
+      if (!combinedNote && l.combinedNote) combinedNote = String(l.combinedNote).trim();
+    }
+    const uniqueClasses = Array.from(hoursByClass.keys());
+    const sample = groupLoads[0];
+
+    if (uniqueClasses.length >= 2) {
+      const sharedHours = Math.min(...uniqueClasses.map(c => hoursByClass.get(c) || 0));
+      if (sharedHours > 0) {
+        pushBlocksForEntry(
+          uniqueClasses,
+          sample.subject,
+          sample.teacherId,
+          sharedHours,
+          combinedGroupId,
+          combinedNote
+        );
+      }
+      // Schedule any extra non-shared hours per class individually
+      for (const cls of uniqueClasses) {
+        const extra = (hoursByClass.get(cls) || 0) - sharedHours;
+        if (extra > 0) {
+          pushBlocksForEntry([cls], sample.subject, sample.teacherId, extra);
+        }
+      }
+    } else {
+      // Orphan group (only 1 class) -> schedule as regular load
+      for (const l of groupLoads) {
+        pushBlocksForEntry([l.className], l.subject, l.teacherId, l.hours);
+      }
+    }
+  });
+
+  regularLoads.forEach(load => {
+    pushBlocksForEntry([load.className], load.subject, load.teacherId, load.hours);
+  });
+
+  // Sort blocks: combined multi-class blocks first (tightest constraints), then largest blockSize, then PE
   blocks.sort((a, b) => {
+    const aCombined = a.memberClasses.length > 1 ? 1 : 0;
+    const bCombined = b.memberClasses.length > 1 ? 1 : 0;
+    if (aCombined !== bCombined) return bCombined - aCombined;
     if (a.blockSize !== b.blockSize) return b.blockSize - a.blockSize;
     const aIsPE = a.subject.toLowerCase().includes('penjas') || a.subject.toLowerCase().includes('olahraga');
     const bIsPE = b.subject.toLowerCase().includes('penjas') || b.subject.toLowerCase().includes('olahraga');
@@ -57,6 +141,16 @@ export function generateSchedule(loads: any[], teachers: any[], daysPerWeek: num
 
   let bestSchedule: any[] = [];
   let maxPlaced = -1;
+
+  function isSlotFreeForBlock(block: any, d: number, p: number): boolean {
+    for (let i = 0; i < block.blockSize; i++) {
+      if (teacherTimetable[block.teacherId][d][p + i]) return false;
+      for (const cls of block.memberClasses) {
+        if (classTimetable[cls][d][p + i]) return false;
+      }
+    }
+    return true;
+  }
 
   function solve(index: number) {
     if (index > maxPlaced) {
@@ -76,19 +170,14 @@ export function generateSchedule(loads: any[], teachers: any[], daysPerWeek: num
     const isPE = block.subject.toLowerCase().includes('penjas') || block.subject.toLowerCase().includes('olahraga');
     const validSlots: {d: number, p: number, penalty: number}[] = [];
 
-    const subjectDays = new Set(schedule.filter(s => s.className === block.className && s.subject === block.subject).map(s => s.dayIndex));
+    const memberSet = new Set(block.memberClasses);
+    const subjectDays = new Set(
+      schedule.filter(s => memberSet.has(s.className) && s.subject === block.subject).map(s => s.dayIndex)
+    );
 
     for (let d = 0; d < daysPerWeek; d++) {
       for (let p = 0; p <= periodsPerDay - block.blockSize; p++) {
-        let isFree = true;
-        for (let i = 0; i < block.blockSize; i++) {
-          if (classTimetable[block.className][d][p + i] || teacherTimetable[block.teacherId][d][p + i]) {
-            isFree = false;
-            break;
-          }
-        }
-
-        if (isFree) {
+        if (isSlotFreeForBlock(block, d, p)) {
           let penalty = 0;
           
           // SC-01: Hindari hari yang sama untuk mapel yang sama
@@ -102,23 +191,24 @@ export function generateSchedule(loads: any[], teachers: any[], daysPerWeek: num
           }
 
           // Rule Anti-Lubang: Minimalkan gap untuk siswa
-          let isAdjacent = false;
-          if (p > 0 && classTimetable[block.className][d][p - 1]) isAdjacent = true;
-          if (p + block.blockSize < periodsPerDay && classTimetable[block.className][d][p + block.blockSize]) isAdjacent = true;
-          
-          if (!isAdjacent) {
-            let isFirstClass = true;
-            for (let m = 0; m < p; m++) {
-              if (classTimetable[block.className][d][m]) {
-                isFirstClass = false;
-                break;
+          for (const cls of block.memberClasses) {
+            let isAdjacent = false;
+            if (p > 0 && classTimetable[cls][d][p - 1]) isAdjacent = true;
+            if (p + block.blockSize < periodsPerDay && classTimetable[cls][d][p + block.blockSize]) isAdjacent = true;
+            
+            if (!isAdjacent) {
+              let isFirstClass = true;
+              for (let m = 0; m < p; m++) {
+                if (classTimetable[cls][d][m]) {
+                  isFirstClass = false;
+                  break;
+                }
               }
-            }
-            if (!isFirstClass) {
-              penalty += 50; // Gap di tengah jadwal
-            } else {
-               // Mulai agak siang (bukan jam 0), sedikit penalti
-               if (p > 0) penalty += (p * 5);
+              if (!isFirstClass) {
+                penalty += 50; // Gap di tengah jadwal
+              } else if (p > 0) {
+                penalty += (p * 5);
+              }
             }
           }
 
@@ -141,15 +231,19 @@ export function generateSchedule(loads: any[], teachers: any[], daysPerWeek: num
     for (const slot of topSlots) {
       // Place
       for (let i = 0; i < block.blockSize; i++) {
-        classTimetable[block.className][slot.d][slot.p + i] = true;
         teacherTimetable[block.teacherId][slot.d][slot.p + i] = true;
-        schedule.push({
-          id: block.blockId + '_' + i,
-          className: block.className,
-          subject: block.subject,
-          teacherId: block.teacherId,
-          dayIndex: slot.d,
-          periodIndex: slot.p + i
+        block.memberClasses.forEach((cls: string, clsIdx: number) => {
+          classTimetable[cls][slot.d][slot.p + i] = true;
+          schedule.push({
+            id: `${block.blockId}_${clsIdx}_${i}`,
+            className: cls,
+            subject: block.subject,
+            teacherId: block.teacherId,
+            dayIndex: slot.d,
+            periodIndex: slot.p + i,
+            ...(block.combinedGroupId ? { combinedGroupId: block.combinedGroupId } : {}),
+            ...(block.combinedGroupId && block.combinedNote ? { combinedNote: block.combinedNote } : {}),
+          });
         });
       }
 
@@ -157,9 +251,11 @@ export function generateSchedule(loads: any[], teachers: any[], daysPerWeek: num
 
       // Backtrack
       for (let i = 0; i < block.blockSize; i++) {
-        classTimetable[block.className][slot.d][slot.p + i] = false;
         teacherTimetable[block.teacherId][slot.d][slot.p + i] = false;
-        schedule.pop();
+        for (const cls of block.memberClasses) {
+          classTimetable[cls][slot.d][slot.p + i] = false;
+          schedule.pop();
+        }
       }
     }
 
@@ -203,24 +299,21 @@ export function generateSchedule(loads: any[], teachers: any[], daysPerWeek: num
     let placed = false;
     for (let d = 0; d < daysPerWeek && !placed; d++) {
       for (let p = 0; p <= periodsPerDay - block.blockSize && !placed; p++) {
-        let isFree = true;
-        for (let i = 0; i < block.blockSize; i++) {
-          if (classTimetable[block.className][d][p + i] || teacherTimetable[block.teacherId][d][p + i]) {
-            isFree = false;
-            break;
-          }
-        }
-        if (isFree) {
+        if (isSlotFreeForBlock(block, d, p)) {
           for (let i = 0; i < block.blockSize; i++) {
-            classTimetable[block.className][d][p + i] = true;
             teacherTimetable[block.teacherId][d][p + i] = true;
-            finalSchedule.push({
-              id: block.blockId + '_' + i,
-              className: block.className,
-              subject: block.subject,
-              teacherId: block.teacherId,
-              dayIndex: d,
-              periodIndex: p + i
+            block.memberClasses.forEach((cls: string, clsIdx: number) => {
+              classTimetable[cls][d][p + i] = true;
+              finalSchedule.push({
+                id: `${block.blockId}_${clsIdx}_${i}`,
+                className: cls,
+                subject: block.subject,
+                teacherId: block.teacherId,
+                dayIndex: d,
+                periodIndex: p + i,
+                ...(block.combinedGroupId ? { combinedGroupId: block.combinedGroupId } : {}),
+                ...(block.combinedGroupId && block.combinedNote ? { combinedNote: block.combinedNote } : {}),
+              });
             });
           }
           placed = true;
