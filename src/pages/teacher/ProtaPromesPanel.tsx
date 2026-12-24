@@ -46,6 +46,8 @@ import {
   buildPromesAllocation,
   flattenChaptersToLegacyMaterials,
   migrateLegacyMaterialsToChapters,
+  resolveSemesterKeyFromMaster,
+  formatSemesterDisplayName,
 } from '../../domains/academic/protaPromesTypes';
 import { downloadProtaAnnualPdf, downloadPromesMatrixPdf } from '../../domains/academic/protaPromesPdf';
 
@@ -101,12 +103,8 @@ export default function ProtaPromesPanel({ profile: propProfile, frozen }: Prota
   const effectiveSemester = viewingSemester || activeSemester;
   const tenantId = activeTenant?.id || 'default';
   const academicYearKey = effectiveYear?.id || effectiveYear?.name || 'current_year';
-  const legacySemesterKey = effectiveSemester?.id || effectiveSemester?.name || 'current';
-  const activeSemKey: ProtaSemesterKey = String(effectiveSemester?.name || '')
-    .toLowerCase()
-    .includes('genap')
-    ? 'genap'
-    : 'ganjil';
+  const legacySemesterKey = effectiveSemester?.id || effectiveSemester?.type || (effectiveSemester as any)?.name || 'current';
+  const activeSemKey: ProtaSemesterKey = resolveSemesterKeyFromMaster(effectiveSemester as any);
 
   const [quotas, setQuotas] = useState<SubjectClassQuota[]>([]);
   const [selectedQuota, setSelectedQuota] = useState<SubjectClassQuota | null>(null);
@@ -576,7 +574,7 @@ export default function ProtaPromesPanel({ profile: propProfile, frozen }: Prota
       academicYearId: effectiveYear?.id || '',
       academicYearName: effectiveYear?.name || precisionData?.annualCalc?.academicYearName || '',
       semesterId: effectiveSemester?.id || '',
-      semesterName: effectiveSemester?.name || '',
+      semesterName: formatSemesterDisplayName(effectiveSemester as any) || '',
       jpPerWeek: precisionData?.annualCalc?.jpPerWeek ?? selectedQuota!.jpPerWeek,
       schedulePatternLabel:
         precisionData?.annualCalc?.schedulePatternLabel || `${selectedQuota!.jpPerWeek} JP/minggu`,

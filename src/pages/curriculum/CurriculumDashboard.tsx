@@ -3050,7 +3050,7 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
           <div id="print-section" className="hidden print:block font-serif text-black bg-white min-h-screen text-[10px]">
             <div className="text-center mb-4">
               <h1 className="font-bold text-xl uppercase tracking-wider leading-tight">
-                Jadwal Pelajaran {viewingSemester?.name ? `Semester ${viewingSemester.name}` : 'Semester Aktif'}
+                Jadwal Pelajaran {(viewingSemester?.type || (viewingSemester as any)?.name) ? `Semester ${viewingSemester?.type || (viewingSemester as any)?.name}` : 'Semester Aktif'}
               </h1>
               <h2 className="font-bold text-xl uppercase tracking-wider leading-tight">
                 {(schoolProfile?.schoolName || 'PORTAL SEKOLAH').toUpperCase()}

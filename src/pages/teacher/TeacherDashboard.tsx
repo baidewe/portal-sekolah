@@ -36,6 +36,11 @@ import {
 import { getAcademicCalendar, getExamSchedules, getAssessments, saveAssessment, saveGrade } from '../../domains/academic/services';
 import { isAcademicFrozen } from '../../domains/academic/freezeService';
 import { extractProtaTpOptions, computeStudentSubjectRaport } from '../../domains/academic/raportUtils';
+import {
+  resolveSemesterKeyFromMaster,
+  extractProtaChapterOptions,
+} from '../../domains/academic/protaPromesTypes';
+import { usePeriod } from '../../contexts/PeriodContext';
 import { useVirtualMode } from '../../contexts/VirtualModeContext';
 import SchoolNotReadyBanner from '../../components/onboarding/SchoolNotReadyBanner';
 import { useTenant } from '../../foundation/tenant/TenantContext';
@@ -1751,6 +1756,8 @@ Sistem Administrasi Sekolah 🚀`;
 }
 function MateriPanel({ profile, frozen }: any) {
   const { activeTenant } = useTenant();
+  const { activeSemester, viewingSemester } = usePeriod();
+  const activeSemKey = resolveSemesterKeyFromMaster((viewingSemester || activeSemester) as any);
   const { isVirtualMode, vSchedules } = useVirtualMode();
   const [showForm, setShowForm] = useState(false);
   const [documents, setDocuments] = useState<{ pertemuan: string; pertemuanAkhir?: string; jenis: string; judul: string; link: string; fileName?: string; fileUrl?: string; id: string; teacherId?: string; className?: string; subject?: string }[]>([]);
@@ -1991,23 +1998,8 @@ function MateriPanel({ profile, frozen }: any) {
       const subjMatch = !activeSubj || String(p.subject || '').trim().toLowerCase() === activeSubj;
       return clsMatch && subjMatch;
     });
-    const list: { id: string; title: string; targetJP: number; cpElement?: string }[] = [];
-    matched.forEach((p) => {
-      if (Array.isArray(p.materials)) {
-        p.materials.forEach((m: any) => {
-          if (m?.title) {
-            list.push({
-              id: m.id || `${p.id}_${m.title}`,
-              title: String(m.title),
-              targetJP: Number(m.targetJP || 0),
-              cpElement: m.cpElement,
-            });
-          }
-        });
-      }
-    });
-    return list;
-  }, [allMyPromes, selectedClass, selectedSubject, subjectsForSelectedClass]);
+    return extractProtaChapterOptions(matched, activeSemKey);
+  }, [allMyPromes, selectedClass, selectedSubject, subjectsForSelectedClass, activeSemKey]);
 
   const promesTpOptionsForSelection = useMemo(() => {
     const activeSubj = selectedSubject.trim().toLowerCase();
@@ -2303,11 +2295,33 @@ function MateriPanel({ profile, frozen }: any) {
                   className="flex-1 border border-blue-200 rounded-lg px-3 py-1.5 text-xs bg-white outline-none focus:border-blue-500"
                 >
                   <option value="">-- Pilih Bab Prota/Promes (Opsional) --</option>
-                  {promesChaptersForSelection.map((ch) => (
-                    <option key={ch.id} value={ch.title}>
-                      {ch.title} ({ch.targetJP} JP{ch.cpElement ? ` • ${ch.cpElement}` : ''})
-                    </option>
-                  ))}
+                  {(() => {
+                    const primarySem = activeSemKey;
+                    const otherSem = activeSemKey === 'genap' ? 'ganjil' : 'genap';
+                    const primaryList = promesChaptersForSelection.filter((c) => c.semester === primarySem);
+                    const otherList = promesChaptersForSelection.filter((c) => c.semester === otherSem);
+                    const legacyList = promesChaptersForSelection.filter((c) => !c.semester);
+                    const renderOpt = (ch: typeof promesChaptersForSelection[number]) => (
+                      <option key={ch.id} value={ch.title}>
+                        {ch.title} ({ch.targetJP} JP{ch.cpElement ? ` • ${ch.cpElement}` : ''})
+                      </option>
+                    );
+                    return (
+                      <>
+                        {primaryList.length > 0 && (
+                          <optgroup label={`Semester ${primarySem === 'genap' ? 'Genap' : 'Ganjil'} (Aktif di Mesin Waktu)`}>
+                            {primaryList.map(renderOpt)}
+                          </optgroup>
+                        )}
+                        {otherList.length > 0 && (
+                          <optgroup label={`Semester ${otherSem === 'genap' ? 'Genap' : 'Ganjil'}`}>
+                            {otherList.map(renderOpt)}
+                          </optgroup>
+                        )}
+                        {legacyList.length > 0 && legacyList.map(renderOpt)}
+                      </>
+                    );
+                  })()}
                 </select>
               </div>
             )}
