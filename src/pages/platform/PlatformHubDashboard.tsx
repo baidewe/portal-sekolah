@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
-import { Shield, Building, Server, Settings, Activity, FileText, Grid, CreditCard, AlertCircle, Globe, LayoutTemplate, ArrowLeft, Megaphone } from 'lucide-react';
+import { Shield, Building, Server, Settings, Activity, FileText, Grid, CreditCard, AlertCircle, Globe, LayoutTemplate, ArrowLeft, Megaphone, BookOpen } from 'lucide-react';
 import TenantListPanel from './TenantListPanel';
 import PlatformReleasePanel from '../superadmin/PlatformReleasePanel';
 import ModuleCatalogPanel from '../superadmin/ModuleCatalogPanel';
@@ -14,6 +14,7 @@ import PlatformIssuesPanel from './PlatformIssuesPanel';
 import PlatformAuditPanel from './PlatformAuditPanel';
 import PlatformAdsPanel from './PlatformAdsPanel';
 import PlatformRegistrationsPanel from './PlatformRegistrationsPanel';
+import PlatformCurriculumRegPanel from './PlatformCurriculumRegPanel';
 import {
   PlatformRoleKey,
   PLATFORM_ROLE_LABELS,
@@ -48,6 +49,7 @@ export default function PlatformHubDashboard() {
     { id: 'ads', icon: <Megaphone className="w-4 h-4 mr-2" />, label: 'Ads & Sponsors', allowedRoles: ['platform_admin', 'platform_support'] },
     { id: 'subscriptions', icon: <CreditCard className="w-4 h-4 mr-2" />, label: 'Pendaftaran & Aktivasi', allowedRoles: ['platform_admin', 'platform_support'] },
     { id: 'modules', icon: <Settings className="w-4 h-4 mr-2" />, label: 'Modules', allowedRoles: ['platform_admin', 'platform_engineer'] },
+    { id: 'curriculum_reg', icon: <BookOpen className="w-4 h-4 mr-2" />, label: 'Regulasi Kurikulum', allowedRoles: ['platform_admin', 'platform_engineer'] },
     { id: 'releases', icon: <Activity className="w-4 h-4 mr-2" />, label: 'Releases', allowedRoles: ['platform_admin', 'platform_engineer'] },
     { id: 'health', icon: <Shield className="w-4 h-4 mr-2" />, label: 'Health', allowedRoles: ['platform_admin', 'platform_engineer'] },
     { id: 'issues', icon: <AlertCircle className="w-4 h-4 mr-2" />, label: 'Issues', allowedRoles: ['platform_admin', 'platform_engineer', 'platform_support'] },
@@ -116,6 +118,7 @@ export default function PlatformHubDashboard() {
       {safeActiveTab === 'ads' && <PlatformAdsPanel />}
       {safeActiveTab === 'subscriptions' && <PlatformRegistrationsPanel />}
       {safeActiveTab === 'modules' && <ModuleCatalogPanel />}
+      {safeActiveTab === 'curriculum_reg' && <PlatformCurriculumRegPanel />}
       {safeActiveTab === 'releases' && <PlatformReleasePanel />}
       {safeActiveTab === 'health' && <PlatformHealthSummary />}
       {safeActiveTab === 'issues' && <PlatformIssuesPanel />}

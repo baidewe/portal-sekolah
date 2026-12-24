@@ -2,18 +2,22 @@ import { Router, Request, Response } from 'express';
 import crypto from 'crypto';
 import { RowDataPacket } from 'mysql2';
 import { getDbPool } from './db';
+import { getSessionUser } from './auth';
 import { resolveAuthenticatedTenant } from './aiGateway';
 import {
   CurriculumFramework,
   CurriculumPhase,
   SchoolLevel,
   PHASE_DESCRIPTIONS,
-  MANDATORY_MODUL_AJAR_RULES,
-  MANDATORY_RAPORT_ASSESSMENT_RULES,
   findNationalCpReference,
   getAllowedPhasesForSchoolLevel,
   getNationalCpCatalogForLevel,
+  ensureActiveRegulationLoaded,
+  getBuiltinRegulationBundle,
+  invalidateActiveRegulationCache,
+  ActiveCurriculumRegulationBundle,
 } from './curriculumKnowledgeBase';
+import { validateAndNormalizeRegulationBundle } from '../src/domains/curriculum/regulationParserUtils';
 import {
   SchoolCurriculumKB,
   SchoolSubjectAtpOverride,
@@ -84,12 +88,32 @@ async function canEditCurriculumKb(uid: string, email: string, tenantId: string)
   return false;
 }
 
+async function isPlatformRegulationAdmin(uid: string): Promise<boolean> {
+  const pool = getDbPool();
+  const [userRows] = await pool.query<RowDataPacket[]>(
+    `SELECT data FROM app_documents WHERE collection_path = 'users' AND doc_id = ? LIMIT 1`,
+    [uid]
+  );
+  if (userRows.length === 0) return false;
+  try {
+    const profile = JSON.parse(userRows[0].data);
+    const roles = [
+      String(profile.role || ''),
+      ...(Array.isArray(profile.roles) ? profile.roles.map(String) : []),
+      ...(Array.isArray(profile.additionalRoles) ? profile.additionalRoles.map(String) : []),
+    ];
+    return roles.some((r) => r === 'platform_admin' || r === 'platform_engineer');
+  } catch {
+    return false;
+  }
+}
+
 export function createCurriculumKbRouter(): Router {
   const router = Router();
 
   /**
    * GET /api/curriculum-kb?tenantId=...
-   * Returns Tier-2 School Curriculum KB (KOSP + Custom ATP) + Tier-1 National CP Catalog (BSKAP 2024).
+   * Returns Tier-2 School Curriculum KB (KOSP + Custom ATP) + Active Tier-1 National CP Catalog.
    */
   router.get('/', async (req: Request, res: Response) => {
     try {
@@ -98,6 +122,7 @@ export function createCurriculumKbRouter(): Router {
         return res.status(ctx.status || 401).json({ success: false, code: ctx.code, error: ctx.error });
       }
 
+      const activeReg = await ensureActiveRegulationLoaded();
       const schoolKb = await getSchoolCurriculumKB(ctx.tenantId);
       const requestedLevel = String(req.query.schoolLevel || '').trim();
       const effectiveLevel = (VALID_LEVELS.find((l) => l.toUpperCase() === requestedLevel.toUpperCase()) ||
@@ -113,10 +138,20 @@ export function createCurriculumKbRouter(): Router {
         tenantId: ctx.tenantId,
         schoolKb,
         allowedPhases,
+        activeRegulation: {
+          versionId: activeReg.versionId,
+          regulationCode: activeReg.regulationCode,
+          regulationTitle: activeReg.regulationTitle,
+          effectiveYear: activeReg.effectiveYear,
+          isBuiltin: activeReg.isBuiltin,
+          updatedAt: activeReg.updatedAt,
+          updatedBy: activeReg.updatedBy,
+          subjectCount: activeReg.catalog.length,
+        },
         nationalCatalog: getNationalCpCatalogForLevel(effectiveLevel),
         phaseDescriptions: scopedPhaseDescriptions,
-        mandatoryModulAjarRules: MANDATORY_MODUL_AJAR_RULES,
-        mandatoryRaportRules: MANDATORY_RAPORT_ASSESSMENT_RULES,
+        mandatoryModulAjarRules: activeReg.mandatoryModulAjarRules,
+        mandatoryRaportRules: activeReg.mandatoryRaportRules,
       });
     } catch (err) {
       console.error('[GET /api/curriculum-kb] Error:', err);
@@ -169,8 +204,8 @@ export function createCurriculumKbRouter(): Router {
           return {
             subject: String(item.subject).trim().slice(0, 100),
             phase: itemPhase,
-            customCp: String(item.customCp || '').trim().slice(0, 1200),
-            atpNotes: String(item.atpNotes || '').trim().slice(0, 1500),
+            customCp: String(item.customCp || '').trim().slice(0, 6000),
+            atpNotes: String(item.atpNotes || '').trim().slice(0, 2000),
             kktp:
               Number.isFinite(itemKktpNum) && itemKktpNum >= 50 && itemKktpNum <= 100
                 ? Math.round(itemKktpNum)
@@ -247,6 +282,7 @@ export function createCurriculumKbRouter(): Router {
         return res.status(400).json({ success: false, error: 'Mata pelajaran dan kelas wajib disertakan.' });
       }
 
+      await ensureActiveRegulationLoaded();
       const targetTeacherId = String(teacherId || ctx.user.uid);
       const schoolKb = await getSchoolCurriculumKB(ctx.tenantId);
       const phaseInfo = resolvePhaseAndLevel(String(className), schoolKb.schoolLevel);
@@ -282,6 +318,250 @@ export function createCurriculumKbRouter(): Router {
     } catch (err) {
       console.error('[POST /api/curriculum-kb/effective-jp] Error:', err);
       return res.status(500).json({ success: false, error: 'Gagal menghitung JP efektif kalender akademik.' });
+    }
+  });
+
+  /**
+   * PLATFORM ADMIN ONLY: GET /api/curriculum-kb/platform/regulations
+   * Returns active Tier-1 national regulation bundle + version history for Platform Control Plane.
+   */
+  router.get('/platform/regulations', async (req: Request, res: Response) => {
+    try {
+      const user = getSessionUser(req);
+      if (!user) {
+        return res.status(401).json({ success: false, error: 'Autentikasi diperlukan.' });
+      }
+      if (!(await isPlatformRegulationAdmin(user.uid))) {
+        return res.status(403).json({
+          success: false,
+          error: 'Akses ditolak: Hanya Platform Admin / Platform Engineer yang dapat mengelola regulasi kurikulum nasional.',
+        });
+      }
+
+      const active = await ensureActiveRegulationLoaded(true);
+      const builtin = getBuiltinRegulationBundle();
+      const pool = getDbPool();
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT doc_id, data, updated_at FROM app_documents WHERE collection_path = 'platform_curriculum_regulations' AND doc_id LIKE 'ver_%' ORDER BY updated_at DESC LIMIT 15`
+      );
+
+      const versions = rows
+        .map((r) => {
+          try {
+            const d = JSON.parse(r.data);
+            return {
+              versionId: r.doc_id,
+              regulationCode: String(d.regulationCode || ''),
+              regulationTitle: String(d.regulationTitle || ''),
+              effectiveYear: String(d.effectiveYear || ''),
+              notes: String(d.notes || ''),
+              subjectCount: Array.isArray(d.catalog) ? d.catalog.length : 0,
+              updatedAt: Number(d.updatedAt || r.updated_at || 0),
+              updatedBy: String(d.updatedBy || 'Platform Admin'),
+            };
+          } catch {
+            return null;
+          }
+        })
+        .filter(Boolean);
+
+      return res.json({
+        success: true,
+        active,
+        versions,
+        builtinSummary: {
+          versionId: builtin.versionId,
+          regulationCode: builtin.regulationCode,
+          regulationTitle: builtin.regulationTitle,
+          effectiveYear: builtin.effectiveYear,
+          subjectCount: builtin.catalog.length,
+        },
+      });
+    } catch (err) {
+      console.error('[GET /api/curriculum-kb/platform/regulations] Error:', err);
+      return res.status(500).json({ success: false, error: 'Gagal memuat data regulasi kurikulum platform.' });
+    }
+  });
+
+  /**
+   * PLATFORM ADMIN ONLY: POST /api/curriculum-kb/platform/regulations/publish
+   * Publishes a new active national curriculum / BSKAP bundle to MySQL (immediately active for all tenants).
+   */
+  router.post('/platform/regulations/publish', async (req: Request, res: Response) => {
+    try {
+      const user = getSessionUser(req);
+      if (!user) {
+        return res.status(401).json({ success: false, error: 'Autentikasi diperlukan.' });
+      }
+      if (!(await isPlatformRegulationAdmin(user.uid))) {
+        return res.status(403).json({
+          success: false,
+          error: 'Akses ditolak: Hanya Platform Admin / Platform Engineer yang dapat menerbitkan regulasi kurikulum.',
+        });
+      }
+
+      const currentActive = await ensureActiveRegulationLoaded(true);
+      const validation = validateAndNormalizeRegulationBundle(req.body, currentActive);
+      if (!validation.ok || !validation.bundle) {
+        return res.status(400).json({ success: false, error: validation.error || 'Format regulasi tidak valid.' });
+      }
+
+      const now = Date.now();
+      const versionId = `ver_${now}_${crypto.randomBytes(3).toString('hex')}`;
+      const actorName = user.displayName || user.email || user.uid;
+
+      const publishedBundle: ActiveCurriculumRegulationBundle = {
+        ...validation.bundle,
+        versionId,
+        isBuiltin: false,
+        updatedAt: now,
+        updatedBy: actorName,
+      };
+
+      const pool = getDbPool();
+      const conn = await pool.getConnection();
+      try {
+        await conn.beginTransaction();
+
+        // 1. Save immutable version snapshot
+        await conn.query(
+          `INSERT INTO app_documents (collection_path, doc_id, tenant_id, data, created_at, updated_at)
+           VALUES ('platform_curriculum_regulations', ?, NULL, ?, ?, ?)`,
+          [versionId, JSON.stringify(publishedBundle), now, now]
+        );
+
+        // 2. Point 'active' to published bundle
+        await conn.query(
+          `INSERT INTO app_documents (collection_path, doc_id, tenant_id, data, created_at, updated_at)
+           VALUES ('platform_curriculum_regulations', 'active', NULL, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE data = VALUES(data), updated_at = VALUES(updated_at)`,
+          [JSON.stringify(publishedBundle), now, now]
+        );
+
+        // 3. Platform audit log
+        const auditId = `audit_preg_${now}_${crypto.randomBytes(3).toString('hex')}`;
+        const auditDoc = {
+          id: auditId,
+          action: 'PUBLISH_PLATFORM_CURRICULUM_REGULATION',
+          module: 'platform_curriculum',
+          actorUid: user.uid,
+          actorEmail: user.email,
+          actorName,
+          details: `Menerbitkan regulasi kurikulum nasional ${publishedBundle.regulationCode} (${publishedBundle.effectiveYear}, ${publishedBundle.catalog.length} mapel) — versi ${versionId}.`,
+          timestamp: now,
+          createdAt: now,
+        };
+        await conn.query(
+          `INSERT INTO app_documents (collection_path, doc_id, tenant_id, data, created_at, updated_at)
+           VALUES ('audit_logs', ?, NULL, ?, ?, ?)`,
+          [auditId, JSON.stringify(auditDoc), now, now]
+        );
+
+        await conn.commit();
+      } catch (txErr) {
+        await conn.rollback();
+        throw txErr;
+      } finally {
+        conn.release();
+      }
+
+      invalidateActiveRegulationCache();
+      await ensureActiveRegulationLoaded(true);
+
+      return res.json({
+        success: true,
+        active: publishedBundle,
+      });
+    } catch (err) {
+      console.error('[POST /api/curriculum-kb/platform/regulations/publish] Error:', err);
+      return res.status(500).json({ success: false, error: 'Gagal menerbitkan regulasi kurikulum nasional.' });
+    }
+  });
+
+  /**
+   * PLATFORM ADMIN ONLY: POST /api/curriculum-kb/platform/regulations/rollback
+   * Rolls back active Tier-1 national regulation to a saved versionId or 'builtin' (BSKAP 046/H/KR/2025).
+   */
+  router.post('/platform/regulations/rollback', async (req: Request, res: Response) => {
+    try {
+      const user = getSessionUser(req);
+      if (!user) {
+        return res.status(401).json({ success: false, error: 'Autentikasi diperlukan.' });
+      }
+      if (!(await isPlatformRegulationAdmin(user.uid))) {
+        return res.status(403).json({
+          success: false,
+          error: 'Akses ditolak: Hanya Platform Admin / Platform Engineer yang dapat melakukan rollback regulasi.',
+        });
+      }
+
+      const targetVersionId = String(req.body?.versionId || '').trim();
+      if (!targetVersionId) {
+        return res.status(400).json({ success: false, error: 'versionId tujuan wajib diisi.' });
+      }
+
+      const pool = getDbPool();
+      const now = Date.now();
+      const actorName = user.displayName || user.email || user.uid;
+
+      if (targetVersionId === 'builtin' || targetVersionId === 'builtin-bskap-046-2025') {
+        await pool.query(
+          `DELETE FROM app_documents WHERE collection_path = 'platform_curriculum_regulations' AND doc_id = 'active'`
+        );
+        invalidateActiveRegulationCache();
+        const active = await ensureActiveRegulationLoaded(true);
+        return res.json({ success: true, active });
+      }
+
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT data FROM app_documents WHERE collection_path = 'platform_curriculum_regulations' AND doc_id = ? LIMIT 1`,
+        [targetVersionId]
+      );
+      if (rows.length === 0) {
+        return res.status(404).json({ success: false, error: 'Versi regulasi yang dipilih tidak ditemukan.' });
+      }
+
+      const targetBundle = JSON.parse(rows[0].data);
+      const restoredBundle = {
+        ...targetBundle,
+        versionId: targetVersionId,
+        isBuiltin: false,
+        updatedAt: now,
+        updatedBy: `${actorName} (Rollback)`,
+      };
+
+      await pool.query(
+        `INSERT INTO app_documents (collection_path, doc_id, tenant_id, data, created_at, updated_at)
+         VALUES ('platform_curriculum_regulations', 'active', NULL, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE data = VALUES(data), updated_at = VALUES(updated_at)`,
+        [JSON.stringify(restoredBundle), now, now]
+      );
+
+      const auditId = `audit_preg_rb_${now}_${crypto.randomBytes(3).toString('hex')}`;
+      const auditDoc = {
+        id: auditId,
+        action: 'ROLLBACK_PLATFORM_CURRICULUM_REGULATION',
+        module: 'platform_curriculum',
+        actorUid: user.uid,
+        actorEmail: user.email,
+        actorName,
+        details: `Rollback regulasi kurikulum nasional ke versi ${targetVersionId} (${restoredBundle.regulationCode || ''}).`,
+        timestamp: now,
+        createdAt: now,
+      };
+      await pool.query(
+        `INSERT INTO app_documents (collection_path, doc_id, tenant_id, data, created_at, updated_at)
+         VALUES ('audit_logs', ?, NULL, ?, ?, ?)`,
+        [auditId, JSON.stringify(auditDoc), now, now]
+      );
+
+      invalidateActiveRegulationCache();
+      const active = await ensureActiveRegulationLoaded(true);
+
+      return res.json({ success: true, active });
+    } catch (err) {
+      console.error('[POST /api/curriculum-kb/platform/regulations/rollback] Error:', err);
+      return res.status(500).json({ success: false, error: 'Gagal melakukan rollback regulasi kurikulum.' });
     }
   });
 

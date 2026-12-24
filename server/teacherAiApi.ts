@@ -3,8 +3,7 @@ import { RowDataPacket } from 'mysql2';
 import { getDbPool } from './db';
 import { callTenantAI, resolveAuthenticatedTenant } from './aiGateway';
 import {
-  MANDATORY_MODUL_AJAR_RULES,
-  MANDATORY_RAPORT_ASSESSMENT_RULES,
+  ensureActiveRegulationLoaded,
   findNationalCpReference,
 } from './curriculumKnowledgeBase';
 import {
@@ -392,7 +391,8 @@ Format:
 3. Contoh Penerapan Nyata di Kehidupan Sehari-hari
 4. 3 Pertanyaan Pemantik Diskusi Kelas & Latihan Refleksi Singkat.`;
       } else {
-        const wajibRules = MANDATORY_MODUL_AJAR_RULES.map((r, i) => `${i + 1}. ${r}`).join('\n');
+        const activeRegForModul = await ensureActiveRegulationLoaded();
+        const wajibRules = activeRegForModul.mandatoryModulAjarRules.map((r, i) => `${i + 1}. ${r}`).join('\n');
         specificInstructions = isK13
           ? `Susun RPP (Rencana Pelaksanaan Pembelajaran) Kurikulum 2013 yang lengkap dan praktis, memuat:
 1. Identitas RPP (Mapel, Kelas ${className || '-'}, Pertemuan ke-${pertemuan || 1}, Alokasi ${defaultDuration} menit)
@@ -721,7 +721,8 @@ Gunakan Bahasa Indonesia yang rapi, terstruktur, akurat sesuai jenjang ${groundi
               .join(' | ')
           : 'Tidak ada catatan kasus sebelumnya';
 
-      const assessmentRulesBlock = MANDATORY_RAPORT_ASSESSMENT_RULES.map((r, i) => `${i + 1}. ${r}`).join('\n');
+      const activeRegForRaport = await ensureActiveRegulationLoaded();
+      const assessmentRulesBlock = activeRegForRaport.mandatoryRaportRules.map((r, i) => `${i + 1}. ${r}`).join('\n');
       const isRaportMode = mode === 'raport';
 
       const prompt = isRaportMode
