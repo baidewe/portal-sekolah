@@ -191,18 +191,49 @@ function generateClientId(): string {
   return result;
 }
 
+const RETRYABLE_READ_ENDPOINTS = new Set(['/api/db/get-doc', '/api/db/query']);
+const RETRYABLE_HTTP_STATUSES = new Set([429, 502, 503, 504, 508]);
+
+async function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function apiPost<T = any>(endpoint: string, payload: Record<string, any>): Promise<T> {
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'include',
-    body: JSON.stringify(payload),
-  });
-  const json = await res.json().catch(() => ({}));
-  if (!res.ok || json?.success === false) {
-    throw new Error(json?.error || `Database request failed (${res.status})`);
+  const isRetryableRead = RETRYABLE_READ_ENDPOINTS.has(endpoint);
+  const maxAttempts = isRetryableRead ? 3 : 1;
+  let lastError: Error | null = null;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(payload),
+      });
+
+      if (isRetryableRead && RETRYABLE_HTTP_STATUSES.has(res.status) && attempt < maxAttempts - 1) {
+        await sleepMs(250 * (attempt + 1) + Math.floor(Math.random() * 120));
+        continue;
+      }
+
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json?.success === false) {
+        throw new Error(json?.error || `Database request failed (${res.status})`);
+      }
+      return json as T;
+    } catch (err: any) {
+      lastError = err instanceof Error ? err : new Error(String(err || 'Database request failed'));
+      const isNetworkError = lastError.name === 'TypeError' || /failed to fetch|network/i.test(lastError.message);
+      if (isRetryableRead && isNetworkError && attempt < maxAttempts - 1) {
+        await sleepMs(250 * (attempt + 1) + Math.floor(Math.random() * 120));
+        continue;
+      }
+      throw lastError;
+    }
   }
-  return json as T;
+
+  throw lastError || new Error('Database request failed');
 }
 
 export function getFirestore(_app?: any): Firestore {

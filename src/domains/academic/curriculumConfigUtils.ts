@@ -53,6 +53,18 @@ export function mergeCurriculumConfig(
 }
 
 /**
+ * Merges a priority-ordered list of curriculum configs (highest priority first).
+ */
+export function mergeCurriculumConfigChain(
+  configs: Array<AcademicConfig | null | undefined>,
+): AcademicConfig | null {
+  return configs.reduce<AcademicConfig | null>(
+    (acc, next) => mergeCurriculumConfig(acc, next),
+    null,
+  );
+}
+
+/**
  * Checks whether the school's time structure (Struktur Hari & Jam Pelajaran)
  * has been configured in the resolved curriculum config.
  */

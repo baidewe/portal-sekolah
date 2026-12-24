@@ -1,4 +1,4 @@
-import { collection, doc, getDoc, getDocs, query, setDoc, where } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, setDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import {
   academicYearService,
@@ -6,12 +6,14 @@ import {
   periodLifecycleService,
   getCurriculumConfig,
   updateCurriculumConfig,
-  getMasterCurriculumConfig,
-  getAcademicCalendar,
   getSchedules,
 } from '../academic/services';
 import { AcademicConfig, AcademicSemesterMaster, AcademicYear } from '../academic/types';
-import { mergeCurriculumConfig, hasTimeStructureConfigured } from '../academic/curriculumConfigUtils';
+import { hasTimeStructureConfigured } from '../academic/curriculumConfigUtils';
+import {
+  resolveCurriculumDocsForReadiness,
+  summarizeUsersForReadiness,
+} from './readinessUtils';
 import { getBillingEventsOrderByDateResult } from '../finance/services';
 import { websiteService } from '../website/services/WebsiteService';
 import { SecurityContext } from '../../foundation/security/types';
@@ -63,36 +65,19 @@ export class OnboardingService {
   ): Promise<SchoolReadinessSnapshot> {
     const tenantKey = resolveTenantKey(tenantId);
 
-    const [
-      onboardingState,
-      globalSettingsSnap,
-      tenantProfileRes,
-      yearsRes,
-      semestersRes,
-      masterCurriculumRes,
-      fallbackCurriculumRes,
-      calendarRes,
-      schedulesRes,
-      billingRes,
-      teachersSnap,
-      studentsSnap,
-      parentsSnap,
-      templatesSnap,
-    ] = await Promise.all([
+    // Run in small batches (max 3 concurrent HTTP requests) and deduplicate collection scans
+    // (`curriculum_data` once, `users` once, `academic_years` once) so cPanel shared hosting
+    // never hits HTTP 508 Resource Limit Reached on initial dashboard load.
+    const [onboardingState, globalSettingsSnap, tenantProfileRes] = await Promise.all([
       this.getOnboardingState(tenantId),
       getDoc(doc(db, 'settings', 'global')).catch(() => null),
       tenantId ? websiteService.getTenantProfile(tenantId).catch(() => null) : Promise.resolve(null),
+    ]);
+
+    const [yearsRes, semestersRes, curriculumDocsSnap] = await Promise.all([
       academicYearService.getAll().catch(() => null),
       academicSemesterService.getAll().catch(() => null),
-      getMasterCurriculumConfig().catch(() => null),
-      getCurriculumConfig('master').catch(() => null),
-      getAcademicCalendar().catch(() => null),
-      getSchedules().catch(() => null),
-      getBillingEventsOrderByDateResult().catch(() => null),
-      getDocs(query(collection(db, 'users'), where('role', '==', 'teacher'))).catch(() => null),
-      getDocs(query(collection(db, 'users'), where('role', '==', 'student'))).catch(() => null),
-      getDocs(query(collection(db, 'users'), where('role', '==', 'parent'))).catch(() => null),
-      getDocs(collection(db, 'letter_templates')).catch(() => null),
+      getDocs(collection(db, 'curriculum_data')).catch(() => null),
     ]);
 
     const globalSettings: Record<string, any> =
@@ -122,18 +107,24 @@ export class OnboardingService {
           ) || null
         : null;
 
-    let curriculumConfig: AcademicConfig | null = mergeCurriculumConfig(
-      masterCurriculumRes && masterCurriculumRes.isSuccess ? masterCurriculumRes.getValue() : null,
-      fallbackCurriculumRes && fallbackCurriculumRes.isSuccess ? fallbackCurriculumRes.getValue() : null,
+    const rawCurriculumDocs = curriculumDocsSnap
+      ? curriculumDocsSnap.docs.map((d) => ({ id: d.id, data: (d.data() || {}) as Record<string, any> }))
+      : [];
+    const { curriculumConfig, calendarEvents } = resolveCurriculumDocsForReadiness(
+      rawCurriculumDocs,
+      activeYear?.id || null,
+      tenantId,
     );
 
-    // If activeYear (via isActive/state) differs from what getMasterCurriculumConfig loaded, merge it as well
-    if (activeYear?.id && activeYear.id !== 'master' && curriculumConfig?.id !== activeYear.id) {
-      const yearSpecificRes = await getCurriculumConfig(activeYear.id).catch(() => null);
-      if (yearSpecificRes && yearSpecificRes.isSuccess && yearSpecificRes.getValue()) {
-        curriculumConfig = mergeCurriculumConfig(yearSpecificRes.getValue(), curriculumConfig);
-      }
-    }
+    const [usersSnap, schedulesRes] = await Promise.all([
+      getDocs(collection(db, 'users')).catch(() => null),
+      getSchedules(tenantId || undefined, activeYear?.id || undefined).catch(() => null),
+    ]);
+
+    const [billingRes, templatesSnap] = await Promise.all([
+      getBillingEventsOrderByDateResult().catch(() => null),
+      getDocs(collection(db, 'letter_templates')).catch(() => null),
+    ]);
 
     const classes: string[] = Array.isArray(curriculumConfig?.classes)
       ? curriculumConfig!.classes.filter(Boolean)
@@ -141,18 +132,16 @@ export class OnboardingService {
     const teachingLoads = Array.isArray(curriculumConfig?.teachingLoads)
       ? curriculumConfig!.teachingLoads
       : [];
-    const calendarEvents =
-      calendarRes && calendarRes.isSuccess && Array.isArray(calendarRes.getValue()?.academic_calendar)
-        ? calendarRes.getValue()!.academic_calendar
-        : [];
     const schedulesCount =
       schedulesRes && schedulesRes.isSuccess ? (schedulesRes.getValue() || []).length : 0;
     const billingCount =
       billingRes && billingRes.isSuccess ? (billingRes.getValue() || []).length : 0;
 
-    const teachersCount = teachersSnap ? teachersSnap.size : 0;
-    const studentsCount = studentsSnap ? studentsSnap.size : 0;
-    const parentsCount = parentsSnap ? parentsSnap.size : 0;
+    const rawUsers = usersSnap
+      ? usersSnap.docs.map((d) => ({ id: d.id, ...(d.data() || {}) }))
+      : [];
+    const { teachersCount, studentsCount, placedStudentsCount, parentsCount } =
+      summarizeUsersForReadiness(rawUsers, tenantId);
     const templatesCount = templatesSnap ? templatesSnap.size : 0;
 
     const resolvedSchoolName =
@@ -306,7 +295,10 @@ export class OnboardingService {
         description: 'Import CSV/Excel siswa atau tambahkan data siswa ke masing-masing kelas aktif.',
         completed: studentsCount > 0,
         count: studentsCount,
-        countLabel: `${studentsCount} siswa`,
+        countLabel:
+          studentsCount > 0 && placedStudentsCount > 0
+            ? `${studentsCount} siswa (${placedStudentsCount} di kelas)`
+            : `${studentsCount} siswa`,
         dependencyIds: ['classes_master'],
         actionLabel: 'Kelola Siswa',
         targetRole: 'curriculum',
