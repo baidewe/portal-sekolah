@@ -11,6 +11,7 @@ import {
   getSchedules,
 } from '../academic/services';
 import { AcademicConfig, AcademicSemesterMaster, AcademicYear } from '../academic/types';
+import { mergeCurriculumConfig, hasTimeStructureConfigured } from '../academic/curriculumConfigUtils';
 import { getBillingEventsOrderByDateResult } from '../finance/services';
 import { websiteService } from '../website/services/WebsiteService';
 import { SecurityContext } from '../../foundation/security/types';
@@ -121,10 +122,18 @@ export class OnboardingService {
           ) || null
         : null;
 
-    const curriculumConfig: AcademicConfig | null =
-      (masterCurriculumRes && masterCurriculumRes.isSuccess && masterCurriculumRes.getValue()) ||
-      (fallbackCurriculumRes && fallbackCurriculumRes.isSuccess && fallbackCurriculumRes.getValue()) ||
-      null;
+    let curriculumConfig: AcademicConfig | null = mergeCurriculumConfig(
+      masterCurriculumRes && masterCurriculumRes.isSuccess ? masterCurriculumRes.getValue() : null,
+      fallbackCurriculumRes && fallbackCurriculumRes.isSuccess ? fallbackCurriculumRes.getValue() : null,
+    );
+
+    // If activeYear (via isActive/state) differs from what getMasterCurriculumConfig loaded, merge it as well
+    if (activeYear?.id && activeYear.id !== 'master' && curriculumConfig?.id !== activeYear.id) {
+      const yearSpecificRes = await getCurriculumConfig(activeYear.id).catch(() => null);
+      if (yearSpecificRes && yearSpecificRes.isSuccess && yearSpecificRes.getValue()) {
+        curriculumConfig = mergeCurriculumConfig(yearSpecificRes.getValue(), curriculumConfig);
+      }
+    }
 
     const classes: string[] = Array.isArray(curriculumConfig?.classes)
       ? curriculumConfig!.classes.filter(Boolean)
@@ -163,12 +172,7 @@ export class OnboardingService {
       );
 
     const hasActivePeriod = Boolean(activeYear && activeSemester);
-    const hasTimeStructure = Boolean(
-      curriculumConfig &&
-        (curriculumConfig.startTime ||
-          curriculumConfig.periodDuration ||
-          curriculumConfig.daysPerWeek),
-    );
+    const hasTimeStructure = hasTimeStructureConfigured(curriculumConfig);
     const hasClasses = classes.length > 0;
     const hasCalendar = calendarEvents.length > 0;
     const hasTeachingLoads = teachingLoads.length > 0;

@@ -13,6 +13,7 @@ interface OnboardingContextType {
   openWizard: (step?: number) => void;
   closeWizard: () => void;
   refreshReadiness: () => Promise<void>;
+  syncReadiness: () => Promise<void>;
   dismissChecklist: (dismissed: boolean) => Promise<void>;
 }
 
@@ -24,6 +25,7 @@ const OnboardingContext = createContext<OnboardingContextType>({
   openWizard: () => {},
   closeWizard: () => {},
   refreshReadiness: async () => {},
+  syncReadiness: async () => {},
   dismissChecklist: async () => {},
 });
 
@@ -117,6 +119,7 @@ export function OnboardingProvider({ children }: { children: ReactNode }) {
         openWizard,
         closeWizard,
         refreshReadiness: handleWizardCompleted,
+        syncReadiness: refreshReadiness,
         dismissChecklist,
       }}
     >
