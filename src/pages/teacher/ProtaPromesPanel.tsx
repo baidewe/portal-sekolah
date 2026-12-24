@@ -7,6 +7,7 @@ import {
   Save,
   Send,
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   Clock,
   Sparkles,
@@ -49,6 +50,7 @@ import {
   resolveSemesterKeyFromMaster,
   formatSemesterDisplayName,
 } from '../../domains/academic/protaPromesTypes';
+import { evaluateCpElementCoverage } from '../../domains/curriculum/cpCoverageUtils';
 import { downloadProtaAnnualPdf, downloadPromesMatrixPdf } from '../../domains/academic/protaPromesPdf';
 
 interface ProtaPromesPanelProps {
@@ -538,8 +540,17 @@ export default function ProtaPromesPanel({ profile: propProfile, frozen }: Prota
         throw new Error('AI tidak mengembalikan daftar Bab & TP.');
       }
       setChapters(nextChapters);
+      const missingEls: string[] = Array.isArray(json.cpCoverage?.missingElements)
+        ? json.cpCoverage.missingElements
+        : [];
+      const coverageSuffix =
+        missingEls.length > 0
+          ? ` Perhatian: elemen CP belum tercakup (${missingEls.join(', ')}).`
+          : json.cpCoverage?.totalElements > 0
+            ? ` Semua ${json.cpCoverage.totalElements}/${json.cpCoverage.totalElements} elemen CP resmi tercakup.`
+            : '';
       setFeedback(
-        `AI berhasil menyusun Roadmap 1 Tahun: ${json.ganjil?.length || 0} Bab Ganjil (${ganjilAlloc.availableMeetings} Pertemuan / ${ganjilAlloc.availableJP} JP) + ${json.genap?.length || 0} Bab Genap (${genapAlloc.availableMeetings} Pertemuan / ${genapAlloc.availableJP} JP). Silakan review & sesuaikan jumlah pertemuan tiap TP lalu simpan.`
+        `AI berhasil menyusun Roadmap 1 Tahun: ${json.ganjil?.length || 0} Bab Ganjil (${ganjilAlloc.availableMeetings} Pertemuan / ${ganjilAlloc.availableJP} JP) + ${json.genap?.length || 0} Bab Genap (${genapAlloc.availableMeetings} Pertemuan / ${genapAlloc.availableJP} JP).${coverageSuffix} Silakan review & sesuaikan jumlah pertemuan tiap TP lalu simpan.`
       );
     } catch (err: any) {
       setAiError(err?.message || 'Gagal menghubungi Asisten AI sekolah.');
@@ -547,6 +558,13 @@ export default function ProtaPromesPanel({ profile: propProfile, frozen }: Prota
       setAiLoading(false);
     }
   };
+
+  const cpCoverage = useMemo(() => {
+    const officialElements = precisionData?.groundingPreview?.nationalCpMatched
+      ? precisionData.groundingPreview.nationalCpElements || []
+      : [];
+    return evaluateCpElementCoverage(officialElements, chapters);
+  }, [precisionData?.groundingPreview, chapters]);
 
   // --- Save Draft / Submit to Curriculum / Withdraw Submission ---
   const buildDocumentPayload = (targetStatus: ProtaApprovalStatus): ProtaPromesDocument => {
@@ -1237,6 +1255,50 @@ export default function ProtaPromesPanel({ profile: propProfile, frozen }: Prota
                         {aiError}
                       </div>
                     )}
+                  </div>
+                )}
+
+                {/* Live CP Element Coverage Indicator (BSKAP 046/2025) */}
+                {precisionData?.groundingPreview?.nationalCpMatched && cpCoverage.totalElements > 0 && (
+                  <div
+                    className={`p-3.5 rounded-xl border text-xs space-y-2 ${
+                      cpCoverage.missingElements.length === 0
+                        ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
+                        : 'bg-amber-50/80 border-amber-200 text-amber-950'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold flex items-center gap-1.5">
+                        {cpCoverage.missingElements.length === 0 ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        ) : (
+                          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                        )}
+                        Cakupan Elemen CP Resmi Fase {precisionData.phaseInfo.phase}: {cpCoverage.coveredElements.length}/{cpCoverage.totalElements} Elemen Tercakup
+                      </span>
+                      {cpCoverage.missingElements.length > 0 && (
+                        <span className="text-[11px] font-semibold text-amber-800">
+                          Klik "Susun 1 Tahun" ulang atau tambah Bab untuk melengkapi elemen yang belum masuk.
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(precisionData.groundingPreview.nationalCpElements || []).map((el) => {
+                        const covered = cpCoverage.coveredElements.includes(el);
+                        return (
+                          <span
+                            key={el}
+                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
+                              covered
+                                ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                : 'bg-amber-100 text-amber-900 border-amber-300'
+                            }`}
+                          >
+                            {covered ? '✓' : '⚠'} {el}
+                          </span>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
 

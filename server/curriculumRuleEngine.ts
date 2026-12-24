@@ -259,9 +259,16 @@ export async function buildCurriculumGroundingBlock(params: {
 
   if (nationalCp.matched) {
     lines.push(`- Referensi CP Nasional (${nationalCp.subjectName} Fase ${phaseInfo.phase}):`);
-    lines.push(`  • Elemen Resmi: ${nationalCp.elements.join(', ')}`);
-    lines.push(`  • Ruang Lingkup Materi Resmi: ${nationalCp.coreScope.join('; ')}`);
-    lines.push(`  • Ringkasan CP: ${nationalCp.cpSummary}`);
+    lines.push(`  • Elemen Resmi (${nationalCp.elements.length} elemen wajib): ${nationalCp.elements.join(', ')}`);
+    if (nationalCp.elementDetails && nationalCp.elementDetails.length > 0) {
+      lines.push(`  • Teks Verbatim CP Resmi per Elemen (SUMBER KEBENARAN UTAMA — WAJIB DIACU):`);
+      for (const detail of nationalCp.elementDetails) {
+        lines.push(`    - [${detail.element}]: ${detail.text}`);
+      }
+    } else {
+      lines.push(`  • Ruang Lingkup Materi Resmi: ${nationalCp.coreScope.join('; ')}`);
+      lines.push(`  • Ringkasan CP: ${nationalCp.cpSummary}`);
+    }
   } else {
     lines.push(`- Referensi Fase ${phaseInfo.phase}: ${nationalCp.cpSummary}`);
   }

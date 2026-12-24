@@ -6,6 +6,7 @@ import {
   ensureActiveRegulationLoaded,
   findNationalCpReference,
 } from './curriculumKnowledgeBase';
+import { evaluateCpElementCoverage } from '../src/domains/curriculum/cpCoverageUtils';
 import {
   buildCurriculumGroundingBlock,
   aggregateRealStudentEvidence,
@@ -153,6 +154,14 @@ export function createTeacherAiRouter(): Router {
         const ganjilTargetJp = Math.max(ganjilTargetM, Math.round(Number(ganjilJP || ganjilTargetM * 2)));
         const genapTargetJp = Math.max(genapTargetM, Math.round(Number(genapJP || genapTargetM * 2)));
 
+        const officialElements = grounding.nationalCp.matched ? grounding.nationalCp.elements : [];
+        const mandatoryElementsRule =
+          officialElements.length > 0
+            ? `2. WAJIB CAKUPAN 100% ELEMEN CP RESMI: Gabungan Bab Semester Ganjil + Semester Genap HARUS mencakup SEMUA ${officialElements.length} elemen resmi berikut tanpa terkecuali (${officialElements.map((el, i) => `${i + 1}. "${el}"`).join(', ')}). Setiap elemen WAJIB terwakili minimal 1 Bab dan field "cpElement" WAJIB menggunakan nama persis dari daftar tersebut.
+3. KEPATUHAN KETAT TEKS VERBATIM CP: Seluruh judul Bab dan Tujuan Pembelajaran (TP) HARUS diturunkan langsung dari Teks Verbatim CP Resmi di atas (dan/atau ATP Sekolah). DILARANG KERAS menyelipkan materi dari kurikulum lama (BSKAP 033/2022 atau K13) yang TIDAK tertulis pada Teks Verbatim CP Fase ${grounding.phaseInfo.phase} di atas, kecuali diminta secara eksplisit pada ATP Sekolah atau Catatan Guru.`
+            : `2. Seluruh judul Bab dan Tujuan Pembelajaran (TP) WAJIB selaras dengan CP Fase ${grounding.phaseInfo.phase} & ATP Sekolah.
+3. Hindari materi di luar lingkup Fase ${grounding.phaseInfo.phase} kecuali diminta pada ATP Sekolah atau Catatan Guru.`;
+
         const prompt = `Anda adalah ahli perancangan kurikulum pendidikan Indonesia yang ketat mengikuti regulasi resmi.
 
 ${grounding.groundingPromptText}
@@ -168,18 +177,19 @@ Buatkan ROADMAP PROTA (Program Tahunan — 1 Tahun Ajaran Penuh: Semester Ganjil
 ${notes ? `- Catatan/Fokus Tambahan Guru: ${String(notes).slice(0, 300)}` : ''}
 
 ATURAN KETAT (WAJIB DIPATUHI):
-1. Bagi seluruh lingkup materi resmi kelas ${String(className || '-')} (BSKAP 046/H/KR/2025 & ATP Sekolah) ke dalam Semester Ganjil (3–5 Bab) dan Semester Genap (3–5 Bab) secara berurutan dari konsep dasar ke lanjutan. DILARANG mengulang Bab yang sama antara Ganjil dan Genap!
-2. Setiap Bab WAJIB dipecah menjadi 1 sampai 3 Tujuan Pembelajaran (TP) operasional yang mendukung Pembelajaran Mendalam (Memahami, Mengaplikasi, Merefleksi).
-3. Setiap TP WAJIB memiliki alokasi "meetings" berupa BILANGAN BULAT jumlah pertemuan tatap muka (minimal 1 pertemuan, misal 2 atau 3 pertemuan) — BUKAN angka JP pecahan.
-4. Sertakan ruang/TP untuk Asesmen Sumatif Lingkup Materi atau Proyek Kokurikuler bila relevan.
-5. JUMLAH total seluruh "meetings" pada array "ganjil" HARUS TEPAT ${ganjilTargetM}, dan total seluruh "meetings" pada array "genap" HARUS TEPAT ${genapTargetM}.
-6. Kembalikan HANYA JSON object murni tanpa teks pembuka/penutup dan tanpa markdown \`\`\`json.
+1. Bagi seluruh lingkup materi resmi kelas ${String(className || '-')} (sesuai Teks Verbatim CP di atas & ATP Sekolah) ke dalam Semester Ganjil (2–5 Bab) dan Semester Genap (2–5 Bab) secara berurutan dari konsep dasar ke lanjutan. DILARANG mengulang Bab yang sama antara Ganjil dan Genap!
+${mandatoryElementsRule}
+4. Setiap Bab WAJIB dipecah menjadi 1 sampai 3 Tujuan Pembelajaran (TP) operasional yang mendukung Pembelajaran Mendalam (Memahami, Mengaplikasi, Merefleksi).
+5. Setiap TP WAJIB memiliki alokasi "meetings" berupa BILANGAN BULAT jumlah pertemuan tatap muka (minimal 1 pertemuan, misal 2 atau 3 pertemuan) — BUKAN angka JP pecahan.
+6. Sertakan ruang/TP untuk Asesmen Sumatif Lingkup Materi atau Proyek Kokurikuler bila relevan.
+7. JUMLAH total seluruh "meetings" pada array "ganjil" HARUS TEPAT ${ganjilTargetM}, dan total seluruh "meetings" pada array "genap" HARUS TEPAT ${genapTargetM}.
+8. Kembalikan HANYA JSON object murni tanpa teks pembuka/penutup dan tanpa markdown \`\`\`json.
 Format wajib:
 {
   "ganjil": [
     {
       "title": "Bab 1: ...",
-      "cpElement": "${standardTerm} terkait",
+      "cpElement": "${officialElements[0] || `${standardTerm} terkait`}",
       "tps": [
         { "code": "TP 1.1", "description": "Peserta didik mampu ...", "meetings": 2 },
         { "code": "TP 1.2", "description": "Peserta didik mampu ...", "meetings": 3 }
@@ -188,10 +198,10 @@ Format wajib:
   ],
   "genap": [
     {
-      "title": "Bab 5: ...",
-      "cpElement": "${standardTerm} terkait",
+      "title": "Bab 4: ...",
+      "cpElement": "${officialElements[officialElements.length - 1] || `${standardTerm} terkait`}",
       "tps": [
-        { "code": "TP 5.1", "description": "Peserta didik mampu ...", "meetings": 3 }
+        { "code": "TP 4.1", "description": "Peserta didik mampu ...", "meetings": 3 }
       ]
     }
   ]
@@ -232,6 +242,11 @@ Format wajib:
           return res.status(500).json({ success: false, error: 'AI tidak menghasilkan daftar Bab & TP. Coba ulangi.' });
         }
 
+        const cpCoverage = evaluateCpElementCoverage(
+          grounding.nationalCp.matched ? grounding.nationalCp.elements : [],
+          [...ganjilChapters, ...genapChapters]
+        );
+
         return res.json({
           success: true,
           scope: 'annual',
@@ -241,6 +256,7 @@ Format wajib:
           keySource: aiRes.keySource,
           grounding: grounding.groundingMeta,
           cpElements: grounding.nationalCp.elements,
+          cpCoverage,
         });
       }
 
