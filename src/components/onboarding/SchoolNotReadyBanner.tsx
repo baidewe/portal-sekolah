@@ -11,9 +11,9 @@ export default function SchoolNotReadyBanner({ roleLabel }: SchoolNotReadyBanner
 
   if (loading || !readiness) return null;
 
-  const { hasActivePeriod, hasClasses, hasSchedules } = readiness.summary;
+  const { hasActivePeriod, hasClasses, hasSchedules, isPartialFetchError } = readiness.summary;
 
-  if (hasActivePeriod && hasClasses && hasSchedules) {
+  if (isPartialFetchError || (hasActivePeriod && hasClasses && hasSchedules)) {
     return null;
   }
 

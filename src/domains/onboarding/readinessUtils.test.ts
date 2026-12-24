@@ -86,3 +86,31 @@ test('resolveCurriculumDocsForReadiness falls back to previous year doc when nei
   assert.deepEqual(resolved.curriculumConfig?.classes, ['X', 'XI-IPA']);
   assert.equal(resolved.curriculumConfig?.teachingLoads?.length, 1);
 });
+
+test('resolveCurriculumDocsForReadiness preserves piketTeachers and homeroomTeachers from master when activeYear only has scheduleRestArea', () => {
+  const docs = [
+    {
+      id: 'ay_2026_2027',
+      data: { tenantId: 'dipowagir', scheduleRestArea: [], updatedAt: 4000 },
+    },
+    {
+      id: 'master',
+      data: {
+        classes: ['X', 'XI-IPA'],
+        piketTeachers: [
+          { dayIndex: 4, teacherId: 'ira', teacherName: 'IRA MAULASARI' },
+        ],
+        homeroomTeachers: [
+          { className: 'X', teacherId: 'lely', teacherName: 'LELY ANGGRAINI' },
+        ],
+        updatedAt: 1000,
+      },
+    },
+  ];
+
+  const resolved = resolveCurriculumDocsForReadiness(docs, 'ay_2026_2027', 'dipowagir');
+  assert.equal(resolved.curriculumConfig?.piketTeachers?.length, 1);
+  assert.equal(resolved.curriculumConfig?.piketTeachers?.[0].teacherName, 'IRA MAULASARI');
+  assert.equal(resolved.curriculumConfig?.homeroomTeachers?.length, 1);
+  assert.equal(resolved.curriculumConfig?.homeroomTeachers?.[0].teacherName, 'LELY ANGGRAINI');
+});

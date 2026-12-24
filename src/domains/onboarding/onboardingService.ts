@@ -62,17 +62,23 @@ export class OnboardingService {
   async getSchoolReadiness(
     tenantId?: string | null,
     fallbackTenantName?: string | null,
+    options?: { lightweight?: boolean },
   ): Promise<SchoolReadinessSnapshot> {
     const tenantKey = resolveTenantKey(tenantId);
+    const isLightweight = Boolean(options?.lightweight);
 
     // Run in small batches (max 3 concurrent HTTP requests) and deduplicate collection scans
     // (`curriculum_data` once, `users` once, `academic_years` once) so cPanel shared hosting
     // never hits HTTP 508 Resource Limit Reached on initial dashboard load.
-    const [onboardingState, globalSettingsSnap, tenantProfileRes] = await Promise.all([
-      this.getOnboardingState(tenantId),
-      getDoc(doc(db, 'settings', 'global')).catch(() => null),
-      tenantId ? websiteService.getTenantProfile(tenantId).catch(() => null) : Promise.resolve(null),
-    ]);
+    // For non-management roles (teacher/student/parent), lightweight mode skips admin/billing/users
+    // collections altogether — stricter RBAC & much lighter page load.
+    const [onboardingState, globalSettingsSnap, tenantProfileRes] = isLightweight
+      ? [null, null, null]
+      : await Promise.all([
+          this.getOnboardingState(tenantId),
+          getDoc(doc(db, 'settings', 'global')).catch(() => null),
+          tenantId ? websiteService.getTenantProfile(tenantId).catch(() => null) : Promise.resolve(null),
+        ]);
 
     const [yearsRes, semestersRes, curriculumDocsSnap] = await Promise.all([
       academicYearService.getAll().catch(() => null),
@@ -116,15 +122,28 @@ export class OnboardingService {
       tenantId,
     );
 
-    const [usersSnap, schedulesRes] = await Promise.all([
-      getDocs(collection(db, 'users')).catch(() => null),
-      getSchedules(tenantId || undefined, activeYear?.id || undefined).catch(() => null),
-    ]);
+    const [usersSnap, schedulesRes] = isLightweight
+      ? [null, await getSchedules(tenantId || undefined, activeYear?.id || undefined).catch(() => null)]
+      : await Promise.all([
+          getDocs(collection(db, 'users')).catch(() => null),
+          getSchedules(tenantId || undefined, activeYear?.id || undefined).catch(() => null),
+        ]);
 
-    const [billingRes, templatesSnap] = await Promise.all([
-      getBillingEventsOrderByDateResult().catch(() => null),
-      getDocs(collection(db, 'letter_templates')).catch(() => null),
-    ]);
+    const [billingRes, templatesSnap] = isLightweight
+      ? [null, null]
+      : await Promise.all([
+          getBillingEventsOrderByDateResult().catch(() => null),
+          getDocs(collection(db, 'letter_templates')).catch(() => null),
+        ]);
+
+    const isPartialFetchError =
+      !yearsRes ||
+      !yearsRes.isSuccess ||
+      !semestersRes ||
+      !semestersRes.isSuccess ||
+      !curriculumDocsSnap ||
+      !schedulesRes ||
+      !schedulesRes.isSuccess;
 
     const classes: string[] = Array.isArray(curriculumConfig?.classes)
       ? curriculumConfig!.classes.filter(Boolean)
@@ -427,6 +446,7 @@ export class OnboardingService {
         hasCalendar,
         teachersCount,
         studentsCount,
+        isPartialFetchError,
       },
     };
   }

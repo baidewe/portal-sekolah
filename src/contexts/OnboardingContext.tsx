@@ -41,6 +41,9 @@ export function OnboardingProvider({ children }: { children: ReactNode }) {
   const [sessionSkipped, setSessionSkipped] = useState<boolean>(false);
 
   const canRunWizard = activeRole === 'admin' || activeRole === 'super_admin';
+  const isManagementRole = ['super_admin', 'admin', 'curriculum', 'tu', 'bendahara'].includes(
+    String(activeRole || ''),
+  );
 
   const refreshReadiness = useCallback(async () => {
     if (!profile) {
@@ -53,6 +56,7 @@ export function OnboardingProvider({ children }: { children: ReactNode }) {
       const snapshot = await onboardingService.getSchoolReadiness(
         activeTenant?.id || null,
         activeTenant?.name || null,
+        { lightweight: !isManagementRole },
       );
       setReadiness(snapshot);
     } catch (error) {
@@ -60,13 +64,13 @@ export function OnboardingProvider({ children }: { children: ReactNode }) {
     } finally {
       setLoading(false);
     }
-  }, [profile, activeTenant?.id, activeTenant?.name]);
+  }, [profile, activeTenant?.id, activeTenant?.name, isManagementRole]);
 
   useEffect(() => {
     if (!tenantLoading && profile) {
       refreshReadiness();
     }
-  }, [tenantLoading, profile?.uid, activeTenant?.id, refreshReadiness]);
+  }, [tenantLoading, profile?.uid, activeTenant?.id, activeRole, refreshReadiness]);
 
   const openWizard = useCallback((step = 1) => {
     setWizardInitialStep(step);
