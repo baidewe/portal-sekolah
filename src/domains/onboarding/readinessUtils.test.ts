@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  resolveActivePeriodForReadiness,
   summarizeUsersForReadiness,
   resolveCurriculumDocsForReadiness,
 } from './readinessUtils';
@@ -113,4 +114,32 @@ test('resolveCurriculumDocsForReadiness preserves piketTeachers and homeroomTeac
   assert.equal(resolved.curriculumConfig?.piketTeachers?.[0].teacherName, 'IRA MAULASARI');
   assert.equal(resolved.curriculumConfig?.homeroomTeachers?.length, 1);
   assert.equal(resolved.curriculumConfig?.homeroomTeachers?.[0].teacherName, 'LELY ANGGRAINI');
+});
+
+test('resolveActivePeriodForReadiness prioritizes state ACTIVE over stale closed year with isActive true', () => {
+  const years: any[] = [
+    { id: 'ay_2025', name: '2025/2026', state: 'CLOSED', isActive: true },
+    { id: 'ay_2026', name: '2026/2027', state: 'ACTIVE', isActive: true },
+  ];
+  const semesters: any[] = [
+    { id: 'sem_old', academicYearId: 'ay_2025', type: 'GENAP', state: 'CLOSED', isActive: false },
+    { id: 'sem_2026_genap', academicYearId: 'ay_2026', type: 'GENAP', state: 'ACTIVE', isActive: true },
+  ];
+
+  const resolved = resolveActivePeriodForReadiness(years, semesters);
+  assert.equal(resolved.activeYear?.id, 'ay_2026');
+  assert.equal(resolved.activeSemester?.id, 'sem_2026_genap');
+});
+
+test('resolveActivePeriodForReadiness falls back to active semester when academicYearId differs on legacy data', () => {
+  const years: any[] = [
+    { id: 'ay_2026', name: '2026/2027', state: 'ACTIVE', isActive: true },
+  ];
+  const semesters: any[] = [
+    { id: 'sem_genap', academicYearId: 'legacy_year_id', type: 'GENAP', state: 'ACTIVE', isActive: true },
+  ];
+
+  const resolved = resolveActivePeriodForReadiness(years, semesters);
+  assert.equal(resolved.activeYear?.id, 'ay_2026');
+  assert.equal(resolved.activeSemester?.id, 'sem_genap');
 });

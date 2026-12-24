@@ -1,6 +1,7 @@
 import React from 'react';
 import { Info, CalendarClock } from 'lucide-react';
 import { useOnboarding } from '../../contexts/OnboardingContext';
+import { usePeriod } from '../../contexts/PeriodContext';
 
 interface SchoolNotReadyBannerProps {
   roleLabel?: string;
@@ -8,16 +9,23 @@ interface SchoolNotReadyBannerProps {
 
 export default function SchoolNotReadyBanner({ roleLabel }: SchoolNotReadyBannerProps) {
   const { readiness, loading } = useOnboarding();
+  const {
+    activeYear: periodActiveYear,
+    activeSemester: periodActiveSemester,
+    loading: periodLoading,
+  } = usePeriod();
 
-  if (loading || !readiness) return null;
+  if (loading || periodLoading || !readiness) return null;
 
   const { hasActivePeriod, hasClasses, hasSchedules, isPartialFetchError } = readiness.summary;
+  const effectiveHasActivePeriod =
+    hasActivePeriod || Boolean(periodActiveYear && periodActiveSemester);
 
-  if (isPartialFetchError || (hasActivePeriod && hasClasses && hasSchedules)) {
+  if (isPartialFetchError || (effectiveHasActivePeriod && hasClasses && hasSchedules)) {
     return null;
   }
 
-  if (!hasActivePeriod) {
+  if (!effectiveHasActivePeriod) {
     return (
       <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex items-start gap-3 text-amber-900 shadow-xs">
         <CalendarClock className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />

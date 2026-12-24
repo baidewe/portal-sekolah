@@ -1,4 +1,4 @@
-import { AcademicConfig } from '../academic/types';
+import { AcademicConfig, AcademicSemesterMaster, AcademicYear } from '../academic/types';
 import { mergeCurriculumConfigChain } from '../academic/curriculumConfigUtils';
 
 export interface RawFirestoreDoc {
@@ -16,6 +16,71 @@ export interface UsersReadinessSummary {
 export interface CurriculumDocsReadinessResult {
   curriculumConfig: AcademicConfig | null;
   calendarEvents: any[];
+}
+
+export interface ResolvedReadinessPeriod {
+  activeYear: AcademicYear | null;
+  planningYear: AcademicYear | null;
+  activeSemester: AcademicSemesterMaster | null;
+  planningSemester: AcademicSemesterMaster | null;
+}
+
+/**
+ * Resolves the active Academic Year and Semester consistently with PeriodContext
+ * (`Mesin Waktu`): prioritizes explicit `state === 'ACTIVE'` before legacy `isActive`
+ * flags (preventing a stale closed year with `isActive: true` from shadowing the real
+ * active year), and falls back to any `state === 'ACTIVE'` semester if `academicYearId`
+ * differs on legacy records.
+ */
+export function resolveActivePeriodForReadiness(
+  allYears: AcademicYear[],
+  allSemesters: AcademicSemesterMaster[],
+): ResolvedReadinessPeriod {
+  const years = Array.isArray(allYears) ? allYears : [];
+  const semesters = Array.isArray(allSemesters) ? allSemesters : [];
+
+  const activeYear =
+    years.find((y) => y.state === 'ACTIVE') ||
+    years.find((y) => y.isActive && y.state !== 'CLOSED' && y.state !== 'ARCHIVED') ||
+    years.find((y) => y.isActive) ||
+    null;
+
+  const planningYear = !activeYear
+    ? years.find((y) => y.state === 'PLANNING') || null
+    : null;
+
+  const targetYearForSem = activeYear || planningYear;
+
+  const activeSemester =
+    semesters.find(
+      (s) => s.state === 'ACTIVE' && (!activeYear?.id || s.academicYearId === activeYear.id),
+    ) ||
+    semesters.find((s) => s.state === 'ACTIVE') ||
+    semesters.find(
+      (s) =>
+        s.isActive &&
+        s.state !== 'CLOSED' &&
+        s.state !== 'ARCHIVED' &&
+        (!activeYear?.id || s.academicYearId === activeYear.id),
+    ) ||
+    semesters.find(
+      (s) => s.isActive && s.state !== 'CLOSED' && s.state !== 'ARCHIVED',
+    ) ||
+    null;
+
+  const planningSemester =
+    !activeSemester && targetYearForSem?.id
+      ? semesters.find(
+          (s) => s.state === 'PLANNING' && s.academicYearId === targetYearForSem.id,
+        ) || null
+      : null;
+
+  return {
+    activeYear,
+    planningYear,
+    activeSemester,
+    planningSemester,
+  };
 }
 
 function matchesTenant(docData: Record<string, any>, tenantId?: string | null): boolean {

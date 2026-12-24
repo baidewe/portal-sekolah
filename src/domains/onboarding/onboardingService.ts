@@ -11,6 +11,7 @@ import {
 import { AcademicConfig, AcademicSemesterMaster, AcademicYear } from '../academic/types';
 import { hasTimeStructureConfigured } from '../academic/curriculumConfigUtils';
 import {
+  resolveActivePeriodForReadiness,
   resolveCurriculumDocsForReadiness,
   summarizeUsersForReadiness,
 } from './readinessUtils';
@@ -95,23 +96,8 @@ export class OnboardingService {
     const allSemesters: AcademicSemesterMaster[] =
       semestersRes && semestersRes.isSuccess ? semestersRes.getValue() || [] : [];
 
-    const activeYear = allYears.find((y) => y.state === 'ACTIVE' || y.isActive) || null;
-    const planningYear =
-      !activeYear ? allYears.find((y) => y.state === 'PLANNING') || null : null;
-
-    const targetYearForSem = activeYear || planningYear;
-    const activeSemester =
-      allSemesters.find(
-        (s) =>
-          (s.state === 'ACTIVE' || s.isActive) &&
-          (!activeYear?.id || s.academicYearId === activeYear.id),
-      ) || null;
-    const planningSemester =
-      !activeSemester && targetYearForSem?.id
-        ? allSemesters.find(
-            (s) => s.state === 'PLANNING' && s.academicYearId === targetYearForSem.id,
-          ) || null
-        : null;
+    const { activeYear, planningYear, activeSemester, planningSemester } =
+      resolveActivePeriodForReadiness(allYears, allSemesters);
 
     const rawCurriculumDocs = curriculumDocsSnap
       ? curriculumDocsSnap.docs.map((d) => ({ id: d.id, data: (d.data() || {}) as Record<string, any> }))
