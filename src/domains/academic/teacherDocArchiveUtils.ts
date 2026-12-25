@@ -1,5 +1,6 @@
 export interface TeacherDocAiSetup {
   format: 'rpm_deep_learning' | 'rpp_ringkas';
+  pedagogicalStyle?: 'gasing_bbl_dl' | 'ppa_standard';
   pedagogicalModel: 'pbl' | 'pjbl' | 'discovery' | 'praktikum' | 'kolaboratif';
   classroomMode: 'offline_papan' | 'proyektor_digital' | 'lab_praktik';
   differentiationMode: 'heterogen_3_level' | 'reguler';
@@ -11,7 +12,7 @@ export interface TeacherDocAiSetup {
   modelUsed?: string;
 }
 
-export type TeacherDocSourceType = 'ai_structured' | 'ai_draft' | 'upload' | 'link';
+export type TeacherDocSourceType = 'ai_structured' | 'ai_lkpd_synced' | 'ai_draft' | 'upload' | 'link';
 export type TeacherDocArchiveViewScope = 'active' | 'archive' | 'all';
 
 export interface TeacherDocRecord {
@@ -35,6 +36,8 @@ export interface TeacherDocRecord {
   sourceType?: TeacherDocSourceType;
   aiSetup?: TeacherDocAiSetup;
   structuredRpp?: Record<string, any> | null;
+  structuredLkpd?: Record<string, any> | null;
+  linkedRppDocId?: string;
   clonedFromDocId?: string;
   clonedFromAcademicYearName?: string;
   updatedAt?: number;
@@ -145,6 +148,7 @@ export function prepareStructuredRppForNewYear<T extends Record<string, any>>(
     cloned.identitas = {};
   }
   if (params.academicYearName) {
+    cloned.identitas.tahunPelajaran = params.academicYearName;
     cloned.identitas.tahunAjaran = params.academicYearName;
   }
   if (params.semesterName) {

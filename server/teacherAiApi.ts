@@ -18,12 +18,21 @@ import {
 } from './curriculumRuleEngine';
 import {
   RppFormatMode,
+  PedagogicalStyleId,
   PedagogicalModelId,
   ClassroomFacilityMode,
   DifferentiationMode,
+  StructuredRppDocument,
+  INDONESIAN_EYD_GRAMMAR_RULE,
+  buildScienceNotationRule,
   buildRppSkillPrompt,
   validateAndNormalizeStructuredRpp,
 } from './rppSkillEngine';
+import {
+  buildSyncedLkpdPrompt,
+  validateAndNormalizeStructuredLkpd,
+} from './lkpdSkillEngine';
+import { sanitizeScienceText } from './scienceTextSanitizer';
 
 /**
  * Structured Pure-BYOK Teacher AI Endpoints (/api/ai/teacher/*)
@@ -452,7 +461,9 @@ ${promesContext}
 INSTRUKSI STRUKTUR WAJIB:
 ${specificInstructions}
 
-Gunakan Bahasa Indonesia yang rapi, terstruktur, akurat sesuai jenjang ${grounding.schoolKb.schoolLevel}, dan langsung siap dipakai guru di kelas.`;
+${INDONESIAN_EYD_GRAMMAR_RULE}${buildScienceNotationRule(String(subject))}
+
+Gunakan Bahasa Indonesia baku sesuai EYD V yang rapi, terstruktur, akurat secara ilmiah sesuai jenjang ${grounding.schoolKb.schoolLevel}, dan langsung siap dipakai guru di kelas.`;
 
       const aiRes = await callTenantAI(req, {
         tenantId: tenantCtx.tenantId,
@@ -468,7 +479,7 @@ Gunakan Bahasa Indonesia yang rapi, terstruktur, akurat sesuai jenjang ${groundi
 
       return res.json({
         success: true,
-        draft: String(aiRes.response?.text || '').trim(),
+        draft: sanitizeScienceText(String(aiRes.response?.text || '').trim()),
         model: aiRes.model,
         keySource: aiRes.keySource,
         grounding: grounding.groundingMeta,
@@ -495,6 +506,7 @@ Gunakan Bahasa Indonesia yang rapi, terstruktur, akurat sesuai jenjang ${groundi
         semester,
         academicYear,
         format,
+        pedagogicalStyle,
         pedagogicalModel,
         classroomMode,
         differentiationMode,
@@ -565,6 +577,8 @@ Gunakan Bahasa Indonesia yang rapi, terstruktur, akurat sesuai jenjang ${groundi
       }
 
       const safeFormat: RppFormatMode = format === 'rpp_ringkas' ? 'rpp_ringkas' : 'rpm_deep_learning';
+      const safeStyle: PedagogicalStyleId =
+        pedagogicalStyle === 'ppa_standard' ? 'ppa_standard' : 'gasing_bbl_dl';
       const validModels: PedagogicalModelId[] = ['pbl', 'pjbl', 'discovery', 'praktikum', 'kolaboratif'];
       const safeModel: PedagogicalModelId = validModels.includes(pedagogicalModel) ? pedagogicalModel : 'pbl';
       const validFacilities: ClassroomFacilityMode[] = ['offline_papan', 'proyektor_digital', 'lab_praktik'];
@@ -594,6 +608,7 @@ Gunakan Bahasa Indonesia yang rapi, terstruktur, akurat sesuai jenjang ${groundi
         jpMinutes: grounding.phaseInfo.jpMinutes,
         kktp: grounding.groundingMeta.kktp,
         format: safeFormat,
+        pedagogicalStyle: safeStyle,
         pedagogicalModel: safeModel,
         classroomMode: safeFacility,
         differentiationMode: safeDiff,
@@ -658,6 +673,93 @@ Gunakan Bahasa Indonesia yang rapi, terstruktur, akurat sesuai jenjang ${groundi
       return res.status(500).json({
         success: false,
         error: 'Terjadi kesalahan saat menyusun Perencanaan Pembelajaran Mendalam.',
+      });
+    }
+  });
+
+  /**
+   * 2c. Synced LKPD Specialist Skill Engine (1-to-1 Paired with Structured RPP via STAGE_1..STAGE_5)
+   *     Generates student-ready LKPD (without answer key) + Teacher Answer Key & 4-Level Rubric,
+   *     enforcing EYD V Indonesian grammar and zero-error Math/Physics/Chemistry/Biology equations.
+   */
+  router.post('/generate-lkpd-synced', async (req: Request, res: Response) => {
+    try {
+      const { tenantId, rpp, teacherNotes } = req.body || {};
+
+      if (!rpp || typeof rpp !== 'object' || !rpp.identitas?.mataPelajaran) {
+        return res.status(400).json({
+          success: false,
+          error: 'Data RPP terstruktur wajib tersedia untuk menyusun LKPD tersinkron.',
+        });
+      }
+
+      const tenantCtx = await resolveAuthenticatedTenant(req, tenantId);
+      if (!tenantCtx.ok || !tenantCtx.tenantId) {
+        return res.status(tenantCtx.status || 401).json({
+          success: false,
+          code: tenantCtx.code,
+          error: tenantCtx.error,
+        });
+      }
+
+      const typedRpp = rpp as StructuredRppDocument;
+      const prompt = buildSyncedLkpdPrompt(
+        typedRpp,
+        teacherNotes ? String(teacherNotes).trim().slice(0, 500) : undefined
+      );
+
+      const aiRes = await callTenantAI(req, {
+        tenantId: tenantCtx.tenantId,
+        feature: 'teacher_lkpd_synced',
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        config: {
+          responseMimeType: 'application/json',
+          temperature: 0.3,
+        },
+        fallbackErrorMessage: 'Gagal menyusun LKPD tersinkron dengan AI.',
+      });
+
+      if (!aiRes.ok) {
+        return res.status(aiRes.status || 500).json({
+          success: false,
+          code: aiRes.code,
+          error: aiRes.error,
+        });
+      }
+
+      const rawText = String(aiRes.response?.text || '').trim();
+      let parsed: any = {};
+      try {
+        const cleanedJson = rawText
+          .replace(/^```json\s*/i, '')
+          .replace(/^```\s*/i, '')
+          .replace(/\s*```$/i, '')
+          .trim();
+        parsed = JSON.parse(cleanedJson);
+      } catch {
+        const match = rawText.match(/\{[\s\S]*\}/);
+        if (match) {
+          try {
+            parsed = JSON.parse(match[0]);
+          } catch {
+            parsed = {};
+          }
+        }
+      }
+
+      const lkpd = validateAndNormalizeStructuredLkpd(parsed, typedRpp);
+
+      return res.json({
+        success: true,
+        lkpd,
+        model: aiRes.model,
+        keySource: aiRes.keySource,
+      });
+    } catch (err) {
+      console.error('[ai/teacher/generate-lkpd-synced] Error:', err);
+      return res.status(500).json({
+        success: false,
+        error: 'Terjadi kesalahan saat menyusun LKPD tersinkron.',
       });
     }
   });

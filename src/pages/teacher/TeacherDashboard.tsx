@@ -59,6 +59,9 @@ import { useTenant } from '../../foundation/tenant/TenantContext';
 import StructuredRppDocumentModal, {
   StructuredRppDocumentClient,
 } from '../../components/academic/StructuredRppDocumentModal';
+import StructuredLkpdDocumentModal, {
+  StructuredLkpdDocumentClient,
+} from '../../components/academic/StructuredLkpdDocumentModal';
 import { loadSchoolLetterhead } from '../../domains/legal/legalDocumentService';
 import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
 
@@ -1813,7 +1816,8 @@ function MateriPanel({ profile, frozen }: any) {
   const [allMyPromes, setAllMyPromes] = useState<any[]>([]);
   const [selectedPromesChapter, setSelectedPromesChapter] = useState<{ title: string; targetJP: number } | null>(null);
 
-  // RPP Specialist Skill Engine state (PPA Revisi 2025 + Verbatim BSKAP 046/2025)
+  // RPP Specialist Skill Engine state (Default: GASING × BBL × Deep Learning + PPA 2025 + Verbatim BSKAP 046/2025)
+  const [rppStyle, setRppStyle] = useState<'gasing_bbl_dl' | 'ppa_standard'>('gasing_bbl_dl');
   const [rppFormat, setRppFormat] = useState<'rpm_deep_learning' | 'rpp_ringkas'>('rpm_deep_learning');
   const [rppModel, setRppModel] = useState<'pbl' | 'pjbl' | 'discovery' | 'praktikum' | 'kolaboratif'>('pbl');
   const [rppFacility, setRppFacility] = useState<'offline_papan' | 'proyektor_digital' | 'lab_praktik'>('proyektor_digital');
@@ -1824,6 +1828,12 @@ function MateriPanel({ profile, frozen }: any) {
   const [structuredRpp, setStructuredRpp] = useState<StructuredRppDocumentClient | null>(null);
   const [structuredRppModel, setStructuredRppModel] = useState<string>('');
   const [showRppModal, setShowRppModal] = useState(false);
+  const [structuredLkpd, setStructuredLkpd] = useState<StructuredLkpdDocumentClient | null>(null);
+  const [structuredLkpdModel, setStructuredLkpdModel] = useState<string>('');
+  const [structuredLkpdSourceDocId, setStructuredLkpdSourceDocId] = useState<string | null>(null);
+  const [showLkpdModal, setShowLkpdModal] = useState(false);
+  const [generatingSyncedLkpd, setGeneratingSyncedLkpd] = useState(false);
+  const [savingLkpdArchive, setSavingLkpdArchive] = useState(false);
   const [schoolLetterhead, setSchoolLetterhead] = useState<SchoolLetterheadInfo | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -1853,7 +1863,10 @@ function MateriPanel({ profile, frozen }: any) {
             topic: judul.trim(),
             pertemuan: Number(pertemuan) || 1,
             jpCount: rppJpCount,
+            semester: activeSemesterName || 'Ganjil',
+            academicYear: activeYearName || '2026/2027',
             format: rppFormat,
+            pedagogicalStyle: rppStyle,
             pedagogicalModel: rppModel,
             classroomMode: rppFacility,
             differentiationMode: rppDiff,
@@ -1892,6 +1905,144 @@ function MateriPanel({ profile, frozen }: any) {
     setSelectedFile(virtualFile);
     setShowRppModal(false);
     alert('Dokumen RPP resmi ber-kop sekolah telah dilampirkan (beserta blueprint AI agar bisa direvisi lintas tahun)! Klik "Upload & Simpan" untuk menyimpan ke arsip RPP sekolah.');
+  };
+
+  const handleGenerateSyncedLkpd = async (
+    rppDoc: StructuredRppDocumentClient,
+    linkedRppDocId?: string,
+  ) => {
+    if (isPeriodLocked) {
+      alert('Periode akademik sedang dikunci atau berada di mode lihat arsip. Beralih ke Tahun Ajaran Aktif terlebih dahulu.');
+      return;
+    }
+    setGeneratingSyncedLkpd(true);
+    setAiDraftError('');
+    try {
+      const [lh, res] = await Promise.all([
+        schoolLetterhead
+          ? Promise.resolve(schoolLetterhead)
+          : loadSchoolLetterhead(activeTenant?.id || 'default', activeTenant?.name || 'Satuan Pendidikan'),
+        fetch('/api/ai/teacher/generate-lkpd-synced', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            tenantId: activeTenant?.id,
+            rpp: rppDoc,
+            teacherNotes: rppTeacherNotes.trim() || undefined,
+          }),
+        }),
+      ]);
+      if (lh && !schoolLetterhead) setSchoolLetterhead(lh);
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success || !json?.lkpd) {
+        const msg = json?.error || 'Gagal menyusun LKPD tersinkron dengan AI.';
+        setAiDraftError(msg);
+        alert(msg);
+        return;
+      }
+      setStructuredLkpd(json.lkpd);
+      setStructuredLkpdModel(json.model || '');
+      setStructuredLkpdSourceDocId(linkedRppDocId || null);
+      setShowRppModal(false);
+      setShowLkpdModal(true);
+    } catch {
+      const msg = 'Gagal terhubung ke server AI saat menyusun LKPD tersinkron.';
+      setAiDraftError(msg);
+      alert(msg);
+    } finally {
+      setGeneratingSyncedLkpd(false);
+    }
+  };
+
+  const handleSaveSyncedLkpdToArchive = async (
+    studentHtmlString: string,
+    lkpdDoc: StructuredLkpdDocumentClient,
+  ) => {
+    if (isPeriodLocked) {
+      alert('Periode akademik sedang dikunci. Tidak dapat menyimpan LKPD ke arsip.');
+      return;
+    }
+    setSavingLkpdArchive(true);
+    try {
+      const blob = new Blob([studentHtmlString], { type: 'text/html' });
+      const safeTitle = (lkpdDoc.judulLkpd || 'LKPD_Sinkron').replace(/[^a-zA-Z0-9_\-]+/g, '_').slice(0, 48);
+      const fileName = `LKPD_Sinkron_${safeTitle}.html`;
+      const virtualFile = new File([blob], fileName, { type: 'text/html' });
+
+      const tenantFolder = activeTenant?.id || 'default';
+      const storagePath = `teacher-docs/${tenantFolder}/${profile.uid}/${Date.now()}_${fileName}`;
+      const formData = new FormData();
+      formData.append('file', virtualFile);
+      formData.append('path', storagePath);
+
+      const uploadRes = await fetch('/api/storage/upload', {
+        method: 'POST',
+        credentials: 'include',
+        body: formData,
+      });
+      const uploadJson = await uploadRes.json().catch(() => null);
+      if (!uploadRes.ok || !uploadJson?.success || !uploadJson?.url) {
+        throw new Error(uploadJson?.error || 'Gagal mengunggah file LKPD ke server sekolah.');
+      }
+
+      const nowMs = Date.now();
+      const pNum = String(Math.max(1, Number(lkpdDoc.identitas?.pertemuanKe) || 1));
+      const newLkpdDoc: TeacherDocRecord = {
+        id: `tdoc_${nowMs}`,
+        tenantId: activeTenant?.id,
+        teacherId: profile?.uid || '',
+        pertemuan: pNum,
+        pertemuanAkhir: pNum,
+        jenis: 'LKPD',
+        judul: lkpdDoc.judulLkpd || `LKPD Tersinkron: ${lkpdDoc.linkedRppTitle}`,
+        link: uploadJson.url,
+        fileName,
+        fileUrl: uploadJson.url,
+        className: lkpdDoc.identitas?.kelas || selectedClass || '',
+        subject: lkpdDoc.identitas?.mataPelajaran || selectedSubject || '',
+        academicYearId: activeYearId || '',
+        academicYearName: activeYearName || lkpdDoc.identitas?.tahunPelajaran || '',
+        semesterId: activeSemesterId || '',
+        semesterKey: activeSemKey,
+        semesterName: activeSemesterName || lkpdDoc.identitas?.semester || '',
+        sourceType: 'ai_lkpd_synced',
+        structuredLkpd: lkpdDoc,
+        ...(structuredLkpdSourceDocId ? { linkedRppDocId: structuredLkpdSourceDocId } : {}),
+        createdAt: nowMs,
+        updatedAt: nowMs,
+      };
+
+      const saveRes = await saveTeacherDocumentResult(newLkpdDoc);
+      if (saveRes.isFailure) throw new Error(saveRes.getError());
+
+      setDocuments((prev) =>
+        [...prev, newLkpdDoc].sort((a, b) => parseInt(a.pertemuan || '0') - parseInt(b.pertemuan || '0'))
+      );
+      setArchiveScope('active');
+      setShowLkpdModal(false);
+      alert('LKPD Tersinkron (Versi Siswa siap cetak + Kunci & Rubrik Pegangan Guru) berhasil disimpan ke Arsip Tahun Ajaran Aktif!');
+    } catch (err: any) {
+      console.error('Error saving synced LKPD:', err);
+      alert(err?.message || 'Gagal menyimpan LKPD tersinkron ke arsip.');
+    } finally {
+      setSavingLkpdArchive(false);
+    }
+  };
+
+  const handleOpenSavedStructuredLkpd = async (docItem: TeacherDocRecord) => {
+    if (!docItem.structuredLkpd) return;
+    if (!schoolLetterhead) {
+      const lh = await loadSchoolLetterhead(
+        activeTenant?.id || 'default',
+        activeTenant?.name || 'Satuan Pendidikan',
+      ).catch(() => null);
+      if (lh) setSchoolLetterhead(lh);
+    }
+    setStructuredLkpd(docItem.structuredLkpd as StructuredLkpdDocumentClient);
+    setStructuredLkpdModel('');
+    setStructuredLkpdSourceDocId(docItem.linkedRppDocId || null);
+    setShowLkpdModal(true);
   };
 
   const handleGenerateAiDraft = async () => {
@@ -2133,6 +2284,7 @@ function MateriPanel({ profile, frozen }: any) {
         shouldPersistStructuredRpp || pendingDocSourceType === 'ai_draft'
           ? {
               format: rppFormat,
+              pedagogicalStyle: rppStyle,
               pedagogicalModel: rppModel,
               classroomMode: rppFacility,
               differentiationMode: rppDiff,
@@ -2238,6 +2390,7 @@ function MateriPanel({ profile, frozen }: any) {
     setSelectedClass(docItem.className || '');
     setSelectedSubject(docItem.subject || '');
     if (docItem.aiSetup) {
+      setRppStyle(docItem.aiSetup.pedagogicalStyle || 'gasing_bbl_dl');
       setRppFormat(docItem.aiSetup.format || 'rpm_deep_learning');
       setRppModel(docItem.aiSetup.pedagogicalModel || 'pbl');
       setRppFacility(docItem.aiSetup.classroomMode || 'proyektor_digital');
@@ -2291,6 +2444,7 @@ function MateriPanel({ profile, frozen }: any) {
     setLink('');
 
     if (docItem.aiSetup) {
+      setRppStyle(docItem.aiSetup.pedagogicalStyle || 'gasing_bbl_dl');
       setRppFormat(docItem.aiSetup.format || 'rpm_deep_learning');
       setRppModel(docItem.aiSetup.pedagogicalModel || 'pbl');
       setRppFacility(docItem.aiSetup.classroomMode || 'proyektor_digital');
@@ -2630,10 +2784,21 @@ function MateriPanel({ profile, frozen }: any) {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                     <ShieldCheck className="w-4 h-4 text-indigo-600" />
-                    Pengaturan Skill RPP (PPA Revisi 2025 + CP Verbatim BSKAP 046/2025)
+                    Pengaturan Skill RPP (Default: GASING × BBL × Deep Learning • EYD V • Rumus STEM Akurat)
                   </span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 text-xs">
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">Gaya Pedagogi</label>
+                    <select
+                      value={rppStyle}
+                      onChange={(e) => setRppStyle(e.target.value as 'gasing_bbl_dl' | 'ppa_standard')}
+                      className="w-full border border-indigo-300 rounded-lg px-2.5 py-1.5 bg-indigo-50/50 font-semibold text-indigo-950"
+                    >
+                      <option value="gasing_bbl_dl">GASING × BBL × DL (Default)</option>
+                      <option value="ppa_standard">RPM Standar PPA 2025</option>
+                    </select>
+                  </div>
                   <div>
                     <label className="block font-semibold text-slate-600 mb-1">Format RPP</label>
                     <select
@@ -2993,6 +3158,7 @@ function MateriPanel({ profile, frozen }: any) {
                   {filteredDocs.map((docItem) => {
                     const isArchived = isDocArchivedFromOtherYear(docItem, activeYearId || null);
                     const hasAiBlueprint = Boolean(docItem.structuredRpp || docItem.aiSetup);
+                    const hasSyncedLkpd = Boolean(docItem.structuredLkpd);
                     return (
                       <tr key={docItem.id} className="hover:bg-gray-50">
                         <td className="px-6 py-4">
@@ -3028,6 +3194,11 @@ function MateriPanel({ profile, frozen }: any) {
                                 <Sparkles className="w-2.5 h-2.5" /> RPP AI
                               </span>
                             )}
+                            {hasSyncedLkpd && (
+                              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                <Sparkles className="w-2.5 h-2.5" /> LKPD Sinkron
+                              </span>
+                            )}
                             {docItem.clonedFromAcademicYearName && (
                               <span className="text-[10px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
                                 Dari TA {docItem.clonedFromAcademicYearName}
@@ -3049,6 +3220,34 @@ function MateriPanel({ profile, frozen }: any) {
                         </td>
                         <td className="px-6 py-4 text-right whitespace-nowrap">
                           <div className="flex items-center justify-end gap-2">
+                            {hasSyncedLkpd && (
+                              <button
+                                type="button"
+                                onClick={() => void handleOpenSavedStructuredLkpd(docItem)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 text-xs font-bold"
+                                title="Buka LKPD Versi Siswa & Pegangan Guru (Kunci + Rubrik 4 Level)"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                Siswa &amp; Kunci
+                              </button>
+                            )}
+                            {docItem.structuredRpp && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleGenerateSyncedLkpd(
+                                    docItem.structuredRpp as StructuredRppDocumentClient,
+                                    docItem.id,
+                                  )
+                                }
+                                disabled={isPeriodLocked || generatingSyncedLkpd}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-50 text-teal-800 hover:bg-teal-100 border border-teal-200 text-xs font-bold disabled:opacity-40"
+                                title="Susun LKPD Tersinkron 1-to-1 (STAGE_1..STAGE_5) langsung dari RPP ini"
+                              >
+                                <Sparkles className="w-3.5 h-3.5" />
+                                {generatingSyncedLkpd ? 'Menyusun...' : 'Buat LKPD'}
+                              </button>
+                            )}
                             {hasAiBlueprint ? (
                               <button
                                 type="button"
@@ -3128,9 +3327,28 @@ function MateriPanel({ profile, frozen }: any) {
             }
           }
           modelUsed={structuredRppModel}
+          generatingSyncedLkpd={generatingSyncedLkpd}
+          onGenerateSyncedLkpd={(rppDoc) => void handleGenerateSyncedLkpd(rppDoc, editingId || undefined)}
           onChange={setStructuredRpp}
           onAttachOfficialHtml={handleAttachStructuredRppHtml}
           onClose={() => setShowRppModal(false)}
+        />
+      )}
+
+      {showLkpdModal && structuredLkpd && (
+        <StructuredLkpdDocumentModal
+          lkpd={structuredLkpd}
+          letterhead={
+            schoolLetterhead || {
+              schoolName: activeTenant?.name || structuredLkpd.identitas.satuanPendidikan,
+              principalName: structuredLkpd.identitas.kepalaSekolah,
+            }
+          }
+          modelUsed={structuredLkpdModel}
+          savingArchive={savingLkpdArchive}
+          onChange={setStructuredLkpd}
+          onSaveToArchive={(htmlStr, lkpdDoc) => void handleSaveSyncedLkpdToArchive(htmlStr, lkpdDoc)}
+          onClose={() => setShowLkpdModal(false)}
         />
       )}
     </div>

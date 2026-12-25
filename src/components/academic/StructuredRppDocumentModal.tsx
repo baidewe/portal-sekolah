@@ -1,16 +1,40 @@
 import React, { useRef, useState } from 'react';
-import { X, Printer, Upload, Edit3, Eye, Clock, CheckCircle2, ShieldCheck } from 'lucide-react';
+import { X, Printer, Upload, Edit3, Eye, Clock, CheckCircle2, ShieldCheck, Sparkles, AlertTriangle } from 'lucide-react';
 import OfficialSchoolLetterhead from '../common/OfficialSchoolLetterhead';
 import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
 import { ScienceRichText } from '../shared/ScienceRichText';
 
+export type RppSyncIdClient =
+  | 'STAGE_1_GATE'
+  | 'STAGE_2_CONCRETE'
+  | 'STAGE_3_ABSTRACT'
+  | 'STAGE_4_REFLEX'
+  | 'STAGE_5_TRANSFER';
+
 export interface RppStageItemClient {
   tahap: 'Pendahuluan' | 'Memahami' | 'Mengaplikasi' | 'Merefleksi' | 'Penutup';
+  syncId?: RppSyncIdClient;
+  namaFaseGasing?: string;
+  aturanPenilaian?: string;
   prinsip: string[];
   levelSolo: string;
   durasiMenit: number;
   aktivitasGuru: string[];
   aktivitasMurid: string[];
+}
+
+export interface RppObservasiFormatifRowClient {
+  stageId: 'STAGE_1_GATE' | 'STAGE_2_CONCRETE' | 'STAGE_3_ABSTRACT' | 'STAGE_4_REFLEX';
+  indikator: string;
+  belumMuncul: string;
+  mulaiMuncul: string;
+  konsisten: string;
+}
+
+export interface RppValidationCheckItemClient {
+  label: string;
+  passed: boolean;
+  note?: string;
 }
 
 export interface RppKktpRowClient {
@@ -24,6 +48,7 @@ export interface RppKktpRowClient {
 export interface StructuredRppDocumentClient {
   judulRpp: string;
   format: 'rpm_deep_learning' | 'rpp_ringkas';
+  pedagogicalStyle?: 'gasing_bbl_dl' | 'ppa_standard';
   identitas: {
     satuanPendidikan: string;
     mataPelajaran: string;
@@ -63,6 +88,7 @@ export interface StructuredRppDocumentClient {
     cukup: string;
     mahir: string;
   };
+  observasiFormatif?: RppObservasiFormatifRowClient[];
   asesmen: {
     assessmentAsLearning: string;
     assessmentForLearning: string;
@@ -74,6 +100,7 @@ export interface StructuredRppDocumentClient {
     remedial: string;
     pengayaan: string;
   };
+  validationChecklist?: RppValidationCheckItemClient[];
   referensiRegulasi: string[];
 }
 
@@ -81,6 +108,8 @@ interface StructuredRppDocumentModalProps {
   rpp: StructuredRppDocumentClient;
   letterhead: SchoolLetterheadInfo;
   modelUsed?: string;
+  generatingSyncedLkpd?: boolean;
+  onGenerateSyncedLkpd?: (rpp: StructuredRppDocumentClient) => void;
   onChange: (updated: StructuredRppDocumentClient) => void;
   onAttachOfficialHtml: (htmlString: string, rpp: StructuredRppDocumentClient) => void;
   onClose: () => void;
@@ -94,6 +123,8 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
   rpp,
   letterhead,
   modelUsed,
+  generatingSyncedLkpd = false,
+  onGenerateSyncedLkpd,
   onChange,
   onAttachOfficialHtml,
   onClose,
@@ -264,6 +295,19 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
           >
             <Upload className="w-3.5 h-3.5" /> Jadikan File Arsip RPP
           </button>
+
+          {onGenerateSyncedLkpd && (
+            <button
+              type="button"
+              disabled={generatingSyncedLkpd}
+              onClick={() => onGenerateSyncedLkpd(rpp)}
+              className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5"
+              title="Susun LKPD versi siswa + kunci guru yang tersinkron 1-to-1 dengan STAGE_1..STAGE_5 RPP ini"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              {generatingSyncedLkpd ? 'Menyusun LKPD Sinkron...' : 'Buat LKPD Tersinkron'}
+            </button>
+          )}
 
           <button
             type="button"
@@ -483,7 +527,9 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
                 {rpp.judulRpp}
               </h1>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                Berbasis Permendikdasmen No. 13/2025 • BSKAP No. 046/H/KR/2025 • PPA Revisi Juli 2025
+                {rpp.pedagogicalStyle === 'ppa_standard'
+                  ? 'Berbasis Permendikdasmen No. 13/2025 • BSKAP No. 046/H/KR/2025 • PPA Revisi Juli 2025'
+                  : 'Gaya Sekolah Default: GASING × BBL × Deep Learning (Sync STAGE_1–STAGE_5) • PPA Revisi 2025 • BSKAP 046/2025'}
               </p>
             </div>
 
@@ -613,8 +659,25 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
                   {rpp.pengalamanBelajar.map((st, idx) => (
                     <tr key={idx} className="align-top">
                       <td className="border border-slate-300 px-2.5 py-2 bg-slate-50/60">
+                        {st.syncId && (
+                          <div className="mb-1">
+                            <span className="inline-block font-mono text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-800 text-white">
+                              {st.syncId}
+                            </span>
+                          </div>
+                        )}
                         <div className="font-bold text-slate-900">{st.tahap}</div>
+                        {st.namaFaseGasing && (
+                          <div className="text-[10px] font-semibold text-slate-700 mt-0.5 leading-snug">
+                            {st.namaFaseGasing}
+                          </div>
+                        )}
                         <div className="text-[11px] font-bold text-indigo-700 mt-0.5">{st.durasiMenit} menit</div>
+                        {st.aturanPenilaian && (
+                          <div className="text-[10px] text-slate-600 mt-0.5 italic">
+                            {st.aturanPenilaian}
+                          </div>
+                        )}
                         <div className="flex flex-wrap gap-1 mt-1">
                           {st.prinsip.map((pr, pIdx) => (
                             <span key={pIdx} className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-medium">
@@ -655,16 +718,16 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
               {/* Diferensiasi */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 avoid-break text-xs">
                 <div className="p-2.5 rounded border border-amber-200 bg-amber-50/40">
-                  <strong className="text-amber-900 block mb-0.5">Diferensiasi — Perlu Bimbingan</strong>
-                  <p className="text-slate-700 leading-relaxed">{rpp.diferensiasi.perluBimbingan}</p>
+                  <strong className="text-amber-900 block mb-0.5">Diferensiasi — Perlu Bimbingan (DIFF_SUPPORT)</strong>
+                  <p className="text-slate-700 leading-relaxed"><ScienceRichText text={rpp.diferensiasi.perluBimbingan} /></p>
                 </div>
                 <div className="p-2.5 rounded border border-blue-200 bg-blue-50/40">
                   <strong className="text-blue-900 block mb-0.5">Diferensiasi — Cukup</strong>
-                  <p className="text-slate-700 leading-relaxed">{rpp.diferensiasi.cukup}</p>
+                  <p className="text-slate-700 leading-relaxed"><ScienceRichText text={rpp.diferensiasi.cukup} /></p>
                 </div>
                 <div className="p-2.5 rounded border border-emerald-200 bg-emerald-50/40">
-                  <strong className="text-emerald-900 block mb-0.5">Diferensiasi — Mahir</strong>
-                  <p className="text-slate-700 leading-relaxed">{rpp.diferensiasi.mahir}</p>
+                  <strong className="text-emerald-900 block mb-0.5">Diferensiasi — Mahir (DIFF_ENRICHMENT)</strong>
+                  <p className="text-slate-700 leading-relaxed"><ScienceRichText text={rpp.diferensiasi.mahir} /></p>
                 </div>
               </div>
             </section>
@@ -701,31 +764,94 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
                   </div>
                 )}
 
+                {rpp.observasiFormatif && rpp.observasiFormatif.length > 0 && (
+                  <div className="avoid-break">
+                    <strong className="block text-slate-800 mb-1">
+                      Checklist Observasi Formatif Cepat (STAGE_1 s.d. STAGE_4 — Non-Grading / BBL_02):
+                    </strong>
+                    <table className="w-full text-[11px] border-collapse border border-slate-300">
+                      <thead>
+                        <tr className="bg-slate-100">
+                          <th className="border border-slate-300 px-2 py-1.5 text-left w-[15%]">Sync ID</th>
+                          <th className="border border-slate-300 px-2 py-1.5 text-left w-[25%]">Indikator Proses Berpikir</th>
+                          <th className="border border-slate-300 px-2 py-1.5 text-left w-[20%]">Belum Muncul</th>
+                          <th className="border border-slate-300 px-2 py-1.5 text-left w-[20%]">Mulai Muncul</th>
+                          <th className="border border-slate-300 px-2 py-1.5 text-left w-[20%] bg-emerald-50 text-emerald-900">Konsisten</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rpp.observasiFormatif.map((row, idx) => (
+                          <tr key={idx} className="align-top">
+                            <td className="border border-slate-300 px-2 py-1.5 font-mono text-[10px] font-bold">{row.stageId}</td>
+                            <td className="border border-slate-300 px-2 py-1.5 font-semibold"><ScienceRichText text={row.indikator} /></td>
+                            <td className="border border-slate-300 px-2 py-1.5"><ScienceRichText text={row.belumMuncul} /></td>
+                            <td className="border border-slate-300 px-2 py-1.5"><ScienceRichText text={row.mulaiMuncul} /></td>
+                            <td className="border border-slate-300 px-2 py-1.5 bg-emerald-50/30"><ScienceRichText text={row.konsisten} /></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
                 <div className="avoid-break">
-                  <strong className="block text-slate-800 mb-1">Rubrik Kriteria Ketercapaian Tujuan Pembelajaran (KKTP — 4 Skala):</strong>
+                  <strong className="block text-slate-800 mb-1">
+                    {rpp.pedagogicalStyle === 'ppa_standard'
+                      ? 'Rubrik Kriteria Ketercapaian Tujuan Pembelajaran (KKTP — 4 Skala):'
+                      : 'Rubrik Sumatif Analitik 4 Level (Khusus STAGE_5_TRANSFER — Grading):'}
+                  </strong>
                   <table className="w-full text-[11px] border-collapse border border-slate-300">
                     <thead>
                       <tr className="bg-slate-100">
                         <th className="border border-slate-300 px-2 py-1.5 text-left w-[20%]">Aspek Kompetensi</th>
-                        <th className="border border-slate-300 px-2 py-1.5 text-left w-[20%]">Baru Memulai</th>
-                        <th className="border border-slate-300 px-2 py-1.5 text-left w-[20%]">Berkembang</th>
-                        <th className="border border-slate-300 px-2 py-1.5 text-left w-[20%] bg-emerald-50 text-emerald-900">Cakap (Tuntas)</th>
-                        <th className="border border-slate-300 px-2 py-1.5 text-left w-[20%] bg-indigo-50 text-indigo-900">Mahir</th>
+                        <th className="border border-slate-300 px-2 py-1.5 text-left w-[20%]">
+                          {rpp.pedagogicalStyle === 'ppa_standard' ? 'Baru Memulai' : '1 - Perlu Bimbingan'}
+                        </th>
+                        <th className="border border-slate-300 px-2 py-1.5 text-left w-[20%]">
+                          {rpp.pedagogicalStyle === 'ppa_standard' ? 'Berkembang' : '2 - Cukup'}
+                        </th>
+                        <th className="border border-slate-300 px-2 py-1.5 text-left w-[20%] bg-emerald-50 text-emerald-900">
+                          {rpp.pedagogicalStyle === 'ppa_standard' ? 'Cakap (Tuntas)' : '3 - Baik (Tuntas)'}
+                        </th>
+                        <th className="border border-slate-300 px-2 py-1.5 text-left w-[20%] bg-indigo-50 text-indigo-900">
+                          {rpp.pedagogicalStyle === 'ppa_standard' ? 'Mahir' : '4 - Sangat Baik'}
+                        </th>
                       </tr>
                     </thead>
                     <tbody>
                       {rpp.asesmen.rubrikKktp.map((row, idx) => (
                         <tr key={idx} className="align-top">
-                          <td className="border border-slate-300 px-2 py-1.5 font-semibold">{row.aspek}</td>
-                          <td className="border border-slate-300 px-2 py-1.5">{row.baruMemulai}</td>
-                          <td className="border border-slate-300 px-2 py-1.5">{row.berkembang}</td>
-                          <td className="border border-slate-300 px-2 py-1.5 bg-emerald-50/30">{row.cakap}</td>
-                          <td className="border border-slate-300 px-2 py-1.5 bg-indigo-50/30">{row.mahir}</td>
+                          <td className="border border-slate-300 px-2 py-1.5 font-semibold"><ScienceRichText text={row.aspek} /></td>
+                          <td className="border border-slate-300 px-2 py-1.5"><ScienceRichText text={row.baruMemulai} /></td>
+                          <td className="border border-slate-300 px-2 py-1.5"><ScienceRichText text={row.berkembang} /></td>
+                          <td className="border border-slate-300 px-2 py-1.5 bg-emerald-50/30"><ScienceRichText text={row.cakap} /></td>
+                          <td className="border border-slate-300 px-2 py-1.5 bg-indigo-50/30"><ScienceRichText text={row.mahir} /></td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
+
+                {rpp.validationChecklist && rpp.validationChecklist.length > 0 && (
+                  <div className="p-2.5 rounded bg-slate-50 border border-slate-200 avoid-break">
+                    <strong className="block text-slate-800 mb-1 text-[11px]">Validator Otomatis Kualitas RPP:</strong>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[10px]">
+                      {rpp.validationChecklist.map((vc, idx) => (
+                        <div key={idx} className="flex items-start gap-1.5 text-slate-700">
+                          {vc.passed ? (
+                            <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0 mt-0.5" />
+                          ) : (
+                            <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0 mt-0.5" />
+                          )}
+                          <span>
+                            {vc.label}
+                            {vc.note ? ` (${vc.note})` : ''}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 avoid-break">
                   <div className="p-2 rounded border border-slate-200">
