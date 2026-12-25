@@ -12,6 +12,8 @@ import {
 import {
   isScienceFormulaSubject,
   resolvePhaseCalibration,
+  resolveSubjectDiscipline,
+  PPA2025_PEDAGOGICAL_MODELS,
   buildRppSkillPrompt,
   validateAndNormalizeStructuredRpp,
   CANONICAL_SYNC_STAGES,
@@ -318,4 +320,71 @@ test('Regression New Screenshots: bare \\dfrac, stray \\text{}, bare \\theta, gl
   );
   assert.equal(lkpd.tahapanLkpd[2].aktivitasAtauSoal[0], 'Kalimat rumpang pertama');
   assert.equal(lkpd.tahapanLkpd[2].aktivitasAtauSoal[1], 'Kalimat rumpang kedua');
+});
+
+test('PPA 2025 Rule Base: 8 official pedagogical models & Subject Discipline Adapters (Kimia Johnstone, Biologi Struktur-Fungsi, Fisika SI, Bahasa)', () => {
+  // All 8 official PPA 2025 models exist with Bagian A-E mappings
+  const modelKeys = Object.keys(PPA2025_PEDAGOGICAL_MODELS);
+  assert.deepEqual(modelKeys.sort(), [
+    'ctl_stem',
+    'discovery',
+    'game_based',
+    'genre_based',
+    'kolaboratif',
+    'pbl',
+    'pjbl',
+    'praktikum',
+  ]);
+
+  // Kimia: Segitiga Johnstone + IUPAC + K3
+  const chem = resolveSubjectDiscipline('Kimia');
+  assert.equal(chem.id, 'kimia');
+  assert.equal(chem.disciplinePromptRules.includes('Segitiga Johnstone'), true);
+  assert.equal(chem.disciplinePromptRules.includes('K3'), true);
+
+  // Biologi: Struktur-Fungsi + Rapid Association (no rigid hitung) + Binomial + Punnett + DNA monospace
+  const bio = resolveSubjectDiscipline('Biologi');
+  assert.equal(bio.id, 'biologi');
+  assert.equal(bio.stage4NameOverride.includes('Rapid Association'), true);
+  assert.equal(bio.disciplinePromptRules.includes('Punnett Square'), true);
+  assert.equal(bio.disciplinePromptRules.includes('*Homo sapiens*'), true);
+
+  // Fisika: Satuan SI, analisis dimensi, FBD, analisis galat
+  const phys = resolveSubjectDiscipline('Fisika');
+  assert.equal(phys.id, 'fisika');
+  assert.equal(phys.disciplinePromptRules.includes('analisis dimensi'), true);
+  assert.equal(phys.disciplinePromptRules.includes('Diagram Benda Bebas'), true);
+
+  // Bahasa: Genre-Based non-formula adapter
+  const lang = resolveSubjectDiscipline('BHS. INDONESIA');
+  assert.equal(lang.id, 'bahasa');
+  assert.equal(lang.isStemFormula, false);
+
+  // RPP prompt for Biologi + Praktikum embeds PPA 2025 core rules + Biologi adapter + Praktikum Bagian A-E mapping
+  const bioPrompt = buildRppSkillPrompt({
+    ...sampleMeta,
+    subject: 'Biologi',
+    topic: 'Fotosintesis',
+    pedagogicalModel: 'praktikum',
+  });
+  assert.equal(bioPrompt.includes('PPA 2025 Hal. 6'), true);
+  assert.equal(bioPrompt.includes('Rapid Association'), true);
+  assert.equal(bioPrompt.includes('Praktikum / Percobaan Ilmiah'), true);
+  assert.equal(bioPrompt.includes('[VISUAL_SPEC]'), true);
+});
+
+test('STEM Formatting v2.0-mipa: auto-fixes Unicode in LaTeX, Indonesian decimals 0,5 -> 0{,}5, and IUPAC ion order Fe^{+3} -> Fe^{3+}', () => {
+  const dirtyMipa =
+    'Kecepatan cahaya $3,0 × 10²\\ \\mathrm{m/s}$, suhu $25°\\mathrm{C}$, ion $\\mathrm{Fe^{+3}}$ dan $\\mathrm{SO_4^{-2}}$, kesetimbangan $\\mathrm{N_2(g)} + 3\\mathrm{H_2(g)} ⇌ 2\\mathrm{NH_3(g)}$, spesies *Oryza sativa*, sekuens `5\'-AUG-CGA-UAA-3\'`.';
+  const cleaned = sanitizeScienceText(dirtyMipa);
+  assert.equal(cleaned.includes('3{,}0 \\times 10^2'), true);
+  assert.equal(cleaned.includes('25^\\circ\\mathrm{C}'), true);
+  assert.equal(cleaned.includes('\\mathrm{Fe^{3+}}'), true);
+  assert.equal(cleaned.includes('\\mathrm{SO_4^{2-}}'), true);
+  assert.equal(cleaned.includes('\\rightleftharpoons'), true);
+  // Biology binomial italic & DNA monospace preserved intact outside math
+  assert.equal(cleaned.includes('*Oryza sativa*'), true);
+  assert.equal(cleaned.includes("`5'-AUG-CGA-UAA-3'`"), true);
+  // Compiles with 0 KaTeX errors!
+  assert.deepEqual(detectBrokenFormulaIssues(cleaned), []);
 });

@@ -7,6 +7,18 @@ import {
   deepSanitizeScienceObject,
   auditDocumentFormulas,
 } from './scienceTextSanitizer';
+import {
+  PPA2025_OFFICIAL_CORE_RULES,
+  PPA2025_PEDAGOGICAL_MODELS,
+  PedagogicalModelId,
+  SubjectDisciplineProfile,
+  buildModelStageMappingBlock,
+  buildStemFormattingV2Rule,
+  resolveSubjectDiscipline,
+} from './ppa2025RuleBase';
+
+export type { PedagogicalModelId, SubjectDisciplineProfile };
+export { PPA2025_PEDAGOGICAL_MODELS, resolveSubjectDiscipline };
 
 /**
  * EduOS RPP Specialist Skill Engine (pedagogy_rule_engine v1.2-complete)
@@ -23,7 +35,6 @@ import {
 
 export type RppFormatMode = 'rpm_deep_learning' | 'rpp_ringkas';
 export type PedagogicalStyleId = 'gasing_bbl_dl' | 'ppa_standard';
-export type PedagogicalModelId = 'pbl' | 'pjbl' | 'discovery' | 'praktikum' | 'kolaboratif';
 export type ClassroomFacilityMode = 'offline_papan' | 'proyektor_digital' | 'lab_praktik';
 export type DifferentiationMode = 'heterogen_3_level' | 'reguler';
 
@@ -201,6 +212,7 @@ export interface StructuredRppDocument {
   judulRpp: string;
   format: RppFormatMode;
   pedagogicalStyle?: PedagogicalStyleId;
+  pedagogicalModelId?: PedagogicalModelId;
   phaseCalibration?: PhaseCalibrationProfile;
   identitas: {
     satuanPendidikan: string;
@@ -265,33 +277,12 @@ export const PEDAGOGICAL_STYLE_LABELS: Record<PedagogicalStyleId, string> = {
 export const PEDAGOGICAL_MODEL_SKILLS: Record<
   PedagogicalModelId,
   { label: string; syntaxGuide: string }
-> = {
-  pbl: {
-    label: 'Problem-Based Learning (PBL)',
-    syntaxGuide:
-      'Terapkan sintaks PBL terintegrasi alur Deep Learning: (1) Orientasi masalah kontekstual nyata di tahap Memahami, (2) Mengorganisasi belajar & penyelidikan kelompok pada Memahami→Mengaplikasi, (3) Mengembangkan dan menyajikan solusi karya nyata di Mengaplikasi, (4) Menganalisis & mengevaluasi proses pemecahan masalah di Merefleksi.',
-  },
-  pjbl: {
-    label: 'Project-Based Learning (PjBL)',
-    syntaxGuide:
-      'Terapkan sintaks PjBL: (1) Pertanyaan mendasar & perancangan proyek di Memahami, (2) Penyusunan jadwal & pembuatan purwarupa/produk kontekstual + monitoring guru di Mengaplikasi, (3) Pengujian hasil/presentasi & evaluasi pengalaman belajar mendalam di Merefleksi.',
-  },
-  discovery: {
-    label: 'Discovery / Inquiry Learning',
-    syntaxGuide:
-      'Terapkan sintaks Discovery/Inquiry: (1) Stimulasi fenomena & identifikasi masalah di Memahami, (2) Pengumpulan data, pengolahan data, dan verifikasi pembuktian konsep di Mengaplikasi, (3) Generalisasi kesimpulan & transfer prinsip ke situasi baru di Merefleksi.',
-  },
-  praktikum: {
-    label: 'Praktikum / Eksperimen Ilmiah',
-    syntaxGuide:
-      'Terapkan alur Praktikum Ilmiah: (1) Perumusan hipotesis, identifikasi variabel, & keselamatan kerja di Memahami, (2) Pelaksanaan percobaan, pencatatan tabel pengamatan, analisis data/perhitungan di Mengaplikasi, (3) Diskusi galat/kesalahan eksperimen, kesimpulan ilmiah, & refleksi penerapan di Merefleksi.',
-  },
-  kolaboratif: {
-    label: 'Diskusi Kolaboratif & Studi Kasus',
-    syntaxGuide:
-      'Terapkan alur Diskusi Kolaboratif (Think-Pair-Share / Jigsaw / Studi Kasus): (1) Eksplorasi bacaan/kasus nyata & pemetaan argumen inti di Memahami, (2) Diskusi kelompok terstruktur, adu argumen berbasis bukti, & penyajian simpulan di Mengaplikasi, (3) Umpan balik sejawat & refleksi nilai/sikap di Merefleksi.',
-  },
-};
+> = Object.fromEntries(
+  Object.entries(PPA2025_PEDAGOGICAL_MODELS).map(([k, spec]) => [
+    k,
+    { label: spec.label, syntaxGuide: spec.syntaxGuide },
+  ])
+) as Record<PedagogicalModelId, { label: string; syntaxGuide: string }>;
 
 export const CLASSROOM_FACILITY_GUIDES: Record<ClassroomFacilityMode, string> = {
   offline_papan:
@@ -316,15 +307,7 @@ export const INDONESIAN_EYD_GRAMMAR_RULE = `ATURAN TATA BAHASA INDONESIA BAKU (W
 3. Gunakan tanda baca yang tepat (titik, koma, titik dua, tanda hubung), tanpa singkatan non-baku (hindari "yg", "dg", "utk", "dll." di tengah kalimat utama), tanpa salah ketik (typo), dan hindari campur kode bahasa Inggris yang tidak perlu kecuali istilah pedagogi/teknis resmi yang dicetak wajar.`;
 
 export function buildScienceNotationRule(subject: string): string {
-  if (!isScienceFormulaSubject(subject)) return '';
-  return `
-ATURAN KETEPATAN PERSAMAAN & NOTASI SAINS (WAJIB ZERO-ERROR — MATEMATIKA, FISIKA, KIMIA, BIOLOGI):
-1. MATEMATIKA & FISIKA: Tulis seluruh persamaan, pecahan, pangkat, akar, vektor, limit, integral, matriks, sudut, dan satuan fisika menggunakan sintaks LaTeX valid di dalam delimiter inline \`$...$\` atau display \`$$...$$\`, tanpa spasi di tepi dalam delimiter (BENAR: \`$F = m \\\\cdot a$\`, \`$v = \\\\dfrac{\\\\Delta s}{\\\\Delta t}$\`, \`$x_{1,2} = \\\\dfrac{-b \\\\pm \\\\sqrt{b^2 - 4ac}}{2a}$\`, \`$30^\\\\circ$\`; SALAH: \`$ x + 1 $\` atau rumus teks biasa rusak). Pastikan satuan SI ditulis benar (mis. \`$\\\\text{m/s}^2$\`, \`$\\\\text{N}$\`, \`$\\\\text{J}$\`, \`$\\\\text{mol/L}$\`). Untuk bilangan biasa ber-satuan di tengah kalimat prosa (seperti "3 cm", "20 meter", "5 siswa"), cukup tulis sebagai teks biasa tanpa perlu dibungkus \`$...$\`; gunakan \`$...$\` khusus untuk variabel, sudut, pecahan, pangkat, akar, atau persamaan.
-2. LARANGAN UNDERSCORE MENTAH DI RUMUS (KRUSIAL UNTUK KALIMAT RUMPANG): DILARANG KERAS menulis garis bawah mentah \`_____\` di dalam \`\\\\text{_____}\` atau di dalam \`$...$\` karena akan menyebabkan error KaTeX! Untuk bagian rumpang/isian kosong di dalam rumus, WAJIB gunakan \`\\\\underline{\\\\hspace{1.4cm}}\` atau \`\\\\dots\` (contoh BENAR: \`$\\\\sin \\\\theta = \\\\dfrac{\\\\text{sisi depan}}{\\\\underline{\\\\hspace{1.4cm}}}$\`).
-3. KIMIA & BIOKIMIA: Tulis seluruh rumus molekul, ion, isotop, dan persamaan reaksi kimia/biokimia menggunakan notasi \`\\\\ce{...}\` (mhchem) yang setara secara stoikiometri dan benar muatannya (contoh: \`\\\\ce{2H2 + O2 -> 2H2O}\`, \`\\\\ce{CH3COOH + H2O <=> CH3COO- + H3O+}\`, \`\\\\ce{6CO2 + 6H2O ->[\\\\text{cahaya}] C6H12O6 + 6O2}\`).
-4. BIOLOGI: Pastikan penulisan reaksi metabolisme (fotosintesis, respirasi aerob/anaerob, fermentasi) menggunakan \`\\\\ce{...}\` yang akurat secara stoikiometri; simbol genetika/persilangan Mendel (alel dominan/resesif seperti \`$AaBb \\\\times AaBb$\`, rasio fenotipe \`$9:3:3:1$\`), hukum Hardy-Weinberg (\`$p^2 + 2pq + q^2 = 1$\`), serta tata nama binomial ilmiah ditulis benar (Genus diawali huruf kapital, spesies huruf kecil, mis. *Oryza sativa*, *Homo sapiens*).
-5. KEAMANAN ESCAPING JSON (KRUSIAL): Karena keluaran Anda berformat JSON, SETIAP backslash LaTeX WAJIB ditulis GANDA (\`\\\\\`) di dalam string JSON agar tidak terpotong menjadi karakter kontrol! Contoh wajib di JSON: \`"\\\\frac{a}{b}"\`, \`"\\\\times"\`, \`"\\\\theta"\`, \`"\\\\beta"\`, \`"\\\\rightarrow"\`, \`"\\\\nabla"\`, \`"\\\\ce{H2O}"\`. DILARANG menulis backslash tunggal seperti \`"\\frac"\` atau \`"\\times"\` di dalam JSON.
-6. VERIFIKASI AKHIR: Pastikan setiap delimiter \`$\` dan setiap kurung kurawal \`{\` \`}\` pada rumus berpasangan sempurna, tidak ada karakter \`_\` mentah di dalam \`\\\\text{...}\`, dan tidak ada persamaan yang keliru secara matematis maupun ilmiah.`;
+  return buildStemFormattingV2Rule(subject);
 }
 
 /**
@@ -458,7 +441,9 @@ export function buildRppSkillPrompt(input: BuildRppPromptInput): string {
   const totalMinutes = input.jpCount * input.jpMinutes;
   const style: PedagogicalStyleId = input.pedagogicalStyle || 'gasing_bbl_dl';
   const phaseCal = resolvePhaseCalibration(input.phase);
+  const discipline = resolveSubjectDiscipline(input.subject);
   const modelMeta = PEDAGOGICAL_MODEL_SKILLS[input.pedagogicalModel] || PEDAGOGICAL_MODEL_SKILLS.pbl;
+  const modelStageMapping = buildModelStageMappingBlock(input.pedagogicalModel, 'rpp');
   const facilityGuide = CLASSROOM_FACILITY_GUIDES[input.classroomMode] || CLASSROOM_FACILITY_GUIDES.proyektor_digital;
   const scienceRule = buildScienceNotationRule(input.subject);
 
@@ -487,11 +472,14 @@ PEDAGOGY RULE ENGINE v1.2-COMPLETE (STANDAR SEKOLAH — GASING × BBL × DEEP LE
    - Bentuk Tahap Konkret / Tahap 2: ${phaseCal.concreteType}.
 
 2. GUARDRAILS NEUROSAINS & PEDAGOGI (LARANGAN KERAS AI):
-   - BBL_01_COGNITIVE_LOAD: DILARANG mengenalkan rumus atau simbol abstrak sebelum Tahap Konkret (Bagian B) selesai.
-   - BBL_02_EMOTIONAL_SAFETY: Asesmen Titik Kritis (Bagian A) hingga Latihan Cepat (Bagian D) WAJIB non-grading (tidak masuk nilai rapor) untuk mencegah aktivasi stres/amygdala.
-   - GASING_01_NO_JARGON_FIRST: Gunakan bahasa sehari-hari dulu di Bagian A & B; istilah teknis/jargon dan rumus formal BARU BOLEH muncul di Bagian C (Tahap 3 Abstrak).
+   - BBL_01_COGNITIVE_LOAD: ${discipline.bbl01AdaptedRule}
+   - BBL_02_EMOTIONAL_SAFETY: Asesmen Titik Kritis (Bagian A) hingga Latihan Cepat (Bagian D) WAJIB non-grading (tidak masuk nilai rapor) untuk mencegah aktivasi stres/amygdala (selaras PPA 2025 Hal. 36).
+   - GASING_01_NO_JARGON_FIRST: Gunakan bahasa sehari-hari dulu di Bagian A & B; istilah teknis/jargon dan konsep/rumus formal BARU BOLEH muncul di Bagian C (Tahap 3 Abstrak).
    - SYNC_01_STRICT_MAPPING: Setiap aktivitas peserta didik di RPP WAJIB selaras 1-to-1 dengan ruang kerja pada LKPD (Bagian A s.d. Bagian E). Dilarang merancang LKPD yang hanya berupa kumpulan soal pilihan ganda.
+   - ADAPTASI TAHAP 4 UNTUK ${discipline.label.toUpperCase()}: Fokus Bagian D adalah "${discipline.stage4NameOverride}".
    - FORMATTING (SYNC_ID_RENDERING): Jangan menulis kode mentah seperti "STAGE_1_GATE" atau "DIFF_SUPPORT" di dalam narasi prose guru/murid! Gunakan istilah formal yang ramah baca seperti "(Sinkron LKPD: Bagian A)" s.d. "(Sinkron LKPD: Bagian E)", "Kotak Bantuan", dan "Tantangan Level Bos". Kode "syncId" hanya diisi pada properti JSON "syncId".
+
+${modelStageMapping}
 
 3. BLUEPRINT 5 TAHAP & ALOKASI WAKTU RESMI (15% / 25% / 20% / 15% / 25% = ${totalMinutes} menit):
    - Bagian A (syncId: "STAGE_1_GATE", tahap: "Pendahuluan", ~${minStage1} menit / 15%): Hook & Cek Titik Kritis (GASING Titik Kritis • DL Joyful • BBL Dopamin & Safe Space). Buat 1 pertanyaan pemantik yang menimbulkan rasa ingin tahu + 2–3 soal diagnostik lisan cepat untuk mengecek prasyarat + skenario remedial 2 menit jika peserta didik lupa. Tanpa rumus formal & tanpa skor rapor.
@@ -587,6 +575,8 @@ SKILL PEDAGOGIS YANG DIPILIH:
   }
 - Prinsip Backward Design (PPA hal. 32–33): Pastikan Tujuan Pembelajaran, Bukti Asesmen (Rubrik KKTP 4 skala: ${KKTP_RUBRIC_CRITERIA.join(', ')}), dan Aktivitas Belajar saling selaras 100%.
 - Dimensi Profil Lulusan (pilih 2–4 paling relevan PERSIS dari daftar 8 resmi): ${EIGHT_GRADUATE_PROFILE_DIMENSIONS.join('; ')}.
+
+${PPA2025_OFFICIAL_CORE_RULES}
 ${gasingBblDlBlueprint}
 ${INDONESIAN_EYD_GRAMMAR_RULE}${scienceRule}
 
@@ -880,6 +870,7 @@ export function validateAndNormalizeStructuredRpp(
     judulRpp: String(sanitizedRaw?.judulRpp || `Perencanaan Pembelajaran Mendalam: ${meta.topic}`),
     format: meta.format,
     pedagogicalStyle: style,
+    pedagogicalModelId: meta.pedagogicalModel,
     phaseCalibration: style === 'gasing_bbl_dl' ? phaseCal : undefined,
     identitas: {
       satuanPendidikan: meta.schoolName,

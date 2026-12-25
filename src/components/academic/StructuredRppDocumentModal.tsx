@@ -58,6 +58,15 @@ export interface StructuredRppDocumentClient {
   judulRpp: string;
   format: 'rpm_deep_learning' | 'rpp_ringkas';
   pedagogicalStyle?: 'gasing_bbl_dl' | 'ppa_standard';
+  pedagogicalModelId?:
+    | 'pbl'
+    | 'pjbl'
+    | 'discovery'
+    | 'praktikum'
+    | 'kolaboratif'
+    | 'ctl_stem'
+    | 'game_based'
+    | 'genre_based';
   phaseCalibration?: RppPhaseCalibrationClient;
   identitas: {
     satuanPendidikan: string;

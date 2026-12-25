@@ -579,7 +579,16 @@ Gunakan Bahasa Indonesia baku sesuai EYD V yang rapi, terstruktur, akurat secara
       const safeFormat: RppFormatMode = format === 'rpp_ringkas' ? 'rpp_ringkas' : 'rpm_deep_learning';
       const safeStyle: PedagogicalStyleId =
         pedagogicalStyle === 'ppa_standard' ? 'ppa_standard' : 'gasing_bbl_dl';
-      const validModels: PedagogicalModelId[] = ['pbl', 'pjbl', 'discovery', 'praktikum', 'kolaboratif'];
+      const validModels: PedagogicalModelId[] = [
+        'pbl',
+        'pjbl',
+        'discovery',
+        'praktikum',
+        'kolaboratif',
+        'ctl_stem',
+        'game_based',
+        'genre_based',
+      ];
       const safeModel: PedagogicalModelId = validModels.includes(pedagogicalModel) ? pedagogicalModel : 'pbl';
       const validFacilities: ClassroomFacilityMode[] = ['offline_papan', 'proyektor_digital', 'lab_praktik'];
       const safeFacility: ClassroomFacilityMode = validFacilities.includes(classroomMode)

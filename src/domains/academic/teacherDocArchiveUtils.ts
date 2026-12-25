@@ -1,7 +1,15 @@
 export interface TeacherDocAiSetup {
   format: 'rpm_deep_learning' | 'rpp_ringkas';
   pedagogicalStyle?: 'gasing_bbl_dl' | 'ppa_standard';
-  pedagogicalModel: 'pbl' | 'pjbl' | 'discovery' | 'praktikum' | 'kolaboratif';
+  pedagogicalModel:
+    | 'pbl'
+    | 'pjbl'
+    | 'discovery'
+    | 'praktikum'
+    | 'kolaboratif'
+    | 'ctl_stem'
+    | 'game_based'
+    | 'genre_based';
   classroomMode: 'offline_papan' | 'proyektor_digital' | 'lab_praktik';
   differentiationMode: 'heterogen_3_level' | 'reguler';
   jpCount: number;

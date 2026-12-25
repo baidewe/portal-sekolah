@@ -1819,7 +1819,9 @@ function MateriPanel({ profile, frozen }: any) {
   // RPP Specialist Skill Engine state (Default: GASING × BBL × Deep Learning + PPA 2025 + Verbatim BSKAP 046/2025)
   const [rppStyle, setRppStyle] = useState<'gasing_bbl_dl' | 'ppa_standard'>('gasing_bbl_dl');
   const [rppFormat, setRppFormat] = useState<'rpm_deep_learning' | 'rpp_ringkas'>('rpm_deep_learning');
-  const [rppModel, setRppModel] = useState<'pbl' | 'pjbl' | 'discovery' | 'praktikum' | 'kolaboratif'>('pbl');
+  const [rppModel, setRppModel] = useState<
+    'pbl' | 'pjbl' | 'discovery' | 'praktikum' | 'kolaboratif' | 'ctl_stem' | 'game_based' | 'genre_based'
+  >('pbl');
   const [rppFacility, setRppFacility] = useState<'offline_papan' | 'proyektor_digital' | 'lab_praktik'>('proyektor_digital');
   const [rppDiff, setRppDiff] = useState<'heterogen_3_level' | 'reguler'>('heterogen_3_level');
   const [rppJpCount, setRppJpCount] = useState<number>(2);
@@ -2819,9 +2821,12 @@ function MateriPanel({ profile, frozen }: any) {
                     >
                       <option value="pbl">Problem-Based Learning (PBL)</option>
                       <option value="pjbl">Project-Based Learning (PjBL)</option>
-                      <option value="discovery">Discovery / Inquiry</option>
-                      <option value="praktikum">Praktikum / Eksperimen</option>
-                      <option value="kolaboratif">Diskusi Kolaboratif</option>
+                      <option value="discovery">Discovery / Inquiry Learning</option>
+                      <option value="praktikum">Praktikum / Percobaan Ilmiah</option>
+                      <option value="kolaboratif">Kolaboratif &amp; Studi Kasus</option>
+                      <option value="ctl_stem">Kontekstual (CTL) &amp; STEM</option>
+                      <option value="game_based">Berbasis Permainan (Game-Based)</option>
+                      <option value="genre_based">Berbasis Genre (Bahasa)</option>
                     </select>
                   </div>
                   <div>

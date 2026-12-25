@@ -1,6 +1,7 @@
 import {
   CANONICAL_SYNC_STAGES,
   INDONESIAN_EYD_GRAMMAR_RULE,
+  PedagogicalModelId,
   PedagogicalStyleId,
   PhaseCalibrationProfile,
   RppKktpRow,
@@ -8,7 +9,12 @@ import {
   StructuredRppDocument,
   buildScienceNotationRule,
   resolvePhaseCalibration,
+  resolveSubjectDiscipline,
 } from './rppSkillEngine';
+import {
+  PPA2025_OFFICIAL_CORE_RULES,
+  buildModelStageMappingBlock,
+} from './ppa2025RuleBase';
 import {
   auditDocumentFormulas,
   deepSanitizeScienceObject,
@@ -127,6 +133,9 @@ export function buildSyncedLkpdPrompt(
 ): string {
   const style: PedagogicalStyleId = rpp.pedagogicalStyle || 'gasing_bbl_dl';
   const phaseCal = rpp.phaseCalibration || resolvePhaseCalibration(rpp.identitas.fase);
+  const discipline = resolveSubjectDiscipline(rpp.identitas.mataPelajaran);
+  const resolvedModelId: PedagogicalModelId = rpp.pedagogicalModelId || 'pbl';
+  const modelStageMapping = buildModelStageMappingBlock(resolvedModelId, 'lkpd');
   const scienceRule = buildScienceNotationRule(rpp.identitas.mataPelajaran);
 
   const stageSummary = (rpp.pengalamanBelajar || [])
@@ -149,9 +158,10 @@ RPP SUMBER (WAJIB DISINKRONKAN 1-TO-1 — JANGAN MENYIMPANG DARI RPP INI):
 - Judul RPP: ${rpp.judulRpp}
 - Satuan Pendidikan: ${rpp.identitas.satuanPendidikan}
 - Mata Pelajaran / Kelas / Fase: ${rpp.identitas.mataPelajaran} / ${rpp.identitas.kelas} / Fase ${rpp.identitas.fase}
-- Kalibrasi Jenjang (${phaseCal.label}):
+- Kalibrasi Jenjang (${phaseCal.label}) & Disiplin Ilmu (${discipline.label}):
   * Tahap Konkret (Bagian B): ${phaseCal.concreteType}
-  * Tantangan Cepat (Bagian D): ${phaseCal.mencongakMode}
+  * Tantangan Cepat (Bagian D): ${discipline.stage4NameOverride} (${phaseCal.mencongakMode})
+  * Aturan BBL_01 Teradaptasi: ${discipline.bbl01AdaptedRule}
 - Semester / Tahun Pelajaran: ${rpp.identitas.semester} / ${rpp.identitas.tahunPelajaran}
 - Pertemuan ke-${rpp.identitas.pertemuanKe} | Alokasi Waktu WAJIB SAMA: ${rpp.identitas.alokasiWaktuLabel}
 - Tujuan Pembelajaran (TP) WAJIB PERSIS SAMA:
@@ -179,6 +189,10 @@ GUARDRAILS & ATURAN SINKRONISASI KETAT v1.2-COMPLETE (WAJIB DIPENUHI SELURUHNYA)
    - "refleksiSatuKalimatPrompt": pertanyaan pemantik khusus untuk kotak 'Refleksi 1 Kalimat' di bagian paling bawah Misi Dunia Nyata.
    - "tantanganLevelBos": 1 soal terbuka lintas konteks atau meminta siswa mengubah variabel studi kasus lalu memprediksi dampaknya (BUKAN soal rutin berangka besar).
 8. Versi Siswa ("tahapanLkpd") TIDAK BOLEH membocorkan kunci jawaban! Seluruh kunci jawaban, contoh respons ideal, dan panduan penilaian WAJIB diletakkan hanya di objek "peganganGuru".
+
+${modelStageMapping}
+
+${PPA2025_OFFICIAL_CORE_RULES}
 
 ${INDONESIAN_EYD_GRAMMAR_RULE}${scienceRule}
 

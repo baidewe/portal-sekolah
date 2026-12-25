@@ -29,9 +29,59 @@ function findMatchingBrace(src: string, openIdx: number): number {
 
 const TEXT_COMMAND_PREFIXES = ['\\text{', '\\textrm{', '\\textbf{', '\\textit{', '\\mathrm{'];
 
+const UNICODE_IN_MATH_MAP: Array<[RegExp, string]> = [
+  [/×/g, '\\times '],
+  [/÷/g, '\\div '],
+  [/±/g, '\\pm '],
+  [/≈/g, '\\approx '],
+  [/≠/g, '\\neq '],
+  [/≤/g, '\\leq '],
+  [/≥/g, '\\geq '],
+  [/°/g, '^\\circ'],
+  [/²/g, '^2'],
+  [/³/g, '^3'],
+  [/½/g, '\\frac{1}{2}'],
+  [/⇌/g, '\\rightleftharpoons '],
+  [/→/g, '\\rightarrow '],
+  [/←/g, '\\leftarrow '],
+  [/↔/g, '\\leftrightarrow '],
+  [/Δ/g, '\\Delta '],
+  [/θ/g, '\\theta '],
+  [/π/g, '\\pi '],
+  [/Ω/g, '\\Omega '],
+  [/μ/g, '\\mu '],
+  [/λ/g, '\\lambda '],
+  [/ρ/g, '\\rho '],
+  [/η/g, '\\eta '],
+  [/ε/g, '\\varepsilon '],
+  [/α/g, '\\alpha '],
+  [/β/g, '\\beta '],
+  [/γ/g, '\\gamma '],
+  [/∞/g, '\\infty '],
+];
+
+function normalizeMathFragmentOutsideText(fragment: string): string {
+  let out = fragment;
+  // 1. Replace forbidden Unicode math symbols inside LaTeX math mode (collapsing extra spaces)
+  for (const [re, replacement] of UNICODE_IN_MATH_MAP) {
+    out = out.replace(re, replacement);
+  }
+  out = out.replace(/(\\[a-zA-Z]+)\s{2,}/g, '$1 ');
+  // 2. Fix IUPAC ion charge order (`Fe^{+3}` -> `Fe^{3+}`, `SO_4^{-2}` -> `SO_4^{2-}`)
+  out = out.replace(/\^\{\+([2-9])\}/g, '^{$1+}');
+  out = out.replace(/\^\{-([2-9])\}/g, '^{$1-}');
+  // 3. Enforce Indonesian decimal comma braces in math mode (`0,5` -> `0{,}5`)
+  //    Avoid touching already-braced `0{,}5`
+  out = out.replace(/(\d),(\d)/g, '$1{,}$2');
+  // 4. Replace bare fill-in-the-blank underscores `_____` (2+ underscores)
+  out = out.replace(/(?<!\\)_{2,}/g, '\\underline{\\hspace{1.4cm}}');
+  return out;
+}
+
 /**
  * Sanitizes a raw LaTeX expression before passing it to KaTeX so common AI patterns
  * (e.g. `\text{_____}` fill-in-the-blank, unescaped `_`/`%`/`&`/`#` inside `\text{...}`,
+ * Unicode symbols in math mode, bare Indonesian decimals `0,5`, IUPAC ion order `Fe^{+3}`,
  * or bare `_____` blanks inside math mode) render cleanly without red KaTeX parse errors.
  */
 export function sanitizeLatexExpression(latex: string): string {
@@ -45,11 +95,19 @@ export function sanitizeLatexExpression(latex: string): string {
     expr = expr.slice(1, -1).trim();
   }
 
-  // 1. Walk through `\text{...}` (and variants) with brace matching:
-  //    - If the body is purely blank underscores/dots like `\text{_____}`, convert to `\underline{\hspace{1.4cm}}`.
-  //    - Otherwise escape raw `_`, `%`, `&`, `#` inside `\text{...}` so KaTeX never throws ParseError.
+  // Walk through `\text{...}` (and variants) with brace matching so we apply
+  // math-mode normalizations ONLY outside `\text{...}`, while handling `\mathrm{...}` ion/unit content safely.
   let out = '';
+  let plainMathBuf = '';
   let i = 0;
+
+  const flushMathBuf = () => {
+    if (plainMathBuf) {
+      out += normalizeMathFragmentOutsideText(plainMathBuf);
+      plainMathBuf = '';
+    }
+  };
+
   while (i < expr.length) {
     let matchedPrefix = '';
     for (const p of TEXT_COMMAND_PREFIXES) {
@@ -63,12 +121,20 @@ export function sanitizeLatexExpression(latex: string): string {
       const openBraceIdx = i + matchedPrefix.length - 1;
       const closeBraceIdx = findMatchingBrace(expr, openBraceIdx);
       if (closeBraceIdx !== -1) {
+        flushMathBuf();
         const inner = expr.slice(openBraceIdx + 1, closeBraceIdx);
         const trimmedInner = inner.trim();
         if (/^_{2,}$/.test(trimmedInner) || /^\.{3,}$/.test(trimmedInner)) {
           out += '\\underline{\\hspace{1.4cm}}';
+        } else if (matchedPrefix === '\\mathrm{') {
+          // Inside \mathrm{...} (e.g. \mathrm{SO_4^{-2}} or \mathrm{H_2O(l)}), fix IUPAC charge order & blanks
+          let safeRm = inner
+            .replace(/\^\{\+([2-9])\}/g, '^{$1+}')
+            .replace(/\^\{-([2-9])\}/g, '^{$1-}')
+            .replace(/(?<!\\)_{2,}/g, '\\underline{\\hspace{1.4cm}}');
+          out += matchedPrefix + safeRm + '}';
         } else {
-          // Replace runs of 2+ underscores inside text with escaped underscores, and escape lone _, %, &, #
+          // Inside \text{...}, escape raw _, %, &, #
           const safeInner = inner.replace(/(?<!\\)([_%&#])/g, '\\$1');
           out += matchedPrefix + safeInner + '}';
         }
@@ -77,14 +143,11 @@ export function sanitizeLatexExpression(latex: string): string {
       }
     }
 
-    out += expr[i];
+    plainMathBuf += expr[i];
     i += 1;
   }
 
-  // 2. Replace bare fill-in-the-blank underscores `_____` (2+ underscores) outside `\text{...}`
-  //    with `\underline{\hspace{1.4cm}}` so KaTeX does not throw "Double subscript".
-  out = out.replace(/(?<!\\)_{2,}/g, '\\underline{\\hspace{1.4cm}}');
-
+  flushMathBuf();
   return out;
 }
 
