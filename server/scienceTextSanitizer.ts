@@ -72,19 +72,34 @@ export function sanitizeScienceText(input: string): string {
   // 8. Repair malformed `\ce H2O` (missing braces) -> `\ce{H2O}`
   text = text.replace(/\\ce\s+([A-Z][A-Za-z0-9()+\-^_]*)/g, '\\ce{$1}');
 
-  // 9. Sanitize every math segment (`\text{_____}` -> `\underline{\hspace{1.4cm}}`, escape `_` in `\text{...}`, etc.)
+  // 9. Sanitize every math segment (`\text{_____}` -> `\underline{\hspace{1.4cm}}`, bare `\dfrac`/`\theta`, stray `\text{...}`, etc.)
+  //    and ensure clean spacing when an inline math token touches adjacent letters/digits (`adalah$3$dan` -> `adalah $3$ dan`).
   const segments = parseScienceSegments(text);
-  if (segments.some((s) => s.type === 'math')) {
-    text = segments
-      .map((seg) => {
-        if (seg.type === 'text') return seg.value;
+  if (segments.some((s) => s.type === 'math') || text.includes('\\text{') || text.includes('{,}')) {
+    const parts: string[] = [];
+    for (let idx = 0; idx < segments.length; idx++) {
+      const seg = segments[idx];
+      const prev = idx > 0 ? segments[idx - 1] : null;
+      if (seg.type === 'text') {
+        const needsLeadingSpace =
+          prev && prev.type === 'math' && !prev.displayMode && /^[A-Za-z]/.test(seg.value);
+        parts.push((needsLeadingSpace ? ' ' : '') + seg.value);
+      } else {
         const cleanExpr = sanitizeLatexExpression(seg.value);
-        if (seg.displayMode) return `$$${cleanExpr}$$`;
-        // Keep standalone \ce{...} clean without unnecessary `$` wrapper if it wasn't wrapped
-        if (/^\\ce\{[\s\S]*\}$/.test(cleanExpr)) return cleanExpr;
-        return `$${cleanExpr}$`;
-      })
-      .join('');
+        const needsLeadingSpace =
+          prev && prev.type === 'text' && !seg.displayMode && /[A-Za-z0-9]$/.test(prev.value);
+        let serialized: string;
+        if (seg.displayMode) {
+          serialized = `$$${cleanExpr}$$`;
+        } else if (/^\\ce\{[\s\S]*\}$/.test(cleanExpr)) {
+          serialized = cleanExpr;
+        } else {
+          serialized = `$${cleanExpr}$`;
+        }
+        parts.push((needsLeadingSpace ? ' ' : '') + serialized);
+      }
+    }
+    text = parts.join('');
   }
 
   return text;

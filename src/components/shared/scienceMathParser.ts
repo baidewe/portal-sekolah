@@ -88,6 +88,123 @@ export function sanitizeLatexExpression(latex: string): string {
   return out;
 }
 
+const BARE_GREEK_OR_SYMBOL_RE =
+  /\\(?:alpha|beta|gamma|Gamma|delta|Delta|epsilon|varepsilon|zeta|eta|theta|Theta|iota|kappa|lambda|Lambda|mu|nu|xi|Xi|pi|Pi|rho|sigma|Sigma|tau|upsilon|phi|Phi|varphi|chi|psi|Psi|omega|Omega|infty|pm|mp|times|div|cdot|approx|neq|ne|leq|le|geq|ge|equiv|propto|rightarrow|leftarrow|leftrightarrow|Rightarrow|Leftarrow|Leftrightarrow|angle|triangle|perp|parallel|circ|degree)\b/;
+
+/**
+ * Splits a plain-text segment (outside `$...$`) to recover stray LaTeX that an LLM
+ * forgot to wrap in `$...$`:
+ *  - Unwraps stray `\text{sisi depan}` -> plain prose `sisi depan`
+ *  - Converts stray decimal braces `0{,}6` -> `0,6`
+ *  - Promotes bare `\dfrac{...}{...}`, `\frac{...}{...}`, `\sqrt{...}`, and bare Greek/math commands
+ *    (like `\theta`, `\alpha`, `\approx`) into real `math` segments so raw backslashes NEVER leak!
+ */
+function recoverBareLatexInTextSegment(plainText: string): ScienceSegment[] {
+  if (!plainText) return [];
+  if (!plainText.includes('\\') && !plainText.includes('{,}')) {
+    return [{ type: 'text', value: plainText }];
+  }
+
+  // 1. Unwrap stray `\text{...}` / `\textrm{...}` / `\textbf{...}` / `\textit{...}` in prose
+  let src = '';
+  let idx = 0;
+  while (idx < plainText.length) {
+    let matchedPrefix = '';
+    for (const p of TEXT_COMMAND_PREFIXES) {
+      if (plainText.startsWith(p, idx)) {
+        matchedPrefix = p;
+        break;
+      }
+    }
+    if (matchedPrefix) {
+      const openBrace = idx + matchedPrefix.length - 1;
+      const closeBrace = findMatchingBrace(plainText, openBrace);
+      if (closeBrace !== -1) {
+        const inner = plainText.slice(openBrace + 1, closeBrace);
+        src += inner;
+        idx = closeBrace + 1;
+        continue;
+      }
+    }
+    src += plainText[idx];
+    idx += 1;
+  }
+
+  // 2. Clean stray Indonesian decimal brace notation outside math (`0{,}6` -> `0,6`)
+  src = src.replace(/(\d)\{,\}(\d)/g, '$1,$2');
+
+  // 3. Scan for bare LaTeX fractions `\dfrac{a}{b}`, `\frac{a}{b}`, `\sqrt{a}`, or bare Greek/math symbols
+  const result: ScienceSegment[] = [];
+  let buf = '';
+  let i = 0;
+
+  const flush = () => {
+    if (buf) {
+      result.push({ type: 'text', value: buf });
+      buf = '';
+    }
+  };
+
+  while (i < src.length) {
+    // Bare `\dfrac{...}{...}` or `\frac{...}{...}` or `\tfrac{...}{...}`
+    if (
+      src.startsWith('\\dfrac{', i) ||
+      src.startsWith('\\frac{', i) ||
+      src.startsWith('\\tfrac{', i)
+    ) {
+      const firstOpen = src.indexOf('{', i);
+      const firstClose = findMatchingBrace(src, firstOpen);
+      if (firstClose !== -1 && src[firstClose + 1] === '{') {
+        const secondClose = findMatchingBrace(src, firstClose + 1);
+        if (secondClose !== -1) {
+          flush();
+          result.push({ type: 'math', value: src.slice(i, secondClose + 1), displayMode: false });
+          i = secondClose + 1;
+          continue;
+        }
+      }
+    }
+
+    // Bare `\sqrt{...}` or `\sqrt[n]{...}`
+    if (src.startsWith('\\sqrt', i) && (src[i + 5] === '{' || src[i + 5] === '[')) {
+      let openBrace = i + 5;
+      if (src[openBrace] === '[') {
+        const closeBracket = src.indexOf(']', openBrace + 1);
+        if (closeBracket !== -1 && src[closeBracket + 1] === '{') {
+          openBrace = closeBracket + 1;
+        }
+      }
+      if (src[openBrace] === '{') {
+        const closeBrace = findMatchingBrace(src, openBrace);
+        if (closeBrace !== -1) {
+          flush();
+          result.push({ type: 'math', value: src.slice(i, closeBrace + 1), displayMode: false });
+          i = closeBrace + 1;
+          continue;
+        }
+      }
+    }
+
+    // Bare Greek / symbol command (e.g. `\theta`, `\alpha`, `\pi`, `\approx`, `\times`)
+    if (src[i] === '\\') {
+      const rest = src.slice(i);
+      const symMatch = rest.match(BARE_GREEK_OR_SYMBOL_RE);
+      if (symMatch && symMatch.index === 0) {
+        flush();
+        result.push({ type: 'math', value: symMatch[0], displayMode: false });
+        i += symMatch[0].length;
+        continue;
+      }
+    }
+
+    buf += src[i];
+    i += 1;
+  }
+
+  flush();
+  return result;
+}
+
 /**
  * Parses mixed prose + LaTeX math (`$...$`, `$$...$$`, `\(...\)`, `\[...\]`)
  * and standalone chemistry notation (`\ce{...}`) into safe segments.
@@ -105,7 +222,7 @@ export function parseScienceSegments(input: string): ScienceSegment[] {
 
   const flushText = () => {
     if (textBuf) {
-      segments.push({ type: 'text', value: textBuf });
+      segments.push(...recoverBareLatexInTextSegment(textBuf));
       textBuf = '';
     }
   };

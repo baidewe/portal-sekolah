@@ -273,3 +273,49 @@ test('Regression Screenshot 1, 2, 3: pure numbers $3$, $20$, $1$ never swallow I
   const realBadLatex = detectBrokenFormulaIssues('Rumus salah $\\notarealcommand{123}$');
   assert.equal(realBadLatex.length > 0, true);
 });
+
+test('Regression New Screenshots: bare \\dfrac, stray \\text{}, bare \\theta, glued $3$, and duplicate 1. 1. numbering', () => {
+  // Glued inline $ in RPP Asesmen Awal
+  const glued = sanitizeScienceText(
+    'Sebutkan sisi di depan sudut $\\alpha$pada segitiga! Jika sisi tegak adalah$3$dan alas adalah$4$?'
+  );
+  assert.equal(glued.includes('$\\alpha$ pada'), true);
+  assert.equal(glued.includes('adalah $3$ dan'), true);
+  assert.equal(glued.includes('adalah $4$?'), true);
+
+  // Bare \dfrac{3}{5} = 0{,}6 outside $...$ in LKPD Kotak Bantuan
+  const bareFrac = 'Perbandingan depan dan miring adalah \\dfrac{3}{5} = 0{,}6.';
+  const segsFrac = parseScienceSegments(bareFrac);
+  assert.equal(
+    segsFrac.some((s) => s.type === 'math' && s.value === '\\dfrac{3}{5}'),
+    true
+  );
+  assert.equal(
+    segsFrac.some((s) => s.type === 'text' && s.value.includes('= 0,6.')),
+    true
+  );
+  const cleanFrac = sanitizeScienceText(bareFrac);
+  assert.equal(cleanFrac.includes('$\\dfrac{3}{5}$'), true);
+  assert.equal(cleanFrac.includes('0{,}6'), false);
+
+  // Stray \text{...} and bare \theta in LKPD Bagian C prose
+  const strayText =
+    'Berdasarkan tabel di Bagian B, perbandingan antara \\text{sisi depan} dan \\text{sisi miring} dinamakan \\text{sinus sudut } \\theta, yang dituliskan sebagai $\\sin \\theta = \\dfrac{\\text{sisi depan}}{\\dots}$.';
+  const cleanStray = sanitizeScienceText(strayText);
+  assert.equal(cleanStray.includes('perbandingan antara sisi depan dan sisi miring'), true);
+  assert.equal(cleanStray.includes('dinamakan sinus sudut  $\\theta$'), true);
+  assert.deepEqual(detectBrokenFormulaIssues(cleanStray), []);
+
+  // Leading "1. " stripped from LKPD aktivitasAtauSoal to prevent "1. 1."
+  const rpp = validateAndNormalizeStructuredRpp({}, sampleMeta);
+  const lkpd = validateAndNormalizeStructuredLkpd(
+    {
+      tahapanLkpd: [
+        { syncId: 'STAGE_3_ABSTRACT', aktivitasAtauSoal: ['1. Kalimat rumpang pertama', '2. Kalimat rumpang kedua'] },
+      ],
+    },
+    rpp
+  );
+  assert.equal(lkpd.tahapanLkpd[2].aktivitasAtauSoal[0], 'Kalimat rumpang pertama');
+  assert.equal(lkpd.tahapanLkpd[2].aktivitasAtauSoal[1], 'Kalimat rumpang kedua');
+});

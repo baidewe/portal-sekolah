@@ -983,7 +983,9 @@ export function validateAndNormalizeStructuredRpp(
           `Penilaian sumatif autentik Misi Dunia Nyata pada Bagian E menggunakan Rubrik Analitik 4 Level (batas tuntas: kriteria 3 - Baik / KKTP ${meta.kktp}).`
       ),
       contohSoalAtauTugas: Array.isArray(sanitizedRaw?.asesmen?.contohSoalAtauTugas)
-        ? sanitizedRaw.asesmen.contohSoalAtauTugas.map(String).filter(Boolean)
+        ? sanitizedRaw.asesmen.contohSoalAtauTugas
+            .map((s: any) => String(s).replace(/^\s*\d+\.\s+/, '').trim())
+            .filter(Boolean)
         : [`Analisislah satu permasalahan nyata terkait ${meta.topic}, jelaskan alasan keputusanmu, lalu tuliskan refleksi 1 kalimat.`],
       rubrikKktp,
     },

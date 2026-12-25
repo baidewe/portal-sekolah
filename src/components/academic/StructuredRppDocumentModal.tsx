@@ -594,19 +594,19 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
                 1. Identifikasi (Kesiapan Murid, Materi &amp; Dimensi Profil Lulusan)
               </h2>
               <div className="border border-slate-300 rounded-b p-3 text-xs space-y-2 leading-relaxed">
-                <p><strong>Kesiapan Murid:</strong> {rpp.identifikasi.kesiapanMurid}</p>
-                <p><strong>Asesmen Awal (Diagnostik):</strong> {rpp.identifikasi.asesmenAwal}</p>
+                <p><strong>Kesiapan Murid:</strong> <ScienceRichText text={rpp.identifikasi.kesiapanMurid} className="inline" /></p>
+                <p><strong>Asesmen Awal (Diagnostik):</strong> <ScienceRichText text={rpp.identifikasi.asesmenAwal} className="inline" /></p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5">
                   <div className="p-2 rounded bg-emerald-50/70 border border-emerald-200">
                     <span className="font-bold text-emerald-900 block">Tindak Lanjut (Sudah Siap &gt;60%):</span>
-                    <span className="text-slate-700">{rpp.identifikasi.tindakLanjutSiap}</span>
+                    <ScienceRichText text={rpp.identifikasi.tindakLanjutSiap} className="text-slate-700" />
                   </div>
                   <div className="p-2 rounded bg-amber-50/70 border border-amber-200">
                     <span className="font-bold text-amber-900 block">Tindak Lanjut (Belum Siap ≤60%):</span>
-                    <span className="text-slate-700">{rpp.identifikasi.tindakLanjutBelumSiap}</span>
+                    <ScienceRichText text={rpp.identifikasi.tindakLanjutBelumSiap} className="text-slate-700" />
                   </div>
                 </div>
-                <p><strong>Karakteristik Materi:</strong> {rpp.identifikasi.karakteristikMateri}</p>
+                <p><strong>Karakteristik Materi:</strong> <ScienceRichText text={rpp.identifikasi.karakteristikMateri} className="inline" /></p>
                 <div className="flex flex-wrap items-center gap-1.5 pt-1">
                   <span className="font-bold text-slate-800 mr-1">Dimensi Profil Lulusan (Permendikdasmen 10 &amp; 13/2025):</span>
                   {rpp.identifikasi.dimensiProfilLulusan.map((d, i) => (
@@ -651,19 +651,19 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
                   <div className="p-2 rounded border border-slate-200">
                     <strong className="text-slate-800 block">Praktik Pedagogis:</strong>
-                    <span>{rpp.desainPembelajaran.praktikPedagogis}</span>
+                    <ScienceRichText text={rpp.desainPembelajaran.praktikPedagogis} />
                   </div>
                   <div className="p-2 rounded border border-slate-200">
                     <strong className="text-slate-800 block">Kemitraan Pembelajaran:</strong>
-                    <span>{rpp.desainPembelajaran.kemitraanPembelajaran}</span>
+                    <ScienceRichText text={rpp.desainPembelajaran.kemitraanPembelajaran} />
                   </div>
                   <div className="p-2 rounded border border-slate-200">
                     <strong className="text-slate-800 block">Lingkungan Pembelajaran:</strong>
-                    <span>{rpp.desainPembelajaran.lingkunganPembelajaran}</span>
+                    <ScienceRichText text={rpp.desainPembelajaran.lingkunganPembelajaran} />
                   </div>
                   <div className="p-2 rounded border border-slate-200">
                     <strong className="text-slate-800 block">Pemanfaatan Digital:</strong>
-                    <span>{rpp.desainPembelajaran.pemanfaatanDigital}</span>
+                    <ScienceRichText text={rpp.desainPembelajaran.pemanfaatanDigital} />
                   </div>
                 </div>
               </div>
@@ -772,15 +772,15 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <div className="p-2 rounded bg-slate-50 border border-slate-200">
                     <strong className="block text-slate-800">Assessment as Learning</strong>
-                    <span>{rpp.asesmen.assessmentAsLearning}</span>
+                    <ScienceRichText text={rpp.asesmen.assessmentAsLearning} />
                   </div>
                   <div className="p-2 rounded bg-slate-50 border border-slate-200">
                     <strong className="block text-slate-800">Assessment for Learning</strong>
-                    <span>{rpp.asesmen.assessmentForLearning}</span>
+                    <ScienceRichText text={rpp.asesmen.assessmentForLearning} />
                   </div>
                   <div className="p-2 rounded bg-slate-50 border border-slate-200">
                     <strong className="block text-slate-800">Assessment of Learning</strong>
-                    <span>{rpp.asesmen.assessmentOfLearning}</span>
+                    <ScienceRichText text={rpp.asesmen.assessmentOfLearning} />
                   </div>
                 </div>
 
@@ -889,11 +889,11 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 avoid-break">
                   <div className="p-2 rounded border border-slate-200">
                     <strong className="block text-slate-800">Rencana Remedial:</strong>
-                    <span>{rpp.remedialPengayaan.remedial}</span>
+                    <ScienceRichText text={rpp.remedialPengayaan.remedial} />
                   </div>
                   <div className="p-2 rounded border border-slate-200">
                     <strong className="block text-slate-800">Rencana Pengayaan:</strong>
-                    <span>{rpp.remedialPengayaan.pengayaan}</span>
+                    <ScienceRichText text={rpp.remedialPengayaan.pengayaan} />
                   </div>
                 </div>
               </div>

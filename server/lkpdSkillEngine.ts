@@ -340,9 +340,11 @@ export function validateAndNormalizeStructuredLkpd(
       : [`Ikuti kegiatan ${canonical.displayLabelLkpd} sesuai arahan guru.`];
 
     let aktivitasAtauSoal = Array.isArray(src.aktivitasAtauSoal)
-      ? src.aktivitasAtauSoal.map(String).filter(Boolean)
+      ? src.aktivitasAtauSoal
+          .map((s: any) => String(s).replace(/^\s*\d+\.\s+/, '').trim())
+          .filter(Boolean)
       : rppStage?.aktivitasMurid?.length
-        ? rppStage.aktivitasMurid
+        ? rppStage.aktivitasMurid.map((s) => String(s).replace(/^\s*\d+\.\s+/, '').trim()).filter(Boolean)
         : [`Kerjakan aktivitas ${canonical.displayLabelLkpd} dengan cermat.`];
 
     // Enforce max 3 mini items on Bagian A (Pemanasan Cepat)
@@ -471,7 +473,9 @@ export function validateAndNormalizeStructuredLkpd(
   const kunciJawabanPerTahap: LkpdTeacherAnswerKeyItem[] = tahapanLkpd.map((st, idx) => {
     const srcKey = keyBySync.get(st.syncId) || rawKeys[idx] || {};
     const responses = Array.isArray(srcKey.kunciAtauContohRespon)
-      ? srcKey.kunciAtauContohRespon.map(String).filter(Boolean)
+      ? srcKey.kunciAtauContohRespon
+          .map((s: any) => String(s).replace(/^\s*\d+\.\s+/, '').trim())
+          .filter(Boolean)
       : ['Contoh respons kunci diselaraskan dengan aktivitas peserta didik pada bagian ini.'];
     return {
       syncId: st.syncId,
