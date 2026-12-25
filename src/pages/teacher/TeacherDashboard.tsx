@@ -8,7 +8,7 @@ import {
 import { collection, query, where, getDocs, addDoc, deleteDoc, doc, setDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import Papa from 'papaparse';
-import { Users, FileText, CheckSquare, Award, MessageSquare, AlertCircle, X, Edit2, Eye, Clock, FileDown, RefreshCw, Trash2, Key, Calendar, BookOpen, CheckCircle, Search, Upload, Link as LinkIcon, Sparkles, Copy, Printer, StickyNote, ShieldCheck, LayoutGrid, List } from 'lucide-react';
+import { Users, FileText, CheckSquare, Award, MessageSquare, AlertCircle, X, Edit2, Eye, Clock, FileDown, RefreshCw, Trash2, Key, Calendar, BookOpen, CheckCircle, Search, Upload, Link as LinkIcon, Sparkles, Copy, Printer, StickyNote, ShieldCheck, LayoutGrid, List, ChevronDown } from 'lucide-react';
 import KetersediaanPanel from './KetersediaanPanel';
 import TeacherToolsView from './TeacherToolsView';
 import PiketPanel from './PiketPanel';
@@ -49,6 +49,7 @@ export default function TeacherDashboard() {
   const { profile } = useAuth();
   const { isVirtualMode, vSchedules } = useVirtualMode();
   const [activeTab, setActiveTab] = useState('absensi');
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [frozen, setFrozen] = useState(false);
   const [homeroomClass, setHomeroomClass] = useState<string | null>(null);
 
@@ -109,6 +110,9 @@ export default function TeacherDashboard() {
     },
   ];
 
+  const activeTabItem =
+    tabGroups.flatMap((g) => g.items).find((t) => t.id === activeTab) || tabGroups[0].items[0];
+
   return (
     <div className="space-y-5 sm:space-y-6">
       <div className="bg-white rounded-xl border border-slate-200/80 p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -126,39 +130,74 @@ export default function TeacherDashboard() {
       <div className="bg-white rounded-xl border border-slate-200/80 overflow-hidden">
         <nav
           aria-label="Navigasi Dashboard Guru"
-          className="border-b border-slate-200/80 bg-[#F6F8F7]/70 p-4 sm:p-5 space-y-4"
+          className="border-b border-slate-200/80 bg-[#F6F8F7]/70 p-3 sm:p-4"
         >
-          {tabGroups.map((group) => (
-            <div key={group.title}>
-              <div className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold mb-2">
-                {group.title}
+          {/* Mobile Compact Active Menu Bar */}
+          <div className="md:hidden bg-white border border-slate-200/80 rounded-xl p-2.5 flex items-center justify-between gap-3 shadow-sm">
+            <div className="min-w-0">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                MENU AKTIF
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5">
-                {group.items.map((tab) => {
-                  const isActive = activeTab === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setActiveTab(tab.id)}
-                      className={`min-h-[48px] flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-left text-sm font-medium transition-all ${
-                        isActive
-                          ? 'bg-emerald-700 border-emerald-700 text-white shadow-sm'
-                          : 'bg-white border-slate-200/80 text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40'
-                      }`}
-                    >
-                      <span className={`shrink-0 ${isActive ? 'text-white' : 'text-slate-500'}`}>
-                        {tab.icon}
-                      </span>
-                      <span className="leading-tight">
-                        {tab.label}
-                      </span>
-                    </button>
-                  );
-                })}
+              <div className="flex items-center gap-2 text-sm font-semibold text-emerald-800 mt-0.5">
+                <span className="text-emerald-700 shrink-0">{activeTabItem.icon}</span>
+                <span className="truncate">{activeTabItem.label}</span>
               </div>
             </div>
-          ))}
+            <button
+              type="button"
+              onClick={() => setIsMobileMenuOpen((v) => !v)}
+              className="px-3 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-medium flex items-center gap-1.5 shrink-0 min-h-[38px] transition-colors"
+            >
+              <span>{isMobileMenuOpen ? 'Tutup' : 'Ganti Menu'}</span>
+              <ChevronDown
+                className={`w-4 h-4 transition-transform duration-200 ${
+                  isMobileMenuOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+          </div>
+
+          {/* Grouped Menu Grid (Collapsible on Mobile, Always Open on Desktop) */}
+          <div className={`${isMobileMenuOpen ? 'block mt-3' : 'hidden'} md:block space-y-3 sm:space-y-4`}>
+            {tabGroups.map((group) => (
+              <div key={group.title}>
+                <div className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold mb-1.5">
+                  {group.title}
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2 sm:gap-2.5">
+                  {group.items.map((tab, idx) => {
+                    const isActive = activeTab === tab.id;
+                    const isOddLastMobile =
+                      group.items.length % 2 === 1 && idx === group.items.length - 1;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveTab(tab.id);
+                          setIsMobileMenuOpen(false);
+                        }}
+                        className={`min-h-[44px] h-full flex items-center gap-2 px-3 py-2 rounded-xl border text-left text-[13px] leading-tight font-medium transition-all ${
+                          isOddLastMobile ? 'col-span-2 sm:col-span-1' : ''
+                        } ${
+                          isActive
+                            ? 'bg-emerald-700 border-emerald-700 text-white shadow-sm'
+                            : 'bg-white border-slate-200/80 text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40'
+                        }`}
+                      >
+                        <span className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-slate-500'}`}>
+                          {tab.icon}
+                        </span>
+                        <span className="leading-tight">
+                          {tab.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
         </nav>
 
         <div className="p-4 sm:p-6">
