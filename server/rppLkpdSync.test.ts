@@ -6,6 +6,10 @@ import {
   detectBrokenFormulaIssues,
 } from './scienceTextSanitizer';
 import {
+  parseScienceSegments,
+  renderLatexToHtml,
+} from '../src/components/shared/scienceMathParser';
+import {
   isScienceFormulaSubject,
   resolvePhaseCalibration,
   buildRppSkillPrompt,
@@ -213,4 +217,59 @@ test('Synced LKPD Engine v1.2-complete renders Bagian A-E formal labels, Pemanas
   assert.equal(lkpd.syncAudit.notOnlyMultipleChoice, true);
   assert.equal(lkpd.syncAudit.phaseCalibrationApplied, true);
   assert.equal(lkpd.syncAudit.formulaTextClean, true);
+});
+
+test('Regression Screenshot 1, 2, 3: pure numbers $3$, $20$, $1$ never swallow Indonesian prose & \\text{_____} renders cleanly in KaTeX', () => {
+  // Screenshot 1 — Kotak Bantuan
+  const ss1Hint =
+    'Segitiga 1: Sisi depan = $3$ cm, sisi samping = $4$ cm, sisi miring = $5$ cm. Perbandingan sisi depan terhadap sisi miring adalah $\\dfrac{3}{5} = 0{,}6$.';
+  const segs1 = parseScienceSegments(ss1Hint);
+  const mathSegs1 = segs1.filter((s) => s.type === 'math').map((s) => s.value);
+  assert.deepEqual(mathSegs1, ['3', '4', '5', '\\dfrac{3}{5} = 0{,}6']);
+  for (const m of mathSegs1) {
+    assert.equal(renderLatexToHtml(m, false).error, null);
+  }
+  assert.deepEqual(detectBrokenFormulaIssues(ss1Hint), []);
+
+  // Screenshot 1 — Bagian C (\text{_____} fill-in-the-blank inside fraction)
+  const ss1BlankRaw =
+    'Ditulis sebagai $\\sin \\theta = \\dfrac{\\text{sisi depan}}{\\text{_____}}$ dan $\\cos \\theta = \\dfrac{\\text{sisi samping}}{\\text{_____}}$.';
+  const ss1BlankClean = sanitizeScienceText(ss1BlankRaw);
+  assert.equal(ss1BlankClean.includes('\\underline{\\hspace{1.4cm}}'), true);
+  assert.deepEqual(detectBrokenFormulaIssues(ss1BlankClean), []);
+  for (const seg of parseScienceSegments(ss1BlankClean)) {
+    if (seg.type === 'math') {
+      const rendered = renderLatexToHtml(seg.value, seg.displayMode);
+      assert.equal(rendered.error, null);
+      assert.equal(rendered.html.includes('katex-error'), false);
+    }
+  }
+
+  // Screenshot 2 — Bagian E Misi Dunia Nyata ($20$ meter ... $30^\circ$)
+  const ss2 =
+    'Seorang arsitek ingin mengukur tinggi sebuah menara dari jarak mendatar sejauh $20$ meter dari pangkal menara. Jika sudut elevasi dari titik pengamat ke puncak menara tercatat sebesar $30^\\circ$ (diketahui $\\tan 30^\\circ \\approx 0{,}577$), berapakah perkiraan tinggi menara tersebut?';
+  const segs2 = parseScienceSegments(ss2);
+  const mathSegs2 = segs2.filter((s) => s.type === 'math').map((s) => s.value);
+  assert.deepEqual(mathSegs2, ['20', '30^\\circ', '\\tan 30^\\circ \\approx 0{,}577']);
+  assert.equal(
+    segs2.some((s) => s.type === 'text' && s.value.includes('meter dari pangkal menara')),
+    true
+  );
+  assert.deepEqual(detectBrokenFormulaIssues(ss2), []);
+
+  // Screenshot 3 — Bagian D no. 4 ($1$ inline)
+  const ss3 = 'Estimasi cepat: Apakah mungkin nilai $\\sin \\theta$ bernilai lebih besar dari $1$ dalam segitiga siku-siku?';
+  const mathSegs3 = parseScienceSegments(ss3).filter((s) => s.type === 'math').map((s) => s.value);
+  assert.deepEqual(mathSegs3, ['\\sin \\theta', '1']);
+  assert.deepEqual(detectBrokenFormulaIssues(ss3), []);
+
+  // Currency safety preserved
+  const currency1 = parseScienceSegments('Harga buku naik dari $100 menjadi $200 tahun ini.');
+  assert.equal(currency1.every((s) => s.type === 'text'), true);
+  const currency2 = parseScienceSegments('Diskon menarik $100-$150 khusus hari ini.');
+  assert.equal(currency2.every((s) => s.type === 'text'), true);
+
+  // Real KaTeX error is actually caught by detectBrokenFormulaIssues
+  const realBadLatex = detectBrokenFormulaIssues('Rumus salah $\\notarealcommand{123}$');
+  assert.equal(realBadLatex.length > 0, true);
 });

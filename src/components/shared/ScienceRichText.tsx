@@ -27,7 +27,7 @@ export const ScienceRichText: React.FC<ScienceRichTextProps> = ({ text, classNam
           return (
             <div
               key={idx}
-              className="my-1.5 overflow-x-auto overflow-y-hidden text-center"
+              className="my-2 overflow-x-auto overflow-y-hidden text-center py-0.5"
               dangerouslySetInnerHTML={{ __html: html }}
             />
           );
@@ -35,7 +35,7 @@ export const ScienceRichText: React.FC<ScienceRichTextProps> = ({ text, classNam
         return (
           <span
             key={idx}
-            className="inline-block align-middle mx-0.5 max-w-full overflow-x-auto"
+            className="inline align-baseline mx-0.5"
             dangerouslySetInnerHTML={{ __html: html }}
           />
         );
