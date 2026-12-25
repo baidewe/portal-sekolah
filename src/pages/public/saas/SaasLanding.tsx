@@ -24,51 +24,51 @@ export default function SaasLanding() {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-blue-600"></div>
+      <div className="min-h-screen flex items-center justify-center bg-[#F8FAF9]">
+        <div className="animate-spin rounded-full h-10 w-10 border-2 border-emerald-700 border-t-transparent"></div>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 flex flex-col font-sans text-gray-900">
+    <div className="min-h-screen bg-[#F8FAF9] flex flex-col font-sans text-slate-800 overflow-x-hidden">
       {/* Navbar */}
-      <header className="bg-white border-b border-gray-100 shadow-sm sticky top-0 z-50">
+      <header className="bg-white/95 backdrop-blur-sm border-b border-slate-200 sticky top-0 z-50">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex justify-between items-center h-16">
-            <div className="flex items-center space-x-2">
-              <div className="w-8 h-8 bg-blue-600 rounded-lg flex items-center justify-center">
-                <span className="text-white font-bold text-xl">E</span>
+            <div className="flex items-center space-x-2.5">
+              <div className="w-9 h-9 bg-emerald-700 rounded-lg flex items-center justify-center">
+                <span className="text-white font-bold text-lg">E</span>
               </div>
-              <span className="text-xl font-bold tracking-tight text-gray-900">
-                Edu<span className="text-blue-600">OS</span>
+              <span className="text-xl font-bold tracking-tight text-slate-800">
+                Edu<span className="text-emerald-700">OS</span>
               </span>
             </div>
-            <div className="hidden md:flex items-center space-x-8">
-              <a href="#perbandingan" className="text-sm font-medium text-gray-600 hover:text-blue-600 transition-colors">
+            <div className="hidden md:flex items-center space-x-7">
+              <a href="#perbandingan" className="text-sm font-medium text-slate-600 hover:text-emerald-700 transition-colors">
                 Bedanya EduOS
               </a>
-              <Link to="/demo" className="text-sm font-semibold text-emerald-700 hover:text-emerald-800 transition-colors inline-flex items-center gap-1">
+              <Link to="/demo" className="text-sm font-semibold text-emerald-700 hover:text-emerald-800 transition-colors inline-flex items-center gap-1.5">
                 <PlayCircle className="w-4 h-4" />
                 Demo Interaktif
               </Link>
-              <a href="#gratis" className="text-sm font-medium text-gray-600 hover:text-blue-600 transition-colors">
+              <a href="#gratis" className="text-sm font-medium text-slate-600 hover:text-emerald-700 transition-colors">
                 Gratis untuk Sekolah
               </a>
-              <a href="#mitra-iklan" className="text-sm font-medium text-gray-600 hover:text-blue-600 transition-colors">
+              <a href="#mitra-iklan" className="text-sm font-medium text-slate-600 hover:text-emerald-700 transition-colors">
                 Mitra & Pasang Iklan
               </a>
             </div>
-            <div className="flex items-center space-x-3">
-              <Link to="/activate" className="hidden sm:inline text-sm font-medium text-indigo-600 hover:text-indigo-800 transition-colors">
+            <div className="flex items-center space-x-2.5 sm:space-x-3">
+              <Link to="/activate" className="hidden sm:inline text-sm font-medium text-emerald-700 hover:text-emerald-800 transition-colors">
                 Aktivasi Kode
               </Link>
-              <Link to="/login" className="text-sm font-medium text-gray-600 hover:text-blue-600 transition-colors">
+              <Link to="/login" className="text-sm font-medium text-slate-600 hover:text-emerald-700 transition-colors px-2 py-1.5">
                 Masuk
               </Link>
               <Link
                 to="/subscribe"
-                className="text-sm font-semibold bg-blue-600 text-white px-4 py-2 rounded-full hover:bg-blue-700 transition-colors shadow-sm"
+                className="text-sm font-semibold bg-emerald-700 text-white px-4 py-2 rounded-lg hover:bg-emerald-800 transition-colors"
               >
                 Daftar Gratis
               </Link>
@@ -79,43 +79,43 @@ export default function SaasLanding() {
 
       {/* Hero Section */}
       <main className="flex-1">
-        <section className="relative overflow-hidden bg-white pt-20 pb-28">
+        <section className="relative overflow-hidden bg-white border-b border-slate-200 pt-14 pb-20 sm:pt-20 sm:pb-28">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
             <div className="text-center max-w-3xl mx-auto">
               <h1
-                className="text-4xl md:text-5xl lg:text-6xl font-extrabold tracking-tight text-gray-900 mb-6 leading-tight"
+                className="text-3xl sm:text-4xl md:text-5xl lg:text-6xl font-extrabold tracking-tight text-slate-800 mb-5 leading-tight"
                 dangerouslySetInnerHTML={{ __html: config.hero.headline }}
               />
-              <p className="text-lg md:text-xl text-gray-600 mb-10 leading-relaxed">
+              <p className="text-base sm:text-lg md:text-xl text-slate-600 mb-8 sm:mb-10 leading-relaxed">
                 {config.hero.subheadline}
               </p>
-              <div className="flex flex-col sm:flex-row flex-wrap items-center justify-center gap-3.5">
+              <div className="flex flex-col sm:flex-row flex-wrap items-center justify-center gap-3">
                 <Link
                   to="/demo"
-                  className="w-full sm:w-auto text-base font-semibold bg-emerald-600 text-white px-7 py-3.5 rounded-full hover:bg-emerald-700 transition-colors shadow-md shadow-emerald-600/20 inline-flex items-center justify-center gap-2"
+                  className="w-full sm:w-auto min-h-[44px] text-sm sm:text-base font-semibold bg-emerald-700 text-white px-7 py-3 rounded-lg hover:bg-emerald-800 transition-colors inline-flex items-center justify-center gap-2"
                 >
                   <PlayCircle className="w-5 h-5" />
                   Coba Demo Interaktif
                 </Link>
                 <Link
                   to={config.hero.ctaLink || '/subscribe'}
-                  className="w-full sm:w-auto text-base font-semibold bg-blue-600 text-white px-7 py-3.5 rounded-full hover:bg-blue-700 transition-colors shadow-md shadow-blue-500/20"
+                  className="w-full sm:w-auto min-h-[44px] text-sm sm:text-base font-semibold bg-white text-emerald-800 border border-emerald-200 px-7 py-3 rounded-lg hover:bg-emerald-50 transition-colors inline-flex items-center justify-center"
                 >
                   {config.hero.ctaText || 'Daftarkan Sekolah Gratis'}
                 </Link>
                 <button
                   type="button"
                   onClick={() => setShowSponsorModal(true)}
-                  className="w-full sm:w-auto text-base font-semibold bg-white text-indigo-700 px-6 py-3.5 rounded-full border border-indigo-200 hover:bg-indigo-50 transition-colors inline-flex items-center justify-center gap-2"
+                  className="w-full sm:w-auto min-h-[44px] text-sm sm:text-base font-medium bg-slate-50 text-slate-700 px-6 py-3 rounded-lg border border-slate-200 hover:bg-slate-100 transition-colors inline-flex items-center justify-center gap-2"
                 >
-                  <Megaphone className="w-4 h-4" />
+                  <Megaphone className="w-4 h-4 text-emerald-700" />
                   Mitra / Sponsor
                 </button>
               </div>
             </div>
           </div>
 
-          <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[800px] h-[800px] bg-blue-50 rounded-full blur-3xl opacity-50 -z-10"></div>
+          <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[700px] h-[700px] bg-emerald-50 rounded-full blur-3xl opacity-60 -z-10"></div>
         </section>
 
         {/* Comparison: Website Sekolah Biasa vs EduOS + Direct 3-Role Demo Launch */}

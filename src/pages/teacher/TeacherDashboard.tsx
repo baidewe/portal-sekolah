@@ -95,11 +95,11 @@ export default function TeacherDashboard() {
   ];
 
   return (
-    <div className="space-y-6">
-      <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+    <div className="space-y-5 sm:space-y-6">
+      <div className="bg-white rounded-xl shadow-none sm:shadow-sm border border-slate-200 p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h2 className="text-2xl font-bold text-gray-900 mb-1">Dashboard Guru</h2>
-          <p className="text-gray-500">Kelola kelas, absensi, materi, dan nilai siswa.</p>
+          <h2 className="text-xl sm:text-2xl font-bold text-slate-800 mb-1 tracking-tight">Dashboard Guru</h2>
+          <p className="text-slate-500 text-sm">Kelola kelas, presensi siswa, materi, dan nilai dengan rapi.</p>
         </div>
         <TeacherPersonalAiButton />
       </div>
@@ -108,17 +108,17 @@ export default function TeacherDashboard() {
 
       <TeacherTodaySummary profile={profile} frozen={frozen} onNavigateTab={setActiveTab} />
 
-      <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
-        <div className="border-b border-gray-200">
-          <nav className="flex -mb-px overflow-x-auto">
+      <div className="bg-white rounded-xl shadow-none sm:shadow-sm border border-slate-200 overflow-hidden">
+        <div className="border-b border-slate-200">
+          <nav className="flex -mb-px overflow-x-auto no-scrollbar">
             {tabs.map((tab) => (
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id)}
-                className={`whitespace-nowrap py-4 px-6 border-b-2 font-medium text-sm flex items-center space-x-2 transition-colors ${
+                className={`whitespace-nowrap py-3.5 px-4 sm:px-5 border-b-2 font-semibold text-sm flex items-center space-x-2 transition-colors ${
                   activeTab === tab.id
-                    ? 'border-blue-500 text-blue-600'
-                    : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
+                    ? 'border-emerald-700 text-emerald-800 bg-emerald-50/50'
+                    : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
                 }`}
               >
                 {tab.icon}
@@ -128,7 +128,7 @@ export default function TeacherDashboard() {
           </nav>
         </div>
 
-        <div className="p-6">
+        <div className="p-4 sm:p-6">
           {activeTab === 'absensi' && <AbsensiPanel profile={profile} frozen={frozen} />}
           {activeTab === 'interaksi' && <TeacherStudentEngagementPanel profile={profile} homeroomClass={homeroomClass} frozen={frozen} />}
           {activeTab === 'piket' && <PiketPanel profile={profile} frozen={frozen} />}
@@ -854,18 +854,18 @@ Sistem Administrasi Sekolah 🚀`;
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap justify-between items-center gap-3 mb-2 border-b border-gray-100 pb-4">
-        <h3 className="text-lg font-bold text-gray-900">Absensi &amp; Jurnal KBM (Otomatis)</h3>
-        <div className="inline-flex bg-gray-100 p-1 rounded-lg">
+      <div className="flex flex-wrap justify-between items-center gap-3 mb-2 border-b border-slate-100 pb-4">
+        <h3 className="text-lg font-bold text-slate-800">Absensi &amp; Jurnal KBM (Otomatis)</h3>
+        <div className="inline-flex bg-slate-100 p-1 rounded-lg">
           <button
             onClick={() => setAbsensiSubTab('form')}
-            className="px-3.5 py-1.5 rounded-md text-xs font-semibold bg-white text-blue-700 shadow-2xs"
+            className="px-3.5 py-2 rounded-md text-xs font-semibold bg-white text-emerald-800 shadow-2xs"
           >
             Isi Absensi &amp; Jurnal
           </button>
           <button
             onClick={() => setAbsensiSubTab('history')}
-            className="px-3.5 py-1.5 rounded-md text-xs font-semibold text-gray-600 hover:text-gray-900"
+            className="px-3.5 py-2 rounded-md text-xs font-semibold text-slate-600 hover:text-slate-900"
           >
             Riwayat Jurnal KBM Saya
           </button>
@@ -874,17 +874,17 @@ Sistem Administrasi Sekolah 🚀`;
 
       {quickNoteSavedMsg && (
         <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">
-          <CheckCircle className="w-4 h-4 text-emerald-600" />
+          <CheckCircle className="w-4 h-4 text-emerald-700" />
           <span>{quickNoteSavedMsg}</span>
         </div>
       )}
 
-      <div className="bg-indigo-50 border border-indigo-200 p-5 rounded-xl shadow-sm mb-6">
-        <h3 className="text-lg font-bold text-indigo-900 flex items-center mb-2">
-          <Clock className="w-5 h-5 mr-2" />
+      <div className="bg-emerald-50/70 border border-emerald-200 p-4 sm:p-5 rounded-xl mb-5">
+        <h3 className="text-base sm:text-lg font-bold text-emerald-950 flex items-center mb-1.5">
+          <Clock className="w-5 h-5 mr-2 text-emerald-700" />
           Jadwal Mengajar Anda Hari Ini
         </h3>
-        <p className="text-sm text-indigo-800 mb-4">
+        <p className="text-xs sm:text-sm text-emerald-800 mb-3.5">
           Sistem otomatis mengarahkan Anda ke kelas yang sesuai dengan jadwal kurikulum.
         </p>
         
@@ -1378,7 +1378,7 @@ Sistem Administrasi Sekolah 🚀`;
                           disabled={frozen}
                           onClick={() => setStudentStatus(student.uid, s.id)}
                           title={s.label}
-                          className={`py-1.5 rounded-md text-xs font-bold transition-colors disabled:opacity-60 ${
+                          className={`min-h-[36px] py-2 rounded-lg text-xs font-bold transition-colors disabled:opacity-60 ${
                             student.status === s.id ? s.activeBtn : s.idleBtn
                           }`}
                         >
@@ -1482,30 +1482,30 @@ Sistem Administrasi Sekolah 🚀`;
       )}
       
       {students.length > 0 && (
-        <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 p-4 shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.05)] z-10">
-          <div className="max-w-7xl mx-auto flex items-center justify-between">
-            <div className="hidden sm:block text-sm font-medium text-gray-500">
-              <span className="text-green-600 font-bold">{students.filter(s => s.status === 'H').length}</span> Hadir | 
-              <span className="text-yellow-600 font-bold ml-2">{students.filter(s => s.status === 'T').length}</span> Terlambat | 
-              <span className="text-purple-600 font-bold ml-2">{students.filter(s => s.status === 'S').length}</span> Sakit | 
-              <span className="text-blue-600 font-bold ml-2">{students.filter(s => s.status === 'I').length}</span> Izin | 
-              <span className="text-red-600 font-bold ml-2">{students.filter(s => s.status === 'A').length}</span> Alfa
+        <div className="fixed bottom-0 left-0 right-0 bg-white/95 backdrop-blur-sm border-t border-slate-200 px-4 py-3 sm:p-4 shadow-[0_-4px_10px_-2px_rgba(0,0,0,0.06)] z-20">
+          <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center justify-between sm:justify-start gap-x-3 gap-y-1 text-xs sm:text-sm font-medium text-slate-500">
+              <span><strong className="text-emerald-700">{students.filter(s => s.status === 'H').length}</strong> Hadir</span>
+              <span><strong className="text-amber-600">{students.filter(s => s.status === 'T').length}</strong> Telat</span>
+              <span><strong className="text-purple-600">{students.filter(s => s.status === 'S').length}</strong> Sakit</span>
+              <span><strong className="text-sky-600">{students.filter(s => s.status === 'I').length}</strong> Izin</span>
+              <span><strong className="text-rose-600">{students.filter(s => s.status === 'A').length}</strong> Alfa</span>
             </div>
             
-            <div className="flex w-full sm:w-auto items-center space-x-3">
+            <div className="flex w-full sm:w-auto items-center justify-end space-x-3">
               {status === 'success' && (
-                <span className="text-green-600 font-medium text-sm flex items-center">
+                <span className="text-emerald-700 font-semibold text-sm flex items-center">
                   <CheckSquare className="w-4 h-4 mr-1" />
                   Tersimpan
                 </span>
               )}
               {waNote && <span className="text-xs text-amber-700 max-w-xs truncate" title={waNote}>{waNote}</span>}
-              {status === 'error' && <span className="text-red-600 font-medium text-sm">Gagal Menyimpan</span>}
+              {status === 'error' && <span className="text-rose-600 font-semibold text-sm">Gagal Menyimpan</span>}
               <button
                 onClick={handleRequestSave}
                 disabled={isSubmitting || frozen}
-                className={`flex-1 sm:flex-none flex items-center justify-center px-6 py-2.5 rounded-xl text-white font-medium shadow-sm transition-all ${
-                  isSubmitting || frozen ? 'bg-blue-400 cursor-not-allowed' : 'bg-blue-600 hover:bg-blue-700 hover:shadow active:scale-95'
+                className={`flex-1 sm:flex-none min-h-[44px] flex items-center justify-center px-6 py-2.5 rounded-lg text-white text-sm font-semibold transition-all ${
+                  isSubmitting || frozen ? 'bg-emerald-400 cursor-not-allowed' : 'bg-emerald-700 hover:bg-emerald-800 active:scale-[0.99]'
                 }`}
               >
                 {isSubmitting ? (

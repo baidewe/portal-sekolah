@@ -324,22 +324,22 @@ export default function AdminDashboard() {
 
   return (
     <div className="space-y-6 flex flex-col">
-      <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
-        <div className="bg-gradient-to-r from-blue-700 to-indigo-800 p-6 md:p-8 text-white">
-          <h2 className="text-2xl md:text-3xl font-bold mb-2">Dashboard Kepala Sekolah</h2>
-          <p className="text-blue-100">Ringkasan aktivitas dan pengawasan seluruh elemen sekolah.</p>
+      <div className="bg-white rounded-xl shadow-none sm:shadow-sm border border-slate-200 overflow-hidden">
+        <div className="bg-gradient-to-r from-emerald-800 to-emerald-700 p-5 sm:p-7 text-white">
+          <h2 className="text-xl sm:text-2xl font-bold mb-1.5 tracking-tight">Dashboard Kepala Sekolah</h2>
+          <p className="text-emerald-100 text-sm">Ringkasan aktivitas dan pengawasan seluruh elemen sekolah.</p>
         </div>
-        <div className="flex border-b border-gray-100 bg-white overflow-x-auto">
+        <div className="flex border-b border-slate-200 bg-white overflow-x-auto no-scrollbar">
           <button 
             onClick={() => setActiveTab('overview')}
-            className={`px-6 py-4 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap ${activeTab === 'overview' ? 'border-blue-600 text-blue-700' : 'border-transparent text-gray-500 hover:text-gray-700 hover:bg-gray-50'}`}
+            className={`px-5 py-3.5 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap ${activeTab === 'overview' ? 'border-emerald-700 text-emerald-800 bg-emerald-50/40' : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'}`}
           >
             Overview
           </button>
           {hasModule('supervision') && (
           <button 
             onClick={() => setActiveTab('supervision')}
-            className={`px-6 py-4 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap ${activeTab === 'supervision' ? 'border-blue-600 text-blue-700' : 'border-transparent text-gray-500 hover:text-gray-700 hover:bg-gray-50'}`}
+            className={`px-5 py-3.5 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap ${activeTab === 'supervision' ? 'border-emerald-700 text-emerald-800 bg-emerald-50/40' : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'}`}
           >
             Supervisi
           </button>
@@ -347,7 +347,7 @@ export default function AdminDashboard() {
           {activeRole !== 'admission_staff' && (
           <button
             onClick={() => setActiveTab('legal')}
-            className={`px-6 py-4 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap flex items-center gap-2 ${activeTab === 'legal' ? 'border-blue-600 text-blue-700' : 'border-transparent text-gray-500 hover:text-gray-700 hover:bg-gray-50'}`}
+            className={`px-5 py-3.5 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap flex items-center gap-2 ${activeTab === 'legal' ? 'border-emerald-700 text-emerald-800 bg-emerald-50/40' : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'}`}
           >
             <ShieldCheck className="w-4 h-4" />
             <span>SK &amp; E-Sign Digital</span>
@@ -356,7 +356,7 @@ export default function AdminDashboard() {
           {hasPermission('admission:read') && hasModule('admission') && (
           <button 
             onClick={() => setActiveTab('admission')}
-            className={`px-6 py-4 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap ${activeTab === 'admission' ? 'border-blue-600 text-blue-700' : 'border-transparent text-gray-500 hover:text-gray-700 hover:bg-gray-50'}`}
+            className={`px-5 py-3.5 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap ${activeTab === 'admission' ? 'border-emerald-700 text-emerald-800 bg-emerald-50/40' : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'}`}
           >
             Dashboard PPDB
           </button>
@@ -364,7 +364,7 @@ export default function AdminDashboard() {
           {hasModule('website') && (
           <button 
             onClick={() => setActiveTab('website')}
-            className={`px-6 py-4 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap ${activeTab === 'website' ? 'border-blue-600 text-blue-700' : 'border-transparent text-gray-500 hover:text-gray-700 hover:bg-gray-50'}`}
+            className={`px-5 py-3.5 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap ${activeTab === 'website' ? 'border-emerald-700 text-emerald-800 bg-emerald-50/40' : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'}`}
           >
             Website / CMS
           </button>
@@ -388,11 +388,11 @@ export default function AdminDashboard() {
         <LegalDocumentsConsole mode="principal" />
       ) : (
       <>
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-        <StatCard title="Total Siswa" value={totalStudents.toString()} icon={<Users className="w-6 h-6 text-blue-500" />} />
-        <StatCard title="Total Guru" value={totalTeachers.toString()} icon={<BookOpen className="w-6 h-6 text-green-500" />} />
-        <StatCard title="Total Kelas" value={totalClasses.toString()} icon={<LayoutDashboard className="w-6 h-6 text-orange-500" />} />
-        <StatCard title="Total Pemasukan" value={`Rp ${financialTotal.toLocaleString('id-ID')}`} icon={<DollarSign className="w-6 h-6 text-emerald-500" />} />
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
+        <StatCard title="Total Siswa" value={totalStudents.toString()} icon={<Users className="w-5 h-5 text-emerald-700" />} />
+        <StatCard title="Total Guru" value={totalTeachers.toString()} icon={<BookOpen className="w-5 h-5 text-emerald-700" />} />
+        <StatCard title="Total Kelas" value={totalClasses.toString()} icon={<LayoutDashboard className="w-5 h-5 text-emerald-700" />} />
+        <StatCard title="Total Pemasukan" value={`Rp ${financialTotal.toLocaleString('id-ID')}`} icon={<DollarSign className="w-5 h-5 text-emerald-700" />} />
       </div>
 
       <PrincipalExecutiveHealthCard
@@ -402,33 +402,33 @@ export default function AdminDashboard() {
         onNavigateTab={(tab) => setActiveTab(tab as any)}
       />
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* Rekap Keuangan */}
-        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 flex flex-col max-h-[400px]">
-          <h3 className="text-lg font-bold text-gray-900 mb-4 flex items-center space-x-2">
-            <DollarSign className="w-5 h-5 text-emerald-600" />
+        <div className="bg-white rounded-xl shadow-none sm:shadow-sm border border-slate-200 p-5 sm:p-6 flex flex-col max-h-[400px]">
+          <h3 className="text-base sm:text-lg font-bold text-slate-800 mb-4 flex items-center space-x-2">
+            <DollarSign className="w-5 h-5 text-emerald-700" />
             <span>Riwayat Transaksi Terakhir</span>
           </h3>
-          <div className="flex-1 overflow-y-auto pr-2">
-            <div className="space-y-3">
+          <div className="flex-1 overflow-y-auto pr-1">
+            <div className="space-y-2.5">
               {approvedPayments.length > 0 ? (
                 approvedPayments.map((payment) => (
-                  <div key={payment.id} className="flex justify-between items-center p-3 border border-gray-100 rounded-xl bg-gray-50">
+                  <div key={payment.id} className="flex justify-between items-center p-3 border border-slate-200/80 rounded-xl bg-slate-50/70">
                     <div>
-                      <p className="font-semibold text-gray-900 text-sm">{payment.type || payment.title || 'Pembayaran'}</p>
-                      <p className="text-xs text-gray-500 mt-0.5">
+                      <p className="font-semibold text-slate-800 text-sm">{payment.type || payment.title || 'Pembayaran'}</p>
+                      <p className="text-xs text-slate-500 mt-0.5">
                         {payment.studentName || '-'} - {formatFlexibleDate(payment.createdAt)}
                       </p>
                     </div>
                     <div className="text-right">
-                      <span className="font-bold text-emerald-600 text-sm">
+                      <span className="font-bold text-emerald-700 text-sm">
                         +Rp {(Number(payment.amount) || 0).toLocaleString('id-ID')}
                       </span>
                     </div>
                   </div>
                 ))
               ) : (
-                <div className="text-center py-8 text-gray-500 text-sm">
+                <div className="text-center py-8 text-slate-500 text-sm">
                   Belum ada transaksi yang disetujui.
                 </div>
               )}
@@ -437,16 +437,16 @@ export default function AdminDashboard() {
         </div>
         
         {/* Pengumuman Sekolah */}
-        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 flex flex-col max-h-[400px]">
+        <div className="bg-white rounded-xl shadow-none sm:shadow-sm border border-slate-200 p-5 sm:p-6 flex flex-col max-h-[400px]">
           <div className="flex justify-between items-center mb-4">
-            <h3 className="text-lg font-bold text-gray-900 flex items-center space-x-2">
-              <Megaphone className="w-5 h-5 text-blue-600" />
+            <h3 className="text-base sm:text-lg font-bold text-slate-800 flex items-center space-x-2">
+              <Megaphone className="w-5 h-5 text-emerald-700" />
               <span>Pengumuman Sekolah</span>
             </h3>
             <button 
               type="button"
               onClick={() => setShowForm(!showForm)}
-              className="text-sm font-medium text-blue-600 hover:text-blue-800 bg-blue-50 px-3 py-1 rounded-md"
+              className="text-xs sm:text-sm font-semibold text-emerald-800 hover:bg-emerald-100 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-lg transition-colors"
             >
               {showForm ? 'Batal' : '+ Tambah'}
             </button>
@@ -458,22 +458,22 @@ export default function AdminDashboard() {
                 value={newAnnouncement}
                 onChange={(e) => setNewAnnouncement(e.target.value)}
                 placeholder="Tulis pengumuman..."
-                className="w-full border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500 mb-2 h-20 resize-none text-sm"
+                className="w-full border border-slate-200 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-700 mb-2 h-20 resize-none text-sm"
                 required
               />
               <button 
                 type="submit"
                 disabled={savingAnnouncement}
-                className="w-full bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-blue-700 transition-colors disabled:opacity-50"
+                className="w-full min-h-[40px] bg-emerald-700 text-white px-4 py-2 rounded-lg text-sm font-semibold hover:bg-emerald-800 transition-colors disabled:opacity-50"
               >
                 {savingAnnouncement ? 'Menyimpan...' : 'Kirim Pengumuman'}
               </button>
             </form>
           )}
 
-          <div className="flex-1 overflow-y-auto space-y-3 pr-2">
+          <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
             {announcements.length > 0 ? announcements.map(ann => (
-              <div key={ann.id} className="p-4 border border-blue-100 rounded-xl bg-blue-50/50 flex items-start justify-between gap-3">
+              <div key={ann.id} className="p-3.5 border border-emerald-200/70 rounded-xl bg-emerald-50/40 flex items-start justify-between gap-3">
                 <div>
                   <p className="text-sm text-gray-800 font-medium">{ann.text}</p>
                   <span className="text-xs text-gray-500 mt-1.5 block">{ann.date}</span>
@@ -797,13 +797,13 @@ export default function AdminDashboard() {
 
 function StatCard({ title, value, icon }: { title: string, value: string, icon: React.ReactNode }) {
   return (
-    <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100 flex items-center space-x-4 hover:shadow-md transition-shadow">
-      <div className="p-3 bg-gray-50 rounded-xl">
+    <div className="bg-white p-5 rounded-xl shadow-none sm:shadow-sm border border-slate-200 flex items-center space-x-4 hover:border-emerald-200 transition-colors">
+      <div className="p-3 bg-emerald-50 border border-emerald-100 rounded-lg">
         {icon}
       </div>
-      <div>
-        <p className="text-sm font-medium text-gray-500">{title}</p>
-        <h4 className="text-2xl font-bold text-gray-900">{value}</h4>
+      <div className="min-w-0">
+        <p className="text-xs sm:text-sm font-medium text-slate-500">{title}</p>
+        <h4 className="text-xl sm:text-2xl font-bold text-slate-800 truncate">{value}</h4>
       </div>
     </div>
   );

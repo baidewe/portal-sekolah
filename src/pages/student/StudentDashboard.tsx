@@ -81,30 +81,30 @@ export default function StudentDashboard() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 sm:space-y-6">
       <SchoolNotReadyBanner roleLabel="Siswa" />
-      <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
-        <div className="p-6 sm:p-8 bg-gradient-to-br from-blue-600 to-blue-800 text-white">
-          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
+      <div className="bg-white rounded-xl shadow-none sm:shadow-sm border border-slate-200 overflow-hidden">
+        <div className="p-5 sm:p-7 bg-gradient-to-br from-emerald-800 to-emerald-700 text-white">
+          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-5">
             <div>
-              <div className="flex items-center gap-3"><h2 className="text-2xl font-bold mb-1">Halo, {profile?.name || 'Siswa'}!</h2>{profile?.className && <span className="px-3 py-1 bg-white/20 text-white rounded-full text-sm font-semibold border border-white/30">Kelas {profile.className}</span>}</div>
-              <p className="text-blue-100">Selamat datang di portal pembelajaran.</p><button className="mt-3 flex items-center space-x-2 text-sm bg-white/10 hover:bg-white/20 transition-colors border border-white/20 rounded-lg px-3 py-1.5 backdrop-blur-sm" onClick={() => setShowIdCard(true)}><User className="w-4 h-4" /><span>Lihat Kartu Pelajar</span></button>
+              <div className="flex flex-wrap items-center gap-2.5"><h2 className="text-xl sm:text-2xl font-bold tracking-tight">Halo, {profile?.name || 'Siswa'}!</h2>{profile?.className && <span className="px-3 py-0.5 bg-white/15 text-white rounded-full text-xs sm:text-sm font-semibold border border-white/25">Kelas {profile.className}</span>}</div>
+              <p className="text-emerald-100 text-sm mt-1">Selamat datang di portal pembelajaran.</p><button className="mt-3 min-h-[40px] inline-flex items-center space-x-2 text-sm font-medium bg-white/15 hover:bg-white/25 transition-colors border border-white/25 rounded-lg px-3.5 py-2 backdrop-blur-sm" onClick={() => setShowIdCard(true)}><User className="w-4 h-4" /><span>Lihat Kartu Pelajar</span></button>
             </div>
-            <div className="bg-white/10 backdrop-blur-sm px-6 py-4 rounded-xl border border-white/20 text-center w-full sm:w-auto">
-              <div className="flex items-center justify-center space-x-2 text-blue-100 mb-1">
-                <Award className="w-5 h-5" />
-                <span className="text-sm font-medium uppercase tracking-wider">Total Poin</span>
+            <div className="bg-white/15 backdrop-blur-sm px-5 py-3.5 rounded-xl border border-white/20 text-center w-full sm:w-auto">
+              <div className="flex items-center justify-center space-x-2 text-emerald-100 mb-1">
+                <Award className="w-4 h-4" />
+                <span className="text-xs font-semibold uppercase tracking-wider">Total Poin</span>
               </div>
-              <div className="text-4xl font-extrabold">{profile?.points || 0}</div>
+              <div className="text-3xl sm:text-4xl font-extrabold">{profile?.points || 0}</div>
             </div>
           </div>
         </div>
-        <div className="flex border-t border-gray-100 overflow-x-auto">
+        <div className="flex border-t border-slate-200 overflow-x-auto no-scrollbar">
           {['dashboard', 'schedule', 'lms', 'engagement', 'payment', 'profile'].map(tab => (
             <button 
               key={tab}
               onClick={() => setActiveTab(tab as any)}
-              className={`flex-1 whitespace-nowrap px-4 py-4 text-center font-bold text-sm capitalize ${activeTab === tab ? 'text-blue-600 border-b-2 border-blue-600 bg-blue-50/50' : 'text-gray-500 hover:bg-gray-50'}`}
+              className={`flex-1 whitespace-nowrap px-4 py-3.5 text-center font-semibold text-sm capitalize transition-colors ${activeTab === tab ? 'text-emerald-800 border-b-2 border-emerald-700 bg-emerald-50/50' : 'text-slate-500 hover:text-slate-800 hover:bg-slate-50'}`}
             >
               {tab === 'dashboard'
                 ? 'Dashboard'

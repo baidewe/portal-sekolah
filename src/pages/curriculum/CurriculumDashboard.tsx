@@ -287,10 +287,10 @@ export default function CurriculumDashboard() {
   ];
 
   return (
-    <div className="space-y-6">
-      <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
-        <h2 className="text-2xl font-bold text-gray-900 mb-2">Dashboard Kurikulum</h2>
-        <p className="text-gray-500 text-sm">Pusat kendali struktur waktu, rombel, kalender, jadwal KBM, ujian, verifikasi Prota/Promes, dan basis pengetahuan AI sekolah.</p>
+    <div className="space-y-5 sm:space-y-6">
+      <div className="bg-white rounded-xl shadow-none sm:shadow-sm border border-slate-200 p-5 sm:p-6">
+        <h2 className="text-xl sm:text-2xl font-bold text-slate-800 mb-1.5 tracking-tight">Dashboard Kurikulum</h2>
+        <p className="text-slate-500 text-sm">Pusat kendali struktur waktu, rombel, kalender, jadwal KBM, ujian, verifikasi Prota/Promes, dan basis pengetahuan AI sekolah.</p>
       </div>
 
       {isReadOnly && (
@@ -308,17 +308,17 @@ export default function CurriculumDashboard() {
         supportedTabs={['waktu', 'master', 'kalender', 'siswa', 'guru', 'beban', 'otomatisasi', 'exam', 'prota_verif', 'ekskul_minat', 'supervisi', 'kb_kurikulum', 'rollover']}
       />
 
-      <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
-        <div className="border-b border-gray-200">
-          <nav className="flex -mb-px overflow-x-auto scrollbar-hide">
+      <div className="bg-white rounded-xl shadow-none sm:shadow-sm border border-slate-200 overflow-hidden">
+        <div className="border-b border-slate-200">
+          <nav className="flex -mb-px overflow-x-auto no-scrollbar">
             {tabs.map((tab) => (
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id)}
-                className={`whitespace-nowrap py-4 px-6 border-b-2 font-medium text-sm flex items-center space-x-2 transition-colors ${
+                className={`whitespace-nowrap py-3.5 px-4 sm:px-5 border-b-2 font-semibold text-sm flex items-center space-x-2 transition-colors ${
                   activeTab === tab.id
-                    ? 'border-blue-500 text-blue-600 bg-blue-50/50'
-                    : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
+                    ? 'border-emerald-700 text-emerald-800 bg-emerald-50/50'
+                    : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
                 }`}
               >
                 {tab.icon}
@@ -327,7 +327,7 @@ export default function CurriculumDashboard() {
             ))}
           </nav>
         </div>
-        <div className="p-6">
+        <div className="p-4 sm:p-6">
           {activeTab === 'waktu' && (
             <StrukturWaktuPanel 
               startTime={startTime} periodDuration={periodDuration} breakCount={breakCount}
@@ -469,11 +469,11 @@ function StrukturWaktuPanel({
 
   return (
     <div className="space-y-6">
-      <div className="flex justify-between items-center mb-4">
-        <h3 className="text-lg font-bold text-gray-900">Inisialisasi Jam Pelajaran</h3>
+      <div className="flex flex-wrap justify-between items-center gap-3 mb-4">
+        <h3 className="text-lg font-bold text-slate-800">Inisialisasi Jam Pelajaran</h3>
         <button 
           onClick={handleSave} disabled={saving || isReadOnly}
-          className="bg-blue-600 text-white px-4 py-2 rounded-lg font-medium hover:bg-blue-700 disabled:opacity-50"
+          className="min-h-[40px] bg-emerald-700 text-white px-4 py-2 rounded-lg text-sm font-semibold hover:bg-emerald-800 disabled:opacity-50 transition-colors"
         >
           {saving ? 'Menyimpan...' : 'Simpan Pengaturan'}
         </button>

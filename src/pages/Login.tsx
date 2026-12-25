@@ -58,7 +58,7 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
   const schoolDisplayName = tenantProfile
     ? (tenantProfile.shortName?.trim() || tenantProfile.schoolName || 'Portal Sekolah')
     : 'EduOS Platform';
-  const brandColor = tenantProfile?.primaryColor || '#2563eb';
+  const brandColor = tenantProfile?.primaryColor || '#047857';
 
   useEffect(() => {
     document.title = `Login — ${schoolDisplayName}`;
@@ -145,7 +145,7 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
   }, [user, profile, loading, tenantProfile]);
 
   if (loading) {
-    return <div className="min-h-screen flex items-center justify-center bg-gray-50"><div className="animate-spin h-8 w-8 border-4 border-blue-500 rounded-full border-t-transparent"></div></div>;
+    return <div className="min-h-screen flex items-center justify-center bg-[#F8FAF9]"><div className="animate-spin h-8 w-8 border-4 border-emerald-700 rounded-full border-t-transparent"></div></div>;
   }
 
   if (user && profile && !isMobileHandoffMode) {
@@ -232,12 +232,12 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-slate-50 via-white to-slate-100/80 flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-8">
+    <div className="min-h-screen bg-[#F8FAF9] flex flex-col justify-center py-8 sm:py-12 px-4 sm:px-6 lg:px-8">
       <div className="mx-auto w-full max-w-md">
         {/* School Identity Header (Cleanly separated from "Login") */}
         <div className="flex flex-col items-center text-center">
           {tenantProfile?.logoUrl ? (
-            <div className="h-20 w-20 rounded-2xl bg-white p-2.5 shadow-sm ring-1 ring-slate-200/80 flex items-center justify-center">
+            <div className="h-18 w-18 sm:h-20 sm:w-20 rounded-xl bg-white p-2.5 border border-slate-200 flex items-center justify-center">
               <img
                 src={tenantProfile.logoUrl}
                 alt={schoolDisplayName}
@@ -246,7 +246,7 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
             </div>
           ) : (
             <div
-              className="h-20 w-20 rounded-2xl shadow-md flex items-center justify-center"
+              className="h-18 w-18 sm:h-20 sm:w-20 rounded-xl flex items-center justify-center"
               style={{ backgroundColor: brandColor }}
             >
               <span className="text-white font-bold text-3xl">
@@ -256,23 +256,23 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
           )}
 
           <span
-            className="mt-5 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-[0.16em] bg-white border border-slate-200/80 shadow-2xs"
+            className="mt-4 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-[0.14em] bg-white border border-slate-200"
             style={{ color: brandColor }}
           >
             <ShieldCheck className="w-3.5 h-3.5" />
             {tenantProfile ? 'Portal Login Sekolah' : 'Portal Platform Admin'}
           </span>
 
-          <h1 className="mt-3 text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 leading-snug text-balance max-w-sm">
+          <h1 className="mt-3 text-xl sm:text-2xl font-bold tracking-tight text-slate-800 leading-snug text-balance max-w-sm">
             {schoolDisplayName}
           </h1>
         </div>
 
         {/* Elevated Login Card */}
-        <div className="mt-7 bg-white rounded-2xl shadow-xl shadow-slate-200/60 border border-slate-200/75 overflow-hidden">
-          <div className="h-1.5 w-full" style={{ backgroundColor: brandColor }} />
+        <div className="mt-6 bg-white rounded-xl shadow-none sm:shadow-sm border border-slate-200 overflow-hidden">
+          <div className="h-1 w-full" style={{ backgroundColor: brandColor }} />
 
-          <div className="p-7 sm:p-8 space-y-5">
+          <div className="p-6 sm:p-8 space-y-5">
             {handoffUiState !== 'inactive' && (
               <div className="rounded-xl bg-blue-50 border border-blue-200 p-4 text-center space-y-3">
                 <p className="text-xs font-bold text-blue-900">
@@ -419,7 +419,7 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
                     value={identifier}
                     onChange={(e) => setIdentifier(e.target.value)}
                     placeholder="nama@email.com atau NISN"
-                    className="w-full pl-10 pr-3.5 py-2.5 text-sm rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+                    className="w-full min-h-[42px] pl-10 pr-3.5 py-2.5 text-sm rounded-lg border border-slate-200 bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-700"
                   />
                 </div>
               </div>
@@ -437,12 +437,12 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Masukkan password Anda"
-                    className="w-full pl-10 pr-10 py-2.5 text-sm rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+                    className="w-full min-h-[42px] pl-10 pr-10 py-2.5 text-sm rounded-lg border border-slate-200 bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-700"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword((v) => !v)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1"
                     aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
                   >
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -454,7 +454,7 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
                 type="submit"
                 disabled={isLoggingIn || !identifier.trim() || !password}
                 style={{ backgroundColor: brandColor }}
-                className="w-full py-2.5 px-4 rounded-xl shadow-sm text-sm font-semibold text-white hover:opacity-95 active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed transition-all cursor-pointer"
+                className="w-full min-h-[42px] py-2.5 px-4 rounded-lg text-sm font-semibold text-white hover:opacity-95 active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed transition-all cursor-pointer"
               >
                 {isLoggingIn ? 'Memproses...' : 'Masuk'}
               </button>
@@ -477,10 +477,10 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
               type="button"
               onClick={handleLogin}
               disabled={isLoggingIn}
-              className={`w-full flex items-center justify-center gap-3 py-2.5 px-4 rounded-xl text-sm font-semibold text-slate-700 bg-white border hover:bg-slate-50 active:scale-[0.99] focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 disabled:opacity-50 disabled:cursor-not-allowed transition-all cursor-pointer ${
+              className={`w-full min-h-[42px] flex items-center justify-center gap-3 py-2.5 px-4 rounded-lg text-sm font-semibold text-slate-700 bg-white border hover:bg-slate-50 active:scale-[0.99] focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed transition-all cursor-pointer ${
                 errorCode === 'ALUMNI_GOOGLE_ONLY'
-                  ? 'border-amber-500 ring-2 ring-amber-400/50 shadow-md'
-                  : 'border-slate-300 shadow-2xs'
+                  ? 'border-amber-500 ring-2 ring-amber-400/50 shadow-sm'
+                  : 'border-slate-200'
               }`}
             >
               <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">

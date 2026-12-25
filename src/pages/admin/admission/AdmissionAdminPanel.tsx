@@ -10,27 +10,27 @@ export default function AdmissionAdminPanel() {
   return (
     <div className="space-y-6">
       <div className="flex justify-between items-center">
-        <h2 className="text-2xl font-bold text-gray-900">Dashboard PPDB (Panitia)</h2>
+        <h2 className="text-xl sm:text-2xl font-bold text-slate-800 tracking-tight">Dashboard PPDB (Panitia)</h2>
       </div>
 
-      <div className="border-b border-gray-200">
-        <nav className="-mb-px flex space-x-8">
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+        <nav className="flex overflow-x-auto no-scrollbar border-b border-slate-200">
           <button
             onClick={() => setActiveTab('dashboard')}
-            className={`py-4 px-1 border-b-2 font-medium text-sm ${
+            className={`whitespace-nowrap py-3.5 px-5 border-b-2 font-semibold text-sm transition-colors ${
               activeTab === 'dashboard'
-                ? 'border-blue-500 text-blue-600'
-                : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
+                ? 'border-emerald-700 text-emerald-800 bg-emerald-50/40'
+                : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
             }`}
           >
             Ringkasan
           </button>
           <button
             onClick={() => setActiveTab('list')}
-            className={`py-4 px-1 border-b-2 font-medium text-sm ${
+            className={`whitespace-nowrap py-3.5 px-5 border-b-2 font-semibold text-sm transition-colors ${
               activeTab === 'list'
-                ? 'border-blue-500 text-blue-600'
-                : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
+                ? 'border-emerald-700 text-emerald-800 bg-emerald-50/40'
+                : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
             }`}
           >
             Daftar Calon Siswa
@@ -38,10 +38,10 @@ export default function AdmissionAdminPanel() {
           <PermissionGuard permission="admission:select">
             <button
               onClick={() => setActiveTab('selection')}
-              className={`py-4 px-1 border-b-2 font-medium text-sm ${
+              className={`whitespace-nowrap py-3.5 px-5 border-b-2 font-semibold text-sm transition-colors ${
                 activeTab === 'selection'
-                  ? 'border-blue-500 text-blue-600'
-                  : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
+                  ? 'border-emerald-700 text-emerald-800 bg-emerald-50/40'
+                  : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
               }`}
             >
               Konfigurasi & Seleksi

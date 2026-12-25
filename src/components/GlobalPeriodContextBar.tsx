@@ -67,16 +67,16 @@ export default function GlobalPeriodContextBar() {
       )}
 
       {/* Main Bar inside Navbar (or just below it) */}
-      <div className={`border-b ${isViewingPast ? 'bg-amber-100/30 border-amber-200' : 'bg-white border-gray-200'} px-4 sm:px-6 lg:px-8 py-2 flex items-center justify-between`}>
-        <div className="flex items-center text-sm">
-          <Calendar className={`w-4 h-4 mr-2 ${isViewingPast ? 'text-amber-600' : 'text-blue-600'}`} />
-          <span className="text-gray-600 mr-2">Konteks Data:</span>
-          <span className={`font-bold ${isViewingPast ? 'text-amber-900' : 'text-gray-900'}`}>
+      <div className={`border-b ${isViewingPast ? 'bg-amber-50/70 border-amber-200' : 'bg-white border-slate-200'} px-4 sm:px-6 lg:px-8 py-2 flex flex-wrap items-center justify-between gap-2`}>
+        <div className="flex flex-wrap items-center text-xs sm:text-sm gap-y-1">
+          <Calendar className={`w-4 h-4 mr-2 flex-shrink-0 ${isViewingPast ? 'text-amber-600' : 'text-emerald-700'}`} />
+          <span className="text-slate-500 mr-1.5">Konteks Data:</span>
+          <span className={`font-semibold ${isViewingPast ? 'text-amber-900' : 'text-slate-800'}`}>
             TA {viewingYear.name} • Semester {viewingSemester.type}
           </span>
           {!isViewingPast && (
-             <span className="ml-3 inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-green-100 text-green-800">
-               <span className="w-1.5 h-1.5 bg-green-500 rounded-full mr-1.5"></span>
+             <span className="ml-2.5 inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
+               <span className="w-1.5 h-1.5 bg-emerald-600 rounded-full mr-1.5"></span>
                Sistem Aktif
              </span>
           )}
@@ -86,22 +86,22 @@ export default function GlobalPeriodContextBar() {
           <div className="relative">
             <button 
               onClick={() => setIsOpen(!isOpen)}
-              className="flex items-center text-sm font-medium text-gray-600 hover:text-gray-900 bg-white border border-gray-300 rounded-md px-3 py-1.5 shadow-sm"
+              className="flex items-center text-xs sm:text-sm font-medium text-slate-700 hover:text-emerald-800 bg-white border border-slate-200 hover:border-emerald-300 rounded-lg px-3 py-1.5 transition-colors"
             >
-              <Clock className="w-4 h-4 mr-2" />
+              <Clock className="w-3.5 h-3.5 mr-1.5 text-emerald-700" />
               Mesin Waktu
-              <ChevronDown className="w-4 h-4 ml-2" />
+              <ChevronDown className="w-3.5 h-3.5 ml-1.5 text-slate-400" />
             </button>
 
             {isOpen && (
-              <div className="absolute right-0 mt-1 w-64 bg-white rounded-lg shadow-lg border border-gray-200 py-2">
-                <div className="px-4 py-2 border-b border-gray-100">
-                  <p className="text-xs font-bold text-gray-500 uppercase tracking-wider">Pilih Konteks Waktu</p>
+              <div className="absolute right-0 mt-1.5 w-64 bg-white rounded-xl shadow-sm border border-slate-200 py-2 z-40">
+                <div className="px-4 py-2 border-b border-slate-100">
+                  <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Pilih Konteks Waktu</p>
                 </div>
                 <div className="max-h-64 overflow-y-auto">
                   {years.map(y => (
                     <div key={y.id} className="px-2 py-1">
-                      <div className="text-xs font-semibold text-gray-400 px-2 py-1">{y.name} {y.id === activeYear?.id && '(Aktif)'}</div>
+                      <div className="text-xs font-semibold text-slate-400 px-2 py-1">{y.name} {y.id === activeYear?.id && '(Aktif)'}</div>
                       {(semesters[y.id!] || []).map(s => (
                         <button
                           key={s.id}
@@ -109,10 +109,10 @@ export default function GlobalPeriodContextBar() {
                             setViewingContext(y, s);
                             setIsOpen(false);
                           }}
-                          className={`w-full text-left px-4 py-2 text-sm rounded-md transition-colors ${
+                          className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors ${
                             viewingSemester?.id === s.id 
-                              ? 'bg-blue-50 text-blue-700 font-bold' 
-                              : 'text-gray-700 hover:bg-gray-50'
+                              ? 'bg-emerald-50 text-emerald-800 font-semibold' 
+                              : 'text-slate-700 hover:bg-slate-50'
                           }`}
                         >
                           Semester {s.type} {s.state === 'ACTIVE' && '✨'} {s.state === 'ARCHIVED' && '🔒'}

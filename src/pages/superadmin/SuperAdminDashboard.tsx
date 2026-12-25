@@ -54,21 +54,21 @@ export default function SuperAdminDashboard() {
         supportedTabs={['users', 'settings', 'website', 'period', 'promotion', 'logs', 'database', 'tools']}
       />
 
-      <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6 space-y-4">
+      <div className="bg-white rounded-xl shadow-none sm:shadow-sm border border-slate-200 p-5 sm:p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h2 className="text-2xl font-bold text-gray-900 flex items-center gap-2">
-              <Shield className="w-6 h-6 text-blue-600" />
+            <h2 className="text-xl sm:text-2xl font-bold text-slate-800 flex items-center gap-2.5 tracking-tight">
+              <Shield className="w-6 h-6 text-emerald-700" />
               Dashboard Admin Sekolah
             </h2>
-            <p className="text-gray-500 mt-1 text-sm">Pusat kendali sekolah, manajemen pengguna, dan konfigurasi portal.</p>
+            <p className="text-slate-500 mt-1 text-sm">Pusat kendali sekolah, manajemen pengguna, dan konfigurasi portal.</p>
           </div>
           
           {/* VIRTUAL MODE TOGGLE */}
-          <div className="flex items-center space-x-3 bg-purple-50 px-4 py-2.5 rounded-xl border border-purple-200 self-start sm:self-auto">
+          <div className="flex items-center space-x-3 bg-slate-50 px-4 py-2.5 rounded-xl border border-slate-200 self-start sm:self-auto">
             <div className="flex flex-col text-right">
-              <span className="text-sm font-bold text-purple-900">Mode Virtual (Sandbox)</span>
-              <span className="text-xs text-purple-700">
+              <span className="text-sm font-bold text-slate-800">Mode Virtual (Sandbox)</span>
+              <span className="text-xs text-slate-500">
                 {isVirtualLoading
                   ? loadingProgress || 'Menyiapkan kloning Live...'
                   : isVirtualMode
@@ -79,7 +79,7 @@ export default function SuperAdminDashboard() {
                 <button
                   type="button"
                   onClick={() => window.dispatchEvent(new CustomEvent('open-virtual-persona-picker'))}
-                  className="mt-1 text-[11px] font-bold text-purple-700 hover:text-purple-900 underline text-right"
+                  className="mt-1 text-[11px] font-semibold text-emerald-700 hover:text-emerald-900 underline text-right"
                 >
                   Pilih Akun Uji Spesifik (Guru / Siswa / Wali) →
                 </button>
@@ -92,8 +92,8 @@ export default function SuperAdminDashboard() {
               disabled={isVirtualLoading}
               title="Aktifkan untuk mengkloning seluruh data sekolah ke memori browser dan uji coba bebas risiko"
               className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-                isVirtualMode ? 'bg-purple-600' : 'bg-gray-300'
-              } ${isVirtualLoading ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer z-10 hover:ring-2 hover:ring-purple-300 relative'}`}
+                isVirtualMode ? 'bg-emerald-700' : 'bg-slate-300'
+              } ${isVirtualLoading ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer z-10 hover:ring-2 hover:ring-emerald-300 relative'}`}
             >
               <span
                 className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
@@ -104,8 +104,8 @@ export default function SuperAdminDashboard() {
           </div>
         </div>
 
-        <div className="pt-3 border-t border-gray-100">
-          <div className="flex bg-gray-100 p-1 rounded-lg overflow-x-auto gap-1">
+        <div className="pt-3 border-t border-slate-100">
+          <div className="flex bg-slate-100 p-1 rounded-xl overflow-x-auto no-scrollbar gap-1">
             {[
               { id: 'users', icon: <Users className="w-4 h-4 mr-2" />, label: 'Pengguna' },
               { id: 'settings', icon: <Settings className="w-4 h-4 mr-2" />, label: 'Pengaturan' },
@@ -119,10 +119,10 @@ export default function SuperAdminDashboard() {
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id)}
-                className={`flex items-center px-4 py-2 rounded-md text-sm font-medium transition-colors whitespace-nowrap ${
+                className={`flex items-center min-h-[40px] px-4 py-2 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
                   activeTab === tab.id 
-                    ? 'bg-white text-blue-700 shadow-sm' 
-                    : 'text-gray-600 hover:text-gray-900 hover:bg-gray-200/70'
+                    ? 'bg-white text-emerald-800 font-semibold shadow-xs border border-slate-200/70' 
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
                 }`}
               >
                 {tab.icon}

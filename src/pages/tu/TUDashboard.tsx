@@ -20,82 +20,82 @@ export default function TUDashboard() {
   const [activeTab, setActiveTab] = useState<'overview' | 'letters' | 'legal' | 'templates' | 'students' | 'student_cards' | 'parents' | 'exam_print'>('overview');
 
   return (
-    <div className="max-w-7xl mx-auto space-y-6 pb-20">
-      <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
-        <div className="bg-gradient-to-r from-orange-600 to-orange-800 p-6 md:p-8">
+    <div className="max-w-7xl mx-auto space-y-5 sm:space-y-6 pb-20">
+      <div className="bg-white rounded-xl shadow-none sm:shadow-sm border border-slate-200 overflow-hidden">
+        <div className="bg-gradient-to-r from-emerald-800 to-emerald-700 p-5 sm:p-7">
           <div className="flex items-center space-x-4">
-            <div className="h-16 w-16 bg-white rounded-full flex items-center justify-center p-1 border-2 border-orange-200">
-              <Briefcase className="w-8 h-8 text-orange-600" />
+            <div className="h-14 w-14 sm:h-16 sm:w-16 bg-white/95 rounded-xl flex items-center justify-center p-2 border border-emerald-200 shrink-0">
+              <Briefcase className="w-7 h-7 sm:w-8 sm:h-8 text-emerald-700" />
             </div>
-            <div>
-              <h1 className="text-2xl md:text-3xl font-bold text-white mb-1">Tata Usaha (TU)</h1>
-              <p className="text-orange-100 text-sm md:text-base">
-                Manajemen Administrasi, Persuratan & Data Siswa {isSuperAdmin ? '(Mode Uji Coba Admin Sekolah)' : ''}
+            <div className="min-w-0">
+              <h1 className="text-xl sm:text-2xl font-bold text-white mb-1 tracking-tight">Tata Usaha (TU)</h1>
+              <p className="text-emerald-100 text-xs sm:text-sm">
+                Manajemen Administrasi, Persuratan &amp; Data Siswa {isSuperAdmin ? '(Mode Uji Coba Admin Sekolah)' : ''}
               </p>
             </div>
           </div>
         </div>
-        <div className="flex overflow-x-auto border-b border-gray-100 scrollbar-hide">
+        <div className="flex overflow-x-auto border-b border-slate-200 no-scrollbar">
           <button 
             onClick={() => setActiveTab('overview')}
-            className={`px-6 py-4 text-sm font-semibold whitespace-nowrap border-b-2 transition-colors flex items-center gap-2 ${
-              activeTab === 'overview' ? 'border-orange-600 text-orange-600' : 'border-transparent text-gray-500 hover:text-gray-700'
+            className={`px-4 sm:px-5 py-3.5 text-sm font-semibold whitespace-nowrap border-b-2 transition-colors flex items-center gap-2 ${
+              activeTab === 'overview' ? 'border-emerald-700 text-emerald-800 bg-emerald-50/40' : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
             }`}
           >
             Dashboard
           </button>
           <button 
             onClick={() => setActiveTab('students')}
-            className={`px-6 py-4 text-sm font-semibold whitespace-nowrap border-b-2 transition-colors flex items-center gap-2 ${
-              activeTab === 'students' ? 'border-orange-600 text-orange-600' : 'border-transparent text-gray-500 hover:text-gray-700'
+            className={`px-4 sm:px-5 py-3.5 text-sm font-semibold whitespace-nowrap border-b-2 transition-colors flex items-center gap-2 ${
+              activeTab === 'students' ? 'border-emerald-700 text-emerald-800 bg-emerald-50/40' : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
             }`}
           >
             Data Siswa &amp; Wali
           </button>
           <button 
             onClick={() => setActiveTab('student_cards')}
-            className={`px-6 py-4 text-sm font-semibold whitespace-nowrap border-b-2 transition-colors flex items-center gap-2 ${
-              activeTab === 'student_cards' ? 'border-orange-600 text-orange-600' : 'border-transparent text-gray-500 hover:text-gray-700'
+            className={`px-4 sm:px-5 py-3.5 text-sm font-semibold whitespace-nowrap border-b-2 transition-colors flex items-center gap-2 ${
+              activeTab === 'student_cards' ? 'border-emerald-700 text-emerald-800 bg-emerald-50/40' : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
             }`}
           >
             <CreditCard className="w-4 h-4" /> Kartu Pelajar
           </button>
           <button 
             onClick={() => setActiveTab('exam_print')}
-            className={`px-6 py-4 text-sm font-semibold whitespace-nowrap border-b-2 transition-colors flex items-center gap-2 ${
-              activeTab === 'exam_print' ? 'border-orange-600 text-orange-600' : 'border-transparent text-gray-500 hover:text-gray-700'
+            className={`px-4 sm:px-5 py-3.5 text-sm font-semibold whitespace-nowrap border-b-2 transition-colors flex items-center gap-2 ${
+              activeTab === 'exam_print' ? 'border-emerald-700 text-emerald-800 bg-emerald-50/40' : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
             }`}
           >
             <Printer className="w-4 h-4" /> Cetak Ujian
           </button>
           <button 
             onClick={() => setActiveTab('legal')}
-            className={`px-6 py-4 text-sm font-semibold whitespace-nowrap border-b-2 transition-colors flex items-center gap-2 ${
-              activeTab === 'legal' ? 'border-orange-600 text-orange-600' : 'border-transparent text-gray-500 hover:text-gray-700'
+            className={`px-4 sm:px-5 py-3.5 text-sm font-semibold whitespace-nowrap border-b-2 transition-colors flex items-center gap-2 ${
+              activeTab === 'legal' ? 'border-emerald-700 text-emerald-800 bg-emerald-50/40' : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
             }`}
           >
             <ShieldCheck className="w-4 h-4" /> Arsip Legal &amp; SK Guru
           </button>
           <button 
             onClick={() => setActiveTab('letters')}
-            className={`px-6 py-4 text-sm font-semibold whitespace-nowrap border-b-2 transition-colors flex items-center gap-2 ${
-              activeTab === 'letters' ? 'border-orange-600 text-orange-600' : 'border-transparent text-gray-500 hover:text-gray-700'
+            className={`px-4 sm:px-5 py-3.5 text-sm font-semibold whitespace-nowrap border-b-2 transition-colors flex items-center gap-2 ${
+              activeTab === 'letters' ? 'border-emerald-700 text-emerald-800 bg-emerald-50/40' : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
             }`}
           >
             Surat Keluar
           </button>
           <button 
             onClick={() => setActiveTab('templates')}
-            className={`px-6 py-4 text-sm font-semibold whitespace-nowrap border-b-2 transition-colors flex items-center gap-2 ${
-              activeTab === 'templates' ? 'border-orange-600 text-orange-600' : 'border-transparent text-gray-500 hover:text-gray-700'
+            className={`px-4 sm:px-5 py-3.5 text-sm font-semibold whitespace-nowrap border-b-2 transition-colors flex items-center gap-2 ${
+              activeTab === 'templates' ? 'border-emerald-700 text-emerald-800 bg-emerald-50/40' : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
             }`}
           >
             Template Surat
           </button>
           <button 
             onClick={() => setActiveTab('parents')}
-            className={`px-6 py-4 text-sm font-semibold whitespace-nowrap border-b-2 transition-colors flex items-center gap-2 ${
-              activeTab === 'parents' ? 'border-orange-600 text-orange-600' : 'border-transparent text-gray-500 hover:text-gray-700'
+            className={`px-4 sm:px-5 py-3.5 text-sm font-semibold whitespace-nowrap border-b-2 transition-colors flex items-center gap-2 ${
+              activeTab === 'parents' ? 'border-emerald-700 text-emerald-800 bg-emerald-50/40' : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
             }`}
           >
             Data Orang Tua

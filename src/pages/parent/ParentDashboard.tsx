@@ -307,30 +307,30 @@ export default function ParentDashboard() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 sm:space-y-6">
       <SchoolNotReadyBanner roleLabel="Orang Tua" />
       {/* HEADER SECTION */}
-      <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
-        <div className="p-6 sm:p-8 bg-gradient-to-br from-indigo-600 to-indigo-800 text-white">
-          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
+      <div className="bg-white rounded-xl shadow-none sm:shadow-sm border border-slate-200 overflow-hidden">
+        <div className="p-5 sm:p-7 bg-gradient-to-br from-emerald-800 to-emerald-700 text-white">
+          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-5">
             <div className="flex items-center gap-4">
-              <div className="h-16 w-16 rounded-full bg-white/20 flex items-center justify-center border-2 border-white/30 backdrop-blur-sm">
-                <Users className="h-8 w-8 text-white" />
+              <div className="h-14 w-14 sm:h-16 sm:w-16 rounded-xl bg-white/15 flex items-center justify-center border border-white/25 backdrop-blur-sm shrink-0">
+                <Users className="h-7 w-7 sm:h-8 sm:w-8 text-white" />
               </div>
               <div>
-                <h1 className="text-2xl font-bold">{profile?.displayName || 'Parent Dashboard'}</h1>
-                <p className="text-indigo-100 mt-1 flex items-center gap-2">
+                <h1 className="text-xl sm:text-2xl font-bold tracking-tight">{profile?.displayName || 'Portal Orang Tua'}</h1>
+                <p className="text-emerald-100 text-sm mt-1 flex items-center gap-2">
                   <span>Orang Tua / Wali</span>
-                  <span className="w-1 h-1 rounded-full bg-indigo-300"></span>
+                  <span className="w-1 h-1 rounded-full bg-emerald-300"></span>
                   <span>{linkedStudents.length} Anak Terhubung</span>
                 </p>
               </div>
             </div>
             
             <div className="flex items-center gap-3">
-              <button className="p-2 bg-white/10 hover:bg-white/20 rounded-lg transition-colors relative">
+              <button className="p-2.5 bg-white/15 hover:bg-white/25 rounded-lg transition-colors relative border border-white/20">
                 <Bell className="h-5 w-5" />
-                <span className="absolute top-1 right-1 w-2 h-2 bg-red-400 rounded-full border border-indigo-600"></span>
+                <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-rose-400 rounded-full border border-emerald-700"></span>
               </button>
             </div>
           </div>
@@ -358,33 +358,33 @@ export default function ParentDashboard() {
 
       {/* STUDENT SELECTOR */}
       {linkedStudents.length > 0 && (
-        <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 flex gap-4 overflow-x-auto">
+        <div className="bg-white p-3.5 sm:p-4 rounded-xl shadow-none sm:shadow-sm border border-slate-200 flex gap-3 overflow-x-auto no-scrollbar">
           {linkedStudents.map((link) => {
             const stuId = link.studentProfile?.userId || link.relation.studentId;
             return (
             <button
               key={stuId}
               onClick={() => setSelectedStudentId(stuId)}
-              className={`flex items-center gap-3 p-3 rounded-lg min-w-[200px] border transition-all ${
+              className={`flex items-center gap-3 p-3 rounded-xl min-w-[200px] border transition-all ${
                 selectedStudentId === stuId
-                  ? 'border-indigo-600 bg-indigo-50/50 ring-1 ring-indigo-600'
-                  : 'border-gray-200 hover:border-indigo-300 hover:bg-gray-50'
+                  ? 'border-emerald-700 bg-emerald-50/60 ring-1 ring-emerald-700'
+                  : 'border-slate-200 hover:border-emerald-300 hover:bg-slate-50'
               }`}
             >
-              <div className={`h-10 w-10 rounded-full flex items-center justify-center ${
-                selectedStudentId === stuId ? 'bg-indigo-600' : 'bg-gray-200'
+              <div className={`h-10 w-10 rounded-lg flex items-center justify-center shrink-0 ${
+                selectedStudentId === stuId ? 'bg-emerald-700' : 'bg-slate-100'
               }`}>
                 <GraduationCap className={`h-5 w-5 ${
-                  selectedStudentId === stuId ? 'text-white' : 'text-gray-500'
+                  selectedStudentId === stuId ? 'text-white' : 'text-slate-500'
                 }`} />
               </div>
-              <div className="text-left">
-                <p className={`font-semibold text-sm ${
-                   selectedStudentId === stuId ? 'text-indigo-900' : 'text-gray-700'
+              <div className="text-left min-w-0">
+                <p className={`font-semibold text-sm truncate ${
+                   selectedStudentId === stuId ? 'text-emerald-900' : 'text-slate-700'
                 }`}>
                   {link.studentProfile?.fullName || 'Nama Siswa'}
                 </p>
-                <p className="text-xs text-gray-500">
+                <p className="text-xs text-slate-500 truncate">
                   {link.studentProfile?.nis || '-'} • Kelas {link.studentProfile?.className || '-'}
                 </p>
               </div>
@@ -394,14 +394,14 @@ export default function ParentDashboard() {
           
           <button
             onClick={() => setShowAddStudent(true)}
-            className="flex items-center gap-3 p-3 rounded-lg min-w-[200px] border border-dashed border-gray-300 hover:border-indigo-400 hover:bg-indigo-50 transition-all text-indigo-600"
+            className="flex items-center gap-3 p-3 rounded-xl min-w-[190px] border border-dashed border-slate-300 hover:border-emerald-400 hover:bg-emerald-50/50 transition-all text-emerald-700"
           >
-            <div className="h-10 w-10 rounded-full flex items-center justify-center bg-indigo-100 text-indigo-600">
+            <div className="h-10 w-10 rounded-lg flex items-center justify-center bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
                <span className="text-xl font-bold">+</span>
             </div>
             <div className="text-left">
                <p className="font-semibold text-sm">Tambah Siswa</p>
-               <p className="text-xs text-gray-500">Pakai Kode Sambungan</p>
+               <p className="text-xs text-slate-500">Pakai Kode Sambungan</p>
             </div>
           </button>
         </div>
