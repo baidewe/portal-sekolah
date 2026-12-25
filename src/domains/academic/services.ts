@@ -6,10 +6,11 @@ import {
 } from './types';
 import { FirestoreRepository } from './repositories';
 import { GenericAcademicService } from './coreServices';
-import { Result } from '../../foundation/core/Result';
+import { Result, ok } from '../../foundation/core/Result';
 import { collection, deleteField, doc, writeBatch } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { buildReplaceSchedulesPlan, buildBulkClassNameTargets, sanitizeRestAreaItems } from './scheduleBatchUtils';
+import { mergeCurriculumConfig } from './curriculumConfigUtils';
 
 // Repositories
 const classesRepo = new FirestoreRepository<AcademicClass>('classes');
@@ -103,7 +104,21 @@ export const submitExamReportResult = (data: Partial<ExamReport>): Promise<Resul
 export const getMasterCurriculumConfig = async (): Promise<Result<AcademicConfig | null>> => {
   const activeYearRes = await periodContextService.getActiveAcademicYear();
   const yearId = activeYearRes.isSuccess && activeYearRes.getValue() ? activeYearRes.getValue()!.id! : 'master';
-  return curriculumDataService.getByIdResult(yearId);
+  if (yearId === 'master') {
+    return curriculumDataService.getByIdResult('master');
+  }
+  const [yearRes, masterRes] = await Promise.all([
+    curriculumDataService.getByIdResult(yearId),
+    curriculumDataService.getByIdResult('master'),
+  ]);
+  if (yearRes.isFailure && masterRes.isFailure) {
+    return yearRes;
+  }
+  const merged = mergeCurriculumConfig(
+    yearRes.isSuccess ? yearRes.getValue() : null,
+    masterRes.isSuccess ? masterRes.getValue() : null
+  );
+  return ok(merged);
 };
 export const getCurriculumConfig = (yearId: string): Promise<Result<AcademicConfig | null>> => curriculumDataService.getByIdResult(yearId);
 

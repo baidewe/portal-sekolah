@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import { RowDataPacket, PoolConnection } from 'mysql2/promise';
 import { getDbPool } from './db';
 import { getSessionUser, SessionUser } from './auth';
+import { handleDocumentWriteNotificationTrigger } from './pushService';
 
 // Collections that unauthenticated visitors may read (public website, PPDB landing, domain lookup)
 const PUBLIC_READ_COLLECTIONS = new Set([
@@ -1106,6 +1107,17 @@ export function createFirestoreRouter(): Router {
         [collectionPath, docId, tenantId, JSON.stringify(finalData), now, now]
       );
 
+      if (user) {
+        void handleDocumentWriteNotificationTrigger({
+          collectionPath,
+          docId,
+          action: existingObj ? 'write' : 'create',
+          finalData,
+          previousData: existingObj,
+          actorUid: user.uid,
+        }).catch((e) => console.warn('[push] set-doc trigger warning:', e?.message || e));
+      }
+
       res.json({ success: true, id: docId });
     } catch (error) {
       console.error('[db/set-doc] Error:', error);
@@ -1143,6 +1155,17 @@ export function createFirestoreRouter(): Router {
          VALUES (?, ?, ?, ?, ?, ?)`,
         [collectionPath, docId, tenantId, JSON.stringify(finalData), now, now]
       );
+
+      if (user) {
+        void handleDocumentWriteNotificationTrigger({
+          collectionPath,
+          docId,
+          action: 'create',
+          finalData,
+          previousData: null,
+          actorUid: user.uid,
+        }).catch((e) => console.warn('[push] add-doc trigger warning:', e?.message || e));
+      }
 
       res.json({ success: true, id: docId });
     } catch (error) {
@@ -1196,6 +1219,17 @@ export function createFirestoreRouter(): Router {
         'UPDATE app_documents SET tenant_id = ?, data = ?, updated_at = ? WHERE collection_path = ? AND doc_id = ?',
         [tenantId, JSON.stringify(finalData), now, collectionPath, docId]
       );
+
+      if (user) {
+        void handleDocumentWriteNotificationTrigger({
+          collectionPath,
+          docId,
+          action: 'write',
+          finalData,
+          previousData: existingObj,
+          actorUid: user.uid,
+        }).catch((e) => console.warn('[push] update-doc trigger warning:', e?.message || e));
+      }
 
       res.json({ success: true, id: docId });
     } catch (error) {

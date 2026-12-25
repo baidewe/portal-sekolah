@@ -1,11 +1,15 @@
 package id.eduos.portal
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.ActivityManager
 import android.app.DownloadManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
@@ -38,6 +42,9 @@ import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.ContextCompat
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import com.google.firebase.FirebaseApp
+import com.google.firebase.messaging.FirebaseMessaging
+import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
 
@@ -61,6 +68,19 @@ class MainActivity : AppCompatActivity() {
     private var activeSchoolUrl: String = ""
     private var activeSchoolHost: String = ""
     private var exambroSessionToken: String = ""
+    private var notifPermissionPrompted: Boolean = false
+
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
+
+    private val fcmTokenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val token = intent?.getStringExtra(EduOSMessagingService.EXTRA_FCM_TOKEN)?.trim().orEmpty()
+            if (token.isNotEmpty()) {
+                dispatchFcmTokenToWeb(token)
+            }
+        }
+    }
 
     @Volatile
     var isExambroActive: Boolean = false
@@ -108,7 +128,16 @@ class MainActivity : AppCompatActivity() {
         appVersionLabel = findViewById(R.id.appVersionLabel)
         offlineDetailText = findViewById(R.id.offlineDetailText)
 
-        appVersionLabel.text = "EduOS Universal v${BuildConfig.VERSION_NAME} · Siap Mode Ujian (Exambro)"
+        appVersionLabel.text = "EduOS Universal v${BuildConfig.VERSION_NAME} · Siap Mode Ujian & Notif Suara"
+
+        NotificationHelper.ensureChannels(this)
+        ContextCompat.registerReceiver(
+            this,
+            fcmTokenReceiver,
+            IntentFilter(EduOSMessagingService.ACTION_FCM_TOKEN_REFRESHED),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        initFcmTokenSafely()
 
         setupWebView()
         setupLauncherUi()
@@ -130,6 +159,61 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncomingIntent(intent)
+    }
+
+    override fun onDestroy() {
+        try {
+            unregisterReceiver(fcmTokenReceiver)
+        } catch (_: Exception) {
+            // ignore
+        }
+        super.onDestroy()
+    }
+
+    fun getCurrentFcmToken(): String {
+        return schoolStorage.getFcmToken()
+    }
+
+    fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (notifPermissionPrompted) return
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            notifPermissionPrompted = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    private fun initFcmTokenSafely() {
+        try {
+            if (FirebaseApp.getApps(this).isEmpty()) {
+                return
+            }
+            FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
+                val clean = token?.trim().orEmpty()
+                if (clean.isNotEmpty()) {
+                    schoolStorage.saveFcmToken(clean)
+                    dispatchFcmTokenToWeb(clean)
+                }
+            }
+        } catch (_: Exception) {
+            // Firebase google-services.json not bundled in this build; graceful in-app fallback remains active
+        }
+    }
+
+    private fun dispatchFcmTokenToWeb(token: String) {
+        val quoted = JSONObject.quote(token)
+        val js = "window.dispatchEvent(new CustomEvent('eduos-fcm-token', { detail: $quoted }));"
+        runOnUiThread {
+            try {
+                webView.evaluateJavascript(js, null)
+            } catch (_: Exception) {
+                // ignore when WebView not initialized yet
+            }
+        }
     }
 
     override fun onPause() {
@@ -268,6 +352,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleIncomingIntent(incoming: Intent?): Boolean {
+        val notifDeepLink = incoming?.getStringExtra(NotificationHelper.EXTRA_DEEP_LINK)?.trim().orEmpty()
+        if (notifDeepLink.isNotEmpty()) {
+            val savedOrigin = SchoolStorage.extractOrigin(activeSchoolUrl)
+                ?: SchoolStorage.extractOrigin(schoolStorage.getSavedSchoolUrl())
+            if (!savedOrigin.isNullOrEmpty()) {
+                val safePath = if (notifDeepLink.startsWith("/")) notifDeepLink else "/app"
+                if (activeSchoolUrl.isEmpty()) {
+                    activeSchoolUrl = savedOrigin
+                    activeSchoolHost = Uri.parse(savedOrigin).host?.lowercase().orEmpty()
+                }
+                showWebViewScreen()
+                loadWithAppHeaders("$savedOrigin$safePath")
+                return true
+            }
+        }
+
         val data: Uri = incoming?.data ?: return false
         if (data.scheme?.lowercase() != "eduos") return false
 

@@ -41,10 +41,21 @@ class SchoolStorage(context: Context) {
         return parsed
     }
 
+    fun getFcmToken(): String {
+        return prefs.getString(KEY_FCM_TOKEN, "")?.trim().orEmpty()
+    }
+
+    fun saveFcmToken(token: String) {
+        val cleaned = token.trim()
+        if (cleaned.isEmpty()) return
+        prefs.edit().putString(KEY_FCM_TOKEN, cleaned).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "eduos_portal_prefs"
         private const val KEY_ACTIVE_URL = "active_school_url"
         private const val KEY_RECENT_URLS = "recent_school_urls"
+        private const val KEY_FCM_TOKEN = "fcm_device_token"
 
         fun normalizeSchoolUrl(rawInput: String, preserveQuery: Boolean = false): String? {
             val cleaned = rawInput.trim().replace(" ", "")

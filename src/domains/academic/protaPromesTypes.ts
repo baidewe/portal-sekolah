@@ -2,6 +2,137 @@ import { computeLegalDocumentSha256 } from '../legal/legalDocumentService';
 
 export type ProtaSemesterKey = 'ganjil' | 'genap';
 
+export function resolveSemesterKeyFromMaster(
+  semester?: { type?: string; name?: string } | null
+): ProtaSemesterKey {
+  const raw = String(semester?.type || semester?.name || '')
+    .trim()
+    .toLowerCase();
+  return raw.includes('genap') ? 'genap' : 'ganjil';
+}
+
+export function formatSemesterDisplayName(
+  semester?: { type?: string; name?: string } | null
+): string {
+  const raw = String(semester?.type || semester?.name || '').trim();
+  if (!raw) return '';
+  if (raw.toLowerCase().includes('genap')) return 'Genap';
+  if (raw.toLowerCase().includes('ganjil')) return 'Ganjil';
+  return raw;
+}
+
+export interface ProtaChapterOption {
+  id: string;
+  title: string;
+  semester: ProtaSemesterKey | '';
+  targetJP: number;
+  meetings: number;
+  cpElement?: string;
+}
+
+/**
+ * Extracts all Prota/Promes chapters (Ganjil + Genap) from structured `chapters[]`
+ * with fallback to legacy `materials[]`, ordering the active Mesin Waktu semester first.
+ */
+export function extractProtaChapterOptions(
+  protaDocs: Array<Record<string, any>>,
+  activeSemesterKey: ProtaSemesterKey = 'ganjil'
+): ProtaChapterOption[] {
+  const collected: ProtaChapterOption[] = [];
+  const seen = new Set<string>();
+
+  for (const doc of protaDocs || []) {
+    if (!doc || typeof doc !== 'object') continue;
+    const legacyList = Array.isArray(doc.materials) ? doc.materials : [];
+    const legacyById = new Map<string, any>();
+    const legacyByTitle = new Map<string, any>();
+    for (const m of legacyList) {
+      if (m?.id) legacyById.set(String(m.id), m);
+      if (m?.title) legacyByTitle.set(String(m.title).trim().toLowerCase(), m);
+    }
+
+    const ganjilJpPerMeeting =
+      Number(doc.ganjilAvailableMeetings) > 0 && Number(doc.ganjilAvailableJP) > 0
+        ? Number(doc.ganjilAvailableJP) / Number(doc.ganjilAvailableMeetings)
+        : Math.max(1, Number(doc.jpPerWeek) || 2);
+    const genapJpPerMeeting =
+      Number(doc.genapAvailableMeetings) > 0 && Number(doc.genapAvailableJP) > 0
+        ? Number(doc.genapAvailableJP) / Number(doc.genapAvailableMeetings)
+        : Math.max(1, Number(doc.jpPerWeek) || 2);
+
+    if (Array.isArray(doc.chapters) && doc.chapters.length > 0) {
+      for (const ch of doc.chapters) {
+        const title = String(ch?.title || '').trim();
+        if (!title) continue;
+        const sem: ProtaSemesterKey =
+          String(ch?.semester || '').toLowerCase() === 'genap' ? 'genap' : 'ganjil';
+        const dedupKey = `${sem}::${title.toLowerCase()}`;
+        if (seen.has(dedupKey)) continue;
+        seen.add(dedupKey);
+
+        const tps = Array.isArray(ch?.tps) ? ch.tps : [];
+        const meetings = tps.reduce((sum: number, tp: any) => sum + Math.max(1, Number(tp?.meetings || 1)), 0);
+        const matchedLegacy = legacyById.get(String(ch?.id || '')) || legacyByTitle.get(title.toLowerCase());
+        const jpPerMeeting = sem === 'genap' ? genapJpPerMeeting : ganjilJpPerMeeting;
+        const targetJP =
+          matchedLegacy && Number(matchedLegacy.targetJP) > 0
+            ? Number(matchedLegacy.targetJP)
+            : Math.max(1, Math.round(meetings * jpPerMeeting));
+
+        collected.push({
+          id: String(ch?.id || `${doc.id}_${sem}_${title}`),
+          title,
+          semester: sem,
+          targetJP,
+          meetings,
+          cpElement: ch?.cpElement ? String(ch.cpElement) : undefined,
+        });
+      }
+    } else if (legacyList.length > 0) {
+      const inferredSem: ProtaSemesterKey | '' = String(doc.semesterName || doc.semesterId || '')
+        .toLowerCase()
+        .includes('genap')
+        ? 'genap'
+        : String(doc.semesterName || doc.semesterId || '')
+            .toLowerCase()
+            .includes('ganjil')
+          ? 'ganjil'
+          : '';
+      for (const m of legacyList) {
+        const title = String(m?.title || '').trim();
+        if (!title) continue;
+        const dedupKey = `${inferredSem}::${title.toLowerCase()}`;
+        if (seen.has(dedupKey)) continue;
+        seen.add(dedupKey);
+
+        collected.push({
+          id: String(m?.id || `${doc.id}_${title}`),
+          title,
+          semester: inferredSem,
+          targetJP: Number(m?.targetJP || 0),
+          meetings: Number(m?.meetings || 0),
+          cpElement: m?.cpElement ? String(m.cpElement) : undefined,
+        });
+      }
+    }
+  }
+
+  const semRank = (s: ProtaSemesterKey | '') => {
+    if (s === activeSemesterKey) return 0;
+    if (s === 'ganjil' || s === 'genap') return 1;
+    return 2;
+  };
+
+  return collected
+    .map((item, idx) => ({ item, idx }))
+    .sort((a, b) => {
+      const rankDiff = semRank(a.item.semester) - semRank(b.item.semester);
+      if (rankDiff !== 0) return rankDiff;
+      return a.idx - b.idx;
+    })
+    .map((x) => x.item);
+}
+
 export type ProtaApprovalStatus =
   | 'DRAFT'
   | 'SUBMITTED'

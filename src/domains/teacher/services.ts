@@ -222,32 +222,36 @@ export const submitPiketAttendanceResult = async (piketData: any) => {
   }
 };
 
-export const getCurriculumMasterResult = async () => {
+export const getCurriculumMasterResult = async (tenantId?: string) => {
   try {
     const { FirestoreRepository } = await import('./repositories');
+    const { resolveCurriculumDocsForReadiness } = await import('../onboarding/readinessUtils');
     const curriculumRepo = new FirestoreRepository<any>('curriculum_data');
 
-    // 1. Prefer active academic year curriculum config (where CurriculumDashboard saves classes, homeroomTeachers, piketTeachers, teachingLoads)
-    try {
-      const activeYearRes = await periodContextService.getActiveAcademicYear();
-      if (activeYearRes.isSuccess && activeYearRes.getValue()?.id) {
-        const yearData = await curriculumRepo.findById(activeYearRes.getValue()!.id);
-        if (yearData) return ok(yearData);
-      }
-    } catch {
-      // fall back to master
-    }
+    const [activeYearRes, allDocs] = await Promise.all([
+      periodContextService.getActiveAcademicYear().catch(() => null),
+      curriculumRepo.findAll(),
+    ]);
 
-    // 2. Fallback to 'master' doc
-    const masterData = await curriculumRepo.findById('master');
-    if (masterData) return ok(masterData);
+    const activeYearId =
+      activeYearRes && activeYearRes.isSuccess && activeYearRes.getValue()?.id
+        ? activeYearRes.getValue()!.id
+        : null;
 
-    // 3. Last fallback: any curriculum_data doc that contains classes or piketTeachers
-    const allDocs = await curriculumRepo.findAll();
-    const candidate = allDocs.find(
-      (d: any) => d.id !== 'academic_calendar' && (Array.isArray(d.classes) || Array.isArray(d.piketTeachers) || Array.isArray(d.homeroomTeachers))
+    const rawDocs = (allDocs || []).map((d: any) => ({
+      id: String(d.id || ''),
+      data: d as Record<string, any>,
+    }));
+
+    const { curriculumConfig } = resolveCurriculumDocsForReadiness(
+      rawDocs,
+      activeYearId,
+      tenantId || null,
     );
-    if (candidate) return ok(candidate);
+
+    if (curriculumConfig) {
+      return ok(curriculumConfig);
+    }
 
     return fail(ErrorCodes.NOT_FOUND);
   } catch (e) {

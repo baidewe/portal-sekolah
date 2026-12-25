@@ -1,0 +1,390 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  sanitizeScienceText,
+  deepSanitizeScienceObject,
+  detectBrokenFormulaIssues,
+} from './scienceTextSanitizer';
+import {
+  parseScienceSegments,
+  renderLatexToHtml,
+} from '../src/components/shared/scienceMathParser';
+import {
+  isScienceFormulaSubject,
+  resolvePhaseCalibration,
+  resolveSubjectDiscipline,
+  PPA2025_PEDAGOGICAL_MODELS,
+  buildRppSkillPrompt,
+  validateAndNormalizeStructuredRpp,
+  CANONICAL_SYNC_STAGES,
+  BuildRppPromptInput,
+} from './rppSkillEngine';
+import {
+  buildSyncedLkpdPrompt,
+  validateAndNormalizeStructuredLkpd,
+} from './lkpdSkillEngine';
+
+const sampleMeta: BuildRppPromptInput = {
+  groundingPromptText: 'Sekolah SMA Islam Diponegoro Wagir.',
+  verbatimCpText: 'Menyelesaikan masalah yang berkaitan dengan persamaan kuadrat.',
+  schoolName: 'SMA Islam Diponegoro Wagir',
+  teacherName: 'Bapak Romeo',
+  principalName: 'Kepala Sekolah',
+  subject: 'MAT WAJIB',
+  className: 'X',
+  phase: 'E',
+  semester: 'Genap',
+  academicYear: '2026/2027',
+  topic: 'Persamaan Kuadrat',
+  pertemuan: 1,
+  jpCount: 2,
+  jpMinutes: 45,
+  kktp: 75,
+  format: 'rpm_deep_learning',
+  pedagogicalModel: 'pbl',
+  classroomMode: 'proyektor_digital',
+  differentiationMode: 'heterogen_3_level',
+};
+
+test('resolvePhaseCalibration distinguishes Fase A-C, Fase D, and Fase E-F (SMA)', () => {
+  const sd = resolvePhaseCalibration('B');
+  assert.equal(sd.band, 'fase_A_to_C');
+  assert.equal(sd.mencongakMode, 'Aritmetika Dasar');
+
+  const smp = resolvePhaseCalibration('D');
+  assert.equal(smp.band, 'fase_D');
+  assert.equal(smp.mencongakMode, 'Transisi Aljabar dan Pola');
+
+  const sma = resolvePhaseCalibration('E');
+  assert.equal(sma.band, 'fase_E_to_F');
+  assert.equal(sma.mencongakMode, 'Rapid Intuition dan Estimasi');
+  assert.equal(sma.concreteType.includes('finansial'), true);
+});
+
+test('isScienceFormulaSubject recognizes abbreviated Math, Physics, Chemistry, and Biology', () => {
+  assert.equal(isScienceFormulaSubject('MAT WAJIB'), true);
+  assert.equal(isScienceFormulaSubject('MAT. LANJUT'), true);
+  assert.equal(isScienceFormulaSubject('Matematika'), true);
+  assert.equal(isScienceFormulaSubject('Fisika'), true);
+  assert.equal(isScienceFormulaSubject('Kimia'), true);
+  assert.equal(isScienceFormulaSubject('Biologi'), true);
+  assert.equal(isScienceFormulaSubject('IPA Terpadu'), true);
+  assert.equal(isScienceFormulaSubject('Bahasa Indonesia'), false);
+  assert.equal(isScienceFormulaSubject('Sejarah'), false);
+});
+
+test('sanitizeScienceText repairs JSON-eaten LaTeX control characters and over-escaped commands', () => {
+  const brokenMath = 'Rumus: $\x0crac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$ dan $2 \times 3 = 6$, sudut $\x08eta$, arah $\rightarrow$ serta $a \neq 0$.';
+  const fixed = sanitizeScienceText(brokenMath);
+  assert.equal(fixed.includes('\\frac'), true);
+  assert.equal(fixed.includes('\\times'), true);
+  assert.equal(fixed.includes('\\beta'), true);
+  assert.equal(fixed.includes('\\rightarrow'), true);
+  assert.equal(fixed.includes('\\neq'), true);
+  assert.deepEqual(detectBrokenFormulaIssues(fixed), []);
+
+  const bioChem = sanitizeScienceText('Fotosintesis: \\\\ce{6CO2 + 6H2O -> C6H12O6 + 6O2} dan \\ce H2O.');
+  assert.equal(bioChem.includes('\\ce{6CO2 + 6H2O -> C6H12O6 + 6O2}'), true);
+  assert.equal(bioChem.includes('\\ce{H2O}'), true);
+  assert.deepEqual(detectBrokenFormulaIssues(bioChem), []);
+});
+
+test('detectBrokenFormulaIssues flags unbalanced delimiters and braces', () => {
+  assert.equal(detectBrokenFormulaIssues('Nilai $x + 2 = 5 tanpa tutup').length > 0, true);
+  assert.equal(detectBrokenFormulaIssues('Pecahan $\\frac{1}{2$ rusak').length > 0, true);
+  assert.deepEqual(detectBrokenFormulaIssues('Harga buku Rp 50.000 atau $10 untuk impor.'), []);
+});
+
+test('deepSanitizeScienceObject recursively repairs nested objects and arrays', () => {
+  const input = {
+    a: 'Gaya $F = m \times a$',
+    nested: ['Pecahan $\x0crac{1}{2}$', { formula: '\\\\ce{2H2 + O2 -> 2H2O}' }],
+  };
+  const out = deepSanitizeScienceObject(input);
+  assert.equal(out.a, 'Gaya $F = m \\times a$');
+  assert.equal(out.nested[0], 'Pecahan $\\frac{1}{2}$');
+  assert.equal((out.nested[1] as any).formula, '\\ce{2H2 + O2 -> 2H2O}');
+});
+
+test('RPP Engine v1.2-complete embeds Phase Calibration, Guardrails, 15/25/20/15/25% timing, friendly Bagian A-E labels, EYD V + STEM', () => {
+  const prompt = buildRppSkillPrompt(sampleMeta);
+  assert.equal(prompt.includes('Rapid Intuition dan Estimasi'), true);
+  assert.equal(prompt.includes('GASING_01_NO_JARGON_FIRST'), true);
+  assert.equal(prompt.includes('SYNC_01_STRICT_MAPPING'), true);
+  assert.equal(prompt.includes('SYNC_ID_RENDERING'), true);
+  assert.equal(prompt.includes('EYD Edisi V'), true);
+  assert.equal(prompt.includes('MATEMATIKA, FISIKA, KIMIA, BIOLOGI'), true);
+
+  // Default timing when AI omits stages should follow 15/25/20/15/25 on 100 minutes = 15,25,20,15,25
+  const rpp100 = validateAndNormalizeStructuredRpp({}, { ...sampleMeta, jpCount: 2, jpMinutes: 50 });
+  assert.deepEqual(
+    rpp100.pengalamanBelajar.map((s) => s.durasiMenit),
+    [15, 25, 20, 15, 25]
+  );
+
+  const rpp = validateAndNormalizeStructuredRpp(
+    {
+      judulRpp: 'Persamaan Kuadrat Kontekstual',
+      desainPembelajaran: {
+        tujuanPembelajaran: ['Peserta didik mampu memodelkan persamaan kuadrat $ax^2 + bx + c = 0$.'],
+      },
+      pengalamanBelajar: [
+        { tahap: 'Pendahuluan', syncId: 'STAGE_1_GATE', durasiMenit: 14, aktivitasGuru: ['Cek prasyarat'], aktivitasMurid: ['Merespons'] },
+        { tahap: 'Memahami', syncId: 'STAGE_2_CONCRETE', durasiMenit: 22, aktivitasGuru: ['Eksplorasi pola'], aktivitasMurid: ['Mengamati pola'] },
+        { tahap: 'Mengaplikasi', syncId: 'STAGE_3_ABSTRACT', durasiMenit: 18, aktivitasGuru: ['Kenalkan rumus $\x0crac{-b}{2a}$'], aktivitasMurid: ['Berlatih'] },
+        { tahap: 'Merefleksi', syncId: 'STAGE_4_REFLEX', durasiMenit: 14, aktivitasGuru: ['Mencongak'], aktivitasMurid: ['Cek Mandiri'] },
+        { tahap: 'Penutup', syncId: 'STAGE_5_TRANSFER', durasiMenit: 22, aktivitasGuru: ['Misi Dunia Nyata'], aktivitasMurid: ['Menyelesaikan misi'] },
+      ],
+    },
+    sampleMeta
+  );
+
+  assert.equal(rpp.pedagogicalStyle, 'gasing_bbl_dl');
+  assert.equal(rpp.phaseCalibration?.band, 'fase_E_to_F');
+  assert.equal(rpp.pengalamanBelajar.length, 5);
+  assert.deepEqual(
+    rpp.pengalamanBelajar.map((s) => s.syncId),
+    CANONICAL_SYNC_STAGES.map((c) => c.syncId)
+  );
+  assert.deepEqual(
+    rpp.pengalamanBelajar.map((s) => s.syncLabel),
+    [
+      'Sinkron LKPD: Bagian A',
+      'Sinkron LKPD: Bagian B',
+      'Sinkron LKPD: Bagian C',
+      'Sinkron LKPD: Bagian D',
+      'Sinkron LKPD: Bagian E',
+    ]
+  );
+  assert.equal(rpp.pengalamanBelajar.reduce((acc, s) => acc + s.durasiMenit, 0), 90);
+  assert.equal(rpp.pengalamanBelajar[2].aktivitasGuru[0].includes('\\frac{-b}{2a}'), true);
+  assert.equal(rpp.observasiFormatif?.length, 4);
+  assert.equal(rpp.observasiFormatif?.[0].bagianLabel?.startsWith('Bagian A'), true);
+  assert.equal(rpp.asesmen.rubrikKktp.length, 3);
+  assert.equal(rpp.validationChecklist?.every((v) => v.passed), true);
+});
+
+test('Synced LKPD Engine v1.2-complete renders Bagian A-E formal labels, Pemanasan max 3, Tantangan 60 Detik, Refleksi 1 Kalimat, and clean audit', () => {
+  const rpp = validateAndNormalizeStructuredRpp(
+    {
+      judulRpp: 'Persamaan Kuadrat Kontekstual',
+      desainPembelajaran: {
+        tujuanPembelajaran: ['Peserta didik mampu memodelkan dan menyelesaikan persamaan kuadrat pada lintasan parabola.'],
+      },
+    },
+    sampleMeta
+  );
+
+  const lkpdPrompt = buildSyncedLkpdPrompt(rpp, 'Gunakan konteks olahraga basket');
+  assert.equal(lkpdPrompt.includes('SYNC_01_STRICT_MAPPING'), true);
+  assert.equal(lkpdPrompt.includes('Bagian A: Pemanasan Cepat'), true);
+  assert.equal(lkpdPrompt.includes('Bagian C: Temukan Polanya'), true);
+  assert.equal(lkpdPrompt.includes('Bagian D: Tantangan 60 Detik'), true);
+  assert.equal(lkpdPrompt.includes('Bagian E: Misi Dunia Nyata'), true);
+  assert.equal(lkpdPrompt.includes('EYD Edisi V'), true);
+
+  const lkpd = validateAndNormalizeStructuredLkpd(
+    {
+      judulLkpd: 'LKPD Persamaan Kuadrat Kontekstual',
+      tahapanLkpd: [
+        {
+          syncId: 'STAGE_1_GATE',
+          judulTahap: 'STAGE_1_GATE: Pemanasan Cepat',
+          aktivitasAtauSoal: ['Soal 1', 'Soal 2', 'Soal 3', 'Soal 4 berlebih harus dipotong'],
+        },
+        { syncId: 'STAGE_2_CONCRETE', aktivitasAtauSoal: ['Amati pola pertambahan luas taman pada tabel.'] },
+        { syncId: 'STAGE_3_ABSTRACT', aktivitasAtauSoal: ['Lengkapi: rumus akar adalah $x_{1,2} = \x0crac{-b \\pm \\sqrt{b^2-4ac}}{2a}$.'] },
+        { syncId: 'STAGE_4_REFLEX', aktivitasAtauSoal: ['Tentukan akar dari $x^2 - 9 = 0$ secara cepat!'] },
+        { syncId: 'STAGE_5_TRANSFER', aktivitasAtauSoal: ['Selesaikan kasus lintasan bola basket setinggi $h(t) = -5t^2 + 10t + 2$.'] },
+      ],
+    },
+    rpp
+  );
+
+  assert.deepEqual(lkpd.tujuanPembelajaran, rpp.desainPembelajaran.tujuanPembelajaran);
+  // Raw STAGE_1_GATE stripped & converted to friendly Bagian A..E
+  assert.equal(lkpd.tahapanLkpd[0].judulTahap.includes('STAGE_1_GATE'), false);
+  assert.equal(lkpd.tahapanLkpd[0].judulTahap.startsWith('Bagian A:'), true);
+  assert.equal(lkpd.tahapanLkpd[0].aktivitasAtauSoal.length, 3);
+  assert.equal(lkpd.tahapanLkpd[0].statusPemanasanChecklist, true);
+  assert.equal(lkpd.tahapanLkpd[3].compactQuickAnswerMode, true);
+  assert.ok(lkpd.tahapanLkpd[4].refleksiSatuKalimatPrompt);
+  assert.equal(lkpd.tahapanLkpd[2].aktivitasAtauSoal[0].includes('\\frac{-b'), true);
+  // All v1.2 syncAudit flags green
+  assert.equal(lkpd.syncAudit.allFiveSyncIdsPaired, true);
+  assert.equal(lkpd.syncAudit.timeAllocationMatchesRpp, true);
+  assert.equal(lkpd.syncAudit.formalFormulaDeferredToStage3, true);
+  assert.equal(lkpd.syncAudit.formativeSummativeSeparated, true);
+  assert.equal(lkpd.syncAudit.differentiationBoxesSynced, true);
+  assert.equal(lkpd.syncAudit.notOnlyMultipleChoice, true);
+  assert.equal(lkpd.syncAudit.phaseCalibrationApplied, true);
+  assert.equal(lkpd.syncAudit.formulaTextClean, true);
+});
+
+test('Regression Screenshot 1, 2, 3: pure numbers $3$, $20$, $1$ never swallow Indonesian prose & \\text{_____} renders cleanly in KaTeX', () => {
+  // Screenshot 1 — Kotak Bantuan
+  const ss1Hint =
+    'Segitiga 1: Sisi depan = $3$ cm, sisi samping = $4$ cm, sisi miring = $5$ cm. Perbandingan sisi depan terhadap sisi miring adalah $\\dfrac{3}{5} = 0{,}6$.';
+  const segs1 = parseScienceSegments(ss1Hint);
+  const mathSegs1 = segs1.filter((s) => s.type === 'math').map((s) => s.value);
+  assert.deepEqual(mathSegs1, ['3', '4', '5', '\\dfrac{3}{5} = 0{,}6']);
+  for (const m of mathSegs1) {
+    assert.equal(renderLatexToHtml(m, false).error, null);
+  }
+  assert.deepEqual(detectBrokenFormulaIssues(ss1Hint), []);
+
+  // Screenshot 1 — Bagian C (\text{_____} fill-in-the-blank inside fraction)
+  const ss1BlankRaw =
+    'Ditulis sebagai $\\sin \\theta = \\dfrac{\\text{sisi depan}}{\\text{_____}}$ dan $\\cos \\theta = \\dfrac{\\text{sisi samping}}{\\text{_____}}$.';
+  const ss1BlankClean = sanitizeScienceText(ss1BlankRaw);
+  assert.equal(ss1BlankClean.includes('\\underline{\\hspace{1.4cm}}'), true);
+  assert.deepEqual(detectBrokenFormulaIssues(ss1BlankClean), []);
+  for (const seg of parseScienceSegments(ss1BlankClean)) {
+    if (seg.type === 'math') {
+      const rendered = renderLatexToHtml(seg.value, seg.displayMode);
+      assert.equal(rendered.error, null);
+      assert.equal(rendered.html.includes('katex-error'), false);
+    }
+  }
+
+  // Screenshot 2 — Bagian E Misi Dunia Nyata ($20$ meter ... $30^\circ$)
+  const ss2 =
+    'Seorang arsitek ingin mengukur tinggi sebuah menara dari jarak mendatar sejauh $20$ meter dari pangkal menara. Jika sudut elevasi dari titik pengamat ke puncak menara tercatat sebesar $30^\\circ$ (diketahui $\\tan 30^\\circ \\approx 0{,}577$), berapakah perkiraan tinggi menara tersebut?';
+  const segs2 = parseScienceSegments(ss2);
+  const mathSegs2 = segs2.filter((s) => s.type === 'math').map((s) => s.value);
+  assert.deepEqual(mathSegs2, ['20', '30^\\circ', '\\tan 30^\\circ \\approx 0{,}577']);
+  assert.equal(
+    segs2.some((s) => s.type === 'text' && s.value.includes('meter dari pangkal menara')),
+    true
+  );
+  assert.deepEqual(detectBrokenFormulaIssues(ss2), []);
+
+  // Screenshot 3 — Bagian D no. 4 ($1$ inline)
+  const ss3 = 'Estimasi cepat: Apakah mungkin nilai $\\sin \\theta$ bernilai lebih besar dari $1$ dalam segitiga siku-siku?';
+  const mathSegs3 = parseScienceSegments(ss3).filter((s) => s.type === 'math').map((s) => s.value);
+  assert.deepEqual(mathSegs3, ['\\sin \\theta', '1']);
+  assert.deepEqual(detectBrokenFormulaIssues(ss3), []);
+
+  // Currency safety preserved
+  const currency1 = parseScienceSegments('Harga buku naik dari $100 menjadi $200 tahun ini.');
+  assert.equal(currency1.every((s) => s.type === 'text'), true);
+  const currency2 = parseScienceSegments('Diskon menarik $100-$150 khusus hari ini.');
+  assert.equal(currency2.every((s) => s.type === 'text'), true);
+
+  // Real KaTeX error is actually caught by detectBrokenFormulaIssues
+  const realBadLatex = detectBrokenFormulaIssues('Rumus salah $\\notarealcommand{123}$');
+  assert.equal(realBadLatex.length > 0, true);
+});
+
+test('Regression New Screenshots: bare \\dfrac, stray \\text{}, bare \\theta, glued $3$, and duplicate 1. 1. numbering', () => {
+  // Glued inline $ in RPP Asesmen Awal
+  const glued = sanitizeScienceText(
+    'Sebutkan sisi di depan sudut $\\alpha$pada segitiga! Jika sisi tegak adalah$3$dan alas adalah$4$?'
+  );
+  assert.equal(glued.includes('$\\alpha$ pada'), true);
+  assert.equal(glued.includes('adalah $3$ dan'), true);
+  assert.equal(glued.includes('adalah $4$?'), true);
+
+  // Bare \dfrac{3}{5} = 0{,}6 outside $...$ in LKPD Kotak Bantuan
+  const bareFrac = 'Perbandingan depan dan miring adalah \\dfrac{3}{5} = 0{,}6.';
+  const segsFrac = parseScienceSegments(bareFrac);
+  assert.equal(
+    segsFrac.some((s) => s.type === 'math' && s.value === '\\dfrac{3}{5}'),
+    true
+  );
+  assert.equal(
+    segsFrac.some((s) => s.type === 'text' && s.value.includes('= 0,6.')),
+    true
+  );
+  const cleanFrac = sanitizeScienceText(bareFrac);
+  assert.equal(cleanFrac.includes('$\\dfrac{3}{5}$'), true);
+  assert.equal(cleanFrac.includes('0{,}6'), false);
+
+  // Stray \text{...} and bare \theta in LKPD Bagian C prose
+  const strayText =
+    'Berdasarkan tabel di Bagian B, perbandingan antara \\text{sisi depan} dan \\text{sisi miring} dinamakan \\text{sinus sudut } \\theta, yang dituliskan sebagai $\\sin \\theta = \\dfrac{\\text{sisi depan}}{\\dots}$.';
+  const cleanStray = sanitizeScienceText(strayText);
+  assert.equal(cleanStray.includes('perbandingan antara sisi depan dan sisi miring'), true);
+  assert.equal(cleanStray.includes('dinamakan sinus sudut  $\\theta$'), true);
+  assert.deepEqual(detectBrokenFormulaIssues(cleanStray), []);
+
+  // Leading "1. " stripped from LKPD aktivitasAtauSoal to prevent "1. 1."
+  const rpp = validateAndNormalizeStructuredRpp({}, sampleMeta);
+  const lkpd = validateAndNormalizeStructuredLkpd(
+    {
+      tahapanLkpd: [
+        { syncId: 'STAGE_3_ABSTRACT', aktivitasAtauSoal: ['1. Kalimat rumpang pertama', '2. Kalimat rumpang kedua'] },
+      ],
+    },
+    rpp
+  );
+  assert.equal(lkpd.tahapanLkpd[2].aktivitasAtauSoal[0], 'Kalimat rumpang pertama');
+  assert.equal(lkpd.tahapanLkpd[2].aktivitasAtauSoal[1], 'Kalimat rumpang kedua');
+});
+
+test('PPA 2025 Rule Base: 8 official pedagogical models & Subject Discipline Adapters (Kimia Johnstone, Biologi Struktur-Fungsi, Fisika SI, Bahasa)', () => {
+  // All 8 official PPA 2025 models exist with Bagian A-E mappings
+  const modelKeys = Object.keys(PPA2025_PEDAGOGICAL_MODELS);
+  assert.deepEqual(modelKeys.sort(), [
+    'ctl_stem',
+    'discovery',
+    'game_based',
+    'genre_based',
+    'kolaboratif',
+    'pbl',
+    'pjbl',
+    'praktikum',
+  ]);
+
+  // Kimia: Segitiga Johnstone + IUPAC + K3
+  const chem = resolveSubjectDiscipline('Kimia');
+  assert.equal(chem.id, 'kimia');
+  assert.equal(chem.disciplinePromptRules.includes('Segitiga Johnstone'), true);
+  assert.equal(chem.disciplinePromptRules.includes('K3'), true);
+
+  // Biologi: Struktur-Fungsi + Rapid Association (no rigid hitung) + Binomial + Punnett + DNA monospace
+  const bio = resolveSubjectDiscipline('Biologi');
+  assert.equal(bio.id, 'biologi');
+  assert.equal(bio.stage4NameOverride.includes('Rapid Association'), true);
+  assert.equal(bio.disciplinePromptRules.includes('Punnett Square'), true);
+  assert.equal(bio.disciplinePromptRules.includes('*Homo sapiens*'), true);
+
+  // Fisika: Satuan SI, analisis dimensi, FBD, analisis galat
+  const phys = resolveSubjectDiscipline('Fisika');
+  assert.equal(phys.id, 'fisika');
+  assert.equal(phys.disciplinePromptRules.includes('analisis dimensi'), true);
+  assert.equal(phys.disciplinePromptRules.includes('Diagram Benda Bebas'), true);
+
+  // Bahasa: Genre-Based non-formula adapter
+  const lang = resolveSubjectDiscipline('BHS. INDONESIA');
+  assert.equal(lang.id, 'bahasa');
+  assert.equal(lang.isStemFormula, false);
+
+  // RPP prompt for Biologi + Praktikum embeds PPA 2025 core rules + Biologi adapter + Praktikum Bagian A-E mapping
+  const bioPrompt = buildRppSkillPrompt({
+    ...sampleMeta,
+    subject: 'Biologi',
+    topic: 'Fotosintesis',
+    pedagogicalModel: 'praktikum',
+  });
+  assert.equal(bioPrompt.includes('PPA 2025 Hal. 6'), true);
+  assert.equal(bioPrompt.includes('Rapid Association'), true);
+  assert.equal(bioPrompt.includes('Praktikum / Percobaan Ilmiah'), true);
+  assert.equal(bioPrompt.includes('[VISUAL_SPEC]'), true);
+});
+
+test('STEM Formatting v2.0-mipa: auto-fixes Unicode in LaTeX, Indonesian decimals 0,5 -> 0{,}5, and IUPAC ion order Fe^{+3} -> Fe^{3+}', () => {
+  const dirtyMipa =
+    'Kecepatan cahaya $3,0 × 10²\\ \\mathrm{m/s}$, suhu $25°\\mathrm{C}$, ion $\\mathrm{Fe^{+3}}$ dan $\\mathrm{SO_4^{-2}}$, kesetimbangan $\\mathrm{N_2(g)} + 3\\mathrm{H_2(g)} ⇌ 2\\mathrm{NH_3(g)}$, spesies *Oryza sativa*, sekuens `5\'-AUG-CGA-UAA-3\'`.';
+  const cleaned = sanitizeScienceText(dirtyMipa);
+  assert.equal(cleaned.includes('3{,}0 \\times 10^2'), true);
+  assert.equal(cleaned.includes('25^\\circ\\mathrm{C}'), true);
+  assert.equal(cleaned.includes('\\mathrm{Fe^{3+}}'), true);
+  assert.equal(cleaned.includes('\\mathrm{SO_4^{2-}}'), true);
+  assert.equal(cleaned.includes('\\rightleftharpoons'), true);
+  // Biology binomial italic & DNA monospace preserved intact outside math
+  assert.equal(cleaned.includes('*Oryza sativa*'), true);
+  assert.equal(cleaned.includes("`5'-AUG-CGA-UAA-3'`"), true);
+  // Compiles with 0 KaTeX errors!
+  assert.deepEqual(detectBrokenFormulaIssues(cleaned), []);
+});

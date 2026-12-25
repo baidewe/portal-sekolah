@@ -12,6 +12,8 @@ import { useVirtualMode } from '../../contexts/VirtualModeContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { usePeriod } from '../../contexts/PeriodContext';
 import { getCurriculumConfig, updateCurriculumConfig } from '../../domains/academic/services';
+import { mergeCurriculumConfig } from '../../domains/academic/curriculumConfigUtils';
+import { useOnboarding } from '../../contexts/OnboardingContext';
 import {
   reconcileRestAreaItems,
   sanitizeRestAreaItems,
@@ -71,6 +73,7 @@ export default function CurriculumDashboard() {
   const { profile, activeRole } = useAuth();
   const { activeTenant } = useTenant();
   const { viewingYear, viewingSemester, isReadOnly } = usePeriod();
+  const { syncReadiness } = useOnboarding();
   const activeYearId = viewingYear?.id || 'master';
   const tenantId = activeTenant?.id || '';
   const { isVirtualMode: isTestingMode, vMaster, setVMaster, vUsers, setVUsers, vSchedules, setVSchedules } = useVirtualMode();
@@ -170,18 +173,22 @@ export default function CurriculumDashboard() {
         let data: any = null;
         if (isTestingMode && vMaster) {
           data = vMaster;
+        } else if (activeYearId && activeYearId !== 'master') {
+          const [res, fallbackMaster] = await Promise.all([
+            getCurriculumConfig(activeYearId),
+            getCurriculumConfig('master'),
+          ]);
+          data = mergeCurriculumConfig(
+            res.isSuccess ? res.getValue() : null,
+            fallbackMaster.isSuccess ? fallbackMaster.getValue() : null,
+          );
         } else {
-          const res = await getCurriculumConfig(activeYearId);
-          if (res.isSuccess && res.getValue()) {
-            data = res.getValue();
+          const masterRes = await getMasterCurriculumConfig();
+          if (masterRes.isSuccess && masterRes.getValue()) {
+            data = masterRes.getValue();
           } else {
-            const masterRes = await getMasterCurriculumConfig();
-            if (masterRes.isSuccess && masterRes.getValue()) {
-              data = masterRes.getValue();
-            } else {
-              const fallbackMaster = await getCurriculumConfig('master');
-              if (fallbackMaster.isSuccess) data = fallbackMaster.getValue();
-            }
+            const fallbackMaster = await getCurriculumConfig('master');
+            if (fallbackMaster.isSuccess) data = fallbackMaster.getValue();
           }
         }
         
@@ -293,6 +300,7 @@ export default function CurriculumDashboard() {
           ? await updateCurriculumConfig(activeYearId, payload)
           : await updateMasterCurriculumConfig(payload);
       if (res.isFailure) throw new Error(res.getError());
+      void syncReadiness();
     } catch (error) {
       console.error("Error updating master data", error);
     }
@@ -2588,6 +2596,22 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
       });
       if (res.isFailure) throw new Error(res.getError());
       if (onScheduleRestAreaSaved) onScheduleRestAreaSaved(cleanRestArea);
+      // Broadcast schedule publication notification to teachers (non-blocking)
+      if (!isTestingMode && schedule.length > 0) {
+        void fetch('/api/notifications/schedule-published', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            tenantId: tenantId || 'default',
+            kind: 'kbm',
+            summary:
+              cleanRestArea.length === 0
+                ? `Jadwal KBM terbaru (${schedule.length} slot pelajaran) telah dipublikasikan oleh Waka Kurikulum.`
+                : `Jadwal KBM diperbarui (${schedule.length} slot tersusun). Silakan cek jadwal mengajar Anda.`,
+          }),
+        }).catch(() => null);
+      }
       alert(
         cleanRestArea.length > 0
           ? `Jadwal berhasil disimpan! (${cleanRestArea.length} mata pelajaran belum terdistribusi di Rest Area juga tersimpan dan dapat dilanjutkan kapan saja.)`
@@ -3050,7 +3074,7 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
           <div id="print-section" className="hidden print:block font-serif text-black bg-white min-h-screen text-[10px]">
             <div className="text-center mb-4">
               <h1 className="font-bold text-xl uppercase tracking-wider leading-tight">
-                Jadwal Pelajaran {viewingSemester?.name ? `Semester ${viewingSemester.name}` : 'Semester Aktif'}
+                Jadwal Pelajaran {(viewingSemester?.type || (viewingSemester as any)?.name) ? `Semester ${viewingSemester?.type || (viewingSemester as any)?.name}` : 'Semester Aktif'}
               </h1>
               <h2 className="font-bold text-xl uppercase tracking-wider leading-tight">
                 {(schoolProfile?.schoolName || 'PORTAL SEKOLAH').toUpperCase()}

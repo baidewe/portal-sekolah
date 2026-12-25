@@ -36,12 +36,32 @@ import {
 import { getAcademicCalendar, getExamSchedules, getAssessments, saveAssessment, saveGrade } from '../../domains/academic/services';
 import { isAcademicFrozen } from '../../domains/academic/freezeService';
 import { extractProtaTpOptions, computeStudentSubjectRaport } from '../../domains/academic/raportUtils';
+import {
+  resolveSemesterKeyFromMaster,
+  formatSemesterDisplayName,
+  extractProtaChapterOptions,
+} from '../../domains/academic/protaPromesTypes';
+import {
+  isDocInActiveAcademicYear,
+  isDocArchivedFromOtherYear,
+  filterTeacherDocsByArchiveScope,
+  extractArchivedYearOptions,
+  prepareStructuredRppForNewYear,
+  buildClonedDocForActiveYear,
+  type TeacherDocArchiveViewScope,
+  type TeacherDocRecord,
+  type TeacherDocSourceType,
+} from '../../domains/academic/teacherDocArchiveUtils';
+import { usePeriod } from '../../contexts/PeriodContext';
 import { useVirtualMode } from '../../contexts/VirtualModeContext';
 import SchoolNotReadyBanner from '../../components/onboarding/SchoolNotReadyBanner';
 import { useTenant } from '../../foundation/tenant/TenantContext';
 import StructuredRppDocumentModal, {
   StructuredRppDocumentClient,
 } from '../../components/academic/StructuredRppDocumentModal';
+import StructuredLkpdDocumentModal, {
+  StructuredLkpdDocumentClient,
+} from '../../components/academic/StructuredLkpdDocumentModal';
 import { loadSchoolLetterhead } from '../../domains/legal/legalDocumentService';
 import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
 
@@ -150,6 +170,8 @@ export default function TeacherDashboard() {
 
 function AbsensiPanel({ profile, frozen }: any) {
   const { activeTenant } = useTenant();
+  const { activeYear, viewingYear } = usePeriod();
+  const effectiveYearId = (viewingYear || activeYear)?.id || '';
   const { isVirtualMode, vSchedules } = useVirtualMode();
   const [absensiSubTab, setAbsensiSubTab] = useState<'form' | 'history'>('form');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -405,9 +427,10 @@ function AbsensiPanel({ profile, frozen }: any) {
       const scoped = (docRes.getValue() || [])
         .filter((d: any) => {
           const tenantOk = !d.tenantId || !activeTenant?.id || d.tenantId === activeTenant.id;
+          const yearOk = isDocInActiveAcademicYear(d, effectiveYearId || null);
           const clsOk = String(d.className || '').trim().toLowerCase() === normCls;
           const subjOk = String(d.subject || '').trim().toLowerCase() === normSubj;
-          return tenantOk && clsOk && subjOk;
+          return tenantOk && yearOk && clsOk && subjOk;
         })
         .map((d: any) => {
           const startP = Number(d.pertemuan) || 1;
@@ -1751,11 +1774,27 @@ Sistem Administrasi Sekolah 🚀`;
 }
 function MateriPanel({ profile, frozen }: any) {
   const { activeTenant } = useTenant();
+  const { activeYear, viewingYear, activeSemester, viewingSemester, isReadOnly } = usePeriod();
+  const effectiveYear = viewingYear || activeYear;
+  const effectiveSemester = viewingSemester || activeSemester;
+  const activeYearId = effectiveYear?.id || '';
+  const activeYearName = effectiveYear?.name || '';
+  const activeSemesterId = effectiveSemester?.id || '';
+  const activeSemKey = resolveSemesterKeyFromMaster(effectiveSemester as any);
+  const activeSemesterName =
+    formatSemesterDisplayName(effectiveSemester as any) ||
+    (activeSemKey === 'genap' ? 'Genap' : 'Ganjil');
+  const isPeriodLocked = Boolean(frozen || isReadOnly);
   const { isVirtualMode, vSchedules } = useVirtualMode();
   const [showForm, setShowForm] = useState(false);
-  const [documents, setDocuments] = useState<{ pertemuan: string; pertemuanAkhir?: string; jenis: string; judul: string; link: string; fileName?: string; fileUrl?: string; id: string; teacherId?: string; className?: string; subject?: string }[]>([]);
+  const [documents, setDocuments] = useState<TeacherDocRecord[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [isUploading, setIsUploading] = useState(false);
+  const [archiveScope, setArchiveScope] = useState<TeacherDocArchiveViewScope>('active');
+  const [archiveYearFilter, setArchiveYearFilter] = useState('');
+  const [cloningDocId, setCloningDocId] = useState<string | null>(null);
+  const [reusingFromDoc, setReusingFromDoc] = useState<{ id: string; academicYearName?: string } | null>(null);
+  const [pendingDocSourceType, setPendingDocSourceType] = useState<TeacherDocSourceType | null>(null);
 
   const [pertemuan, setPertemuan] = useState('1');
   const [pertemuanAkhir, setPertemuanAkhir] = useState('1');
@@ -1777,9 +1816,12 @@ function MateriPanel({ profile, frozen }: any) {
   const [allMyPromes, setAllMyPromes] = useState<any[]>([]);
   const [selectedPromesChapter, setSelectedPromesChapter] = useState<{ title: string; targetJP: number } | null>(null);
 
-  // RPP Specialist Skill Engine state (PPA Revisi 2025 + Verbatim BSKAP 046/2025)
+  // RPP Specialist Skill Engine state (Default: GASING × BBL × Deep Learning + PPA 2025 + Verbatim BSKAP 046/2025)
+  const [rppStyle, setRppStyle] = useState<'gasing_bbl_dl' | 'ppa_standard'>('gasing_bbl_dl');
   const [rppFormat, setRppFormat] = useState<'rpm_deep_learning' | 'rpp_ringkas'>('rpm_deep_learning');
-  const [rppModel, setRppModel] = useState<'pbl' | 'pjbl' | 'discovery' | 'praktikum' | 'kolaboratif'>('pbl');
+  const [rppModel, setRppModel] = useState<
+    'pbl' | 'pjbl' | 'discovery' | 'praktikum' | 'kolaboratif' | 'ctl_stem' | 'game_based' | 'genre_based'
+  >('pbl');
   const [rppFacility, setRppFacility] = useState<'offline_papan' | 'proyektor_digital' | 'lab_praktik'>('proyektor_digital');
   const [rppDiff, setRppDiff] = useState<'heterogen_3_level' | 'reguler'>('heterogen_3_level');
   const [rppJpCount, setRppJpCount] = useState<number>(2);
@@ -1788,6 +1830,12 @@ function MateriPanel({ profile, frozen }: any) {
   const [structuredRpp, setStructuredRpp] = useState<StructuredRppDocumentClient | null>(null);
   const [structuredRppModel, setStructuredRppModel] = useState<string>('');
   const [showRppModal, setShowRppModal] = useState(false);
+  const [structuredLkpd, setStructuredLkpd] = useState<StructuredLkpdDocumentClient | null>(null);
+  const [structuredLkpdModel, setStructuredLkpdModel] = useState<string>('');
+  const [structuredLkpdSourceDocId, setStructuredLkpdSourceDocId] = useState<string | null>(null);
+  const [showLkpdModal, setShowLkpdModal] = useState(false);
+  const [generatingSyncedLkpd, setGeneratingSyncedLkpd] = useState(false);
+  const [savingLkpdArchive, setSavingLkpdArchive] = useState(false);
   const [schoolLetterhead, setSchoolLetterhead] = useState<SchoolLetterheadInfo | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -1817,7 +1865,10 @@ function MateriPanel({ profile, frozen }: any) {
             topic: judul.trim(),
             pertemuan: Number(pertemuan) || 1,
             jpCount: rppJpCount,
+            semester: activeSemesterName || 'Ganjil',
+            academicYear: activeYearName || '2026/2027',
             format: rppFormat,
+            pedagogicalStyle: rppStyle,
             pedagogicalModel: rppModel,
             classroomMode: rppFacility,
             differentiationMode: rppDiff,
@@ -1850,10 +1901,150 @@ function MateriPanel({ profile, frozen }: any) {
     const blob = new Blob([htmlString], { type: 'text/html' });
     const safeTitle = (docObj.judulRpp || judul || 'RPP').replace(/[^a-zA-Z0-9_\-]+/g, '_').slice(0, 48);
     const virtualFile = new File([blob], `RPP_DeepLearning_${safeTitle}.html`, { type: 'text/html' });
+    setStructuredRpp(docObj);
+    setPendingDocSourceType('ai_structured');
     setUploadMode('file');
     setSelectedFile(virtualFile);
     setShowRppModal(false);
-    alert('Dokumen RPP resmi ber-kop sekolah telah dilampirkan! Klik "Upload & Simpan" untuk menyimpan ke arsip RPP sekolah.');
+    alert('Dokumen RPP resmi ber-kop sekolah telah dilampirkan (beserta blueprint AI agar bisa direvisi lintas tahun)! Klik "Upload & Simpan" untuk menyimpan ke arsip RPP sekolah.');
+  };
+
+  const handleGenerateSyncedLkpd = async (
+    rppDoc: StructuredRppDocumentClient,
+    linkedRppDocId?: string,
+  ) => {
+    if (isPeriodLocked) {
+      alert('Periode akademik sedang dikunci atau berada di mode lihat arsip. Beralih ke Tahun Ajaran Aktif terlebih dahulu.');
+      return;
+    }
+    setGeneratingSyncedLkpd(true);
+    setAiDraftError('');
+    try {
+      const [lh, res] = await Promise.all([
+        schoolLetterhead
+          ? Promise.resolve(schoolLetterhead)
+          : loadSchoolLetterhead(activeTenant?.id || 'default', activeTenant?.name || 'Satuan Pendidikan'),
+        fetch('/api/ai/teacher/generate-lkpd-synced', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            tenantId: activeTenant?.id,
+            rpp: rppDoc,
+            teacherNotes: rppTeacherNotes.trim() || undefined,
+          }),
+        }),
+      ]);
+      if (lh && !schoolLetterhead) setSchoolLetterhead(lh);
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success || !json?.lkpd) {
+        const msg = json?.error || 'Gagal menyusun LKPD tersinkron dengan AI.';
+        setAiDraftError(msg);
+        alert(msg);
+        return;
+      }
+      setStructuredLkpd(json.lkpd);
+      setStructuredLkpdModel(json.model || '');
+      setStructuredLkpdSourceDocId(linkedRppDocId || null);
+      setShowRppModal(false);
+      setShowLkpdModal(true);
+    } catch {
+      const msg = 'Gagal terhubung ke server AI saat menyusun LKPD tersinkron.';
+      setAiDraftError(msg);
+      alert(msg);
+    } finally {
+      setGeneratingSyncedLkpd(false);
+    }
+  };
+
+  const handleSaveSyncedLkpdToArchive = async (
+    studentHtmlString: string,
+    lkpdDoc: StructuredLkpdDocumentClient,
+  ) => {
+    if (isPeriodLocked) {
+      alert('Periode akademik sedang dikunci. Tidak dapat menyimpan LKPD ke arsip.');
+      return;
+    }
+    setSavingLkpdArchive(true);
+    try {
+      const blob = new Blob([studentHtmlString], { type: 'text/html' });
+      const safeTitle = (lkpdDoc.judulLkpd || 'LKPD_Sinkron').replace(/[^a-zA-Z0-9_\-]+/g, '_').slice(0, 48);
+      const fileName = `LKPD_Sinkron_${safeTitle}.html`;
+      const virtualFile = new File([blob], fileName, { type: 'text/html' });
+
+      const tenantFolder = activeTenant?.id || 'default';
+      const storagePath = `teacher-docs/${tenantFolder}/${profile.uid}/${Date.now()}_${fileName}`;
+      const formData = new FormData();
+      formData.append('file', virtualFile);
+      formData.append('path', storagePath);
+
+      const uploadRes = await fetch('/api/storage/upload', {
+        method: 'POST',
+        credentials: 'include',
+        body: formData,
+      });
+      const uploadJson = await uploadRes.json().catch(() => null);
+      if (!uploadRes.ok || !uploadJson?.success || !uploadJson?.url) {
+        throw new Error(uploadJson?.error || 'Gagal mengunggah file LKPD ke server sekolah.');
+      }
+
+      const nowMs = Date.now();
+      const pNum = String(Math.max(1, Number(lkpdDoc.identitas?.pertemuanKe) || 1));
+      const newLkpdDoc: TeacherDocRecord = {
+        id: `tdoc_${nowMs}`,
+        tenantId: activeTenant?.id,
+        teacherId: profile?.uid || '',
+        pertemuan: pNum,
+        pertemuanAkhir: pNum,
+        jenis: 'LKPD',
+        judul: lkpdDoc.judulLkpd || `LKPD Tersinkron: ${lkpdDoc.linkedRppTitle}`,
+        link: uploadJson.url,
+        fileName,
+        fileUrl: uploadJson.url,
+        className: lkpdDoc.identitas?.kelas || selectedClass || '',
+        subject: lkpdDoc.identitas?.mataPelajaran || selectedSubject || '',
+        academicYearId: activeYearId || '',
+        academicYearName: activeYearName || lkpdDoc.identitas?.tahunPelajaran || '',
+        semesterId: activeSemesterId || '',
+        semesterKey: activeSemKey,
+        semesterName: activeSemesterName || lkpdDoc.identitas?.semester || '',
+        sourceType: 'ai_lkpd_synced',
+        structuredLkpd: lkpdDoc,
+        ...(structuredLkpdSourceDocId ? { linkedRppDocId: structuredLkpdSourceDocId } : {}),
+        createdAt: nowMs,
+        updatedAt: nowMs,
+      };
+
+      const saveRes = await saveTeacherDocumentResult(newLkpdDoc);
+      if (saveRes.isFailure) throw new Error(saveRes.getError());
+
+      setDocuments((prev) =>
+        [...prev, newLkpdDoc].sort((a, b) => parseInt(a.pertemuan || '0') - parseInt(b.pertemuan || '0'))
+      );
+      setArchiveScope('active');
+      setShowLkpdModal(false);
+      alert('LKPD Tersinkron (Versi Siswa siap cetak + Kunci & Rubrik Pegangan Guru) berhasil disimpan ke Arsip Tahun Ajaran Aktif!');
+    } catch (err: any) {
+      console.error('Error saving synced LKPD:', err);
+      alert(err?.message || 'Gagal menyimpan LKPD tersinkron ke arsip.');
+    } finally {
+      setSavingLkpdArchive(false);
+    }
+  };
+
+  const handleOpenSavedStructuredLkpd = async (docItem: TeacherDocRecord) => {
+    if (!docItem.structuredLkpd) return;
+    if (!schoolLetterhead) {
+      const lh = await loadSchoolLetterhead(
+        activeTenant?.id || 'default',
+        activeTenant?.name || 'Satuan Pendidikan',
+      ).catch(() => null);
+      if (lh) setSchoolLetterhead(lh);
+    }
+    setStructuredLkpd(docItem.structuredLkpd as StructuredLkpdDocumentClient);
+    setStructuredLkpdModel('');
+    setStructuredLkpdSourceDocId(docItem.linkedRppDocId || null);
+    setShowLkpdModal(true);
   };
 
   const handleGenerateAiDraft = async () => {
@@ -1901,6 +2092,7 @@ function MateriPanel({ profile, frozen }: any) {
     const blob = new Blob([htmlContent], { type: 'text/html' });
     const safeTitle = (judul || jenis).replace(/[^a-zA-Z0-9_\-]+/g, '_').slice(0, 40);
     const virtualFile = new File([blob], `${jenis}_${safeTitle}_AI.html`, { type: 'text/html' });
+    setPendingDocSourceType('ai_draft');
     setUploadMode('file');
     setSelectedFile(virtualFile);
     alert('Draft AI telah dilampirkan sebagai file dokumen! Klik "Upload & Simpan" untuk menyimpan ke arsip sekolah.');
@@ -1991,23 +2183,8 @@ function MateriPanel({ profile, frozen }: any) {
       const subjMatch = !activeSubj || String(p.subject || '').trim().toLowerCase() === activeSubj;
       return clsMatch && subjMatch;
     });
-    const list: { id: string; title: string; targetJP: number; cpElement?: string }[] = [];
-    matched.forEach((p) => {
-      if (Array.isArray(p.materials)) {
-        p.materials.forEach((m: any) => {
-          if (m?.title) {
-            list.push({
-              id: m.id || `${p.id}_${m.title}`,
-              title: String(m.title),
-              targetJP: Number(m.targetJP || 0),
-              cpElement: m.cpElement,
-            });
-          }
-        });
-      }
-    });
-    return list;
-  }, [allMyPromes, selectedClass, selectedSubject, subjectsForSelectedClass]);
+    return extractProtaChapterOptions(matched, activeSemKey);
+  }, [allMyPromes, selectedClass, selectedSubject, subjectsForSelectedClass, activeSemKey]);
 
   const promesTpOptionsForSelection = useMemo(() => {
     const activeSubj = selectedSubject.trim().toLowerCase();
@@ -2085,9 +2262,46 @@ function MateriPanel({ profile, frozen }: any) {
 
       const parsedStart = Math.max(1, Number(pertemuan) || 1);
       const parsedEnd = Math.max(parsedStart, Number(pertemuanAkhir || pertemuan) || parsedStart);
+      const existingDoc = editingId ? documents.find((d) => d.id === editingId) : null;
 
-      const newDoc = {
-        id: editingId || `tdoc_${Date.now()}`,
+      const resolvedSourceType: TeacherDocSourceType =
+        pendingDocSourceType ||
+        existingDoc?.sourceType ||
+        (uploadMode === 'link' ? 'link' : 'upload');
+
+      const shouldPersistStructuredRpp =
+        Boolean(structuredRpp) &&
+        (pendingDocSourceType === 'ai_structured' || existingDoc?.sourceType === 'ai_structured');
+
+      const syncedStructuredRpp = shouldPersistStructuredRpp && structuredRpp
+        ? prepareStructuredRppForNewYear(structuredRpp, {
+            academicYearName: activeYearName || undefined,
+            semesterName: activeSemesterName || undefined,
+            className: selectedClass,
+            subject: finalSubject,
+          })
+        : existingDoc?.structuredRpp;
+
+      const persistedAiSetup =
+        shouldPersistStructuredRpp || pendingDocSourceType === 'ai_draft'
+          ? {
+              format: rppFormat,
+              pedagogicalStyle: rppStyle,
+              pedagogicalModel: rppModel,
+              classroomMode: rppFacility,
+              differentiationMode: rppDiff,
+              jpCount: rppJpCount,
+              selectedTp: rppSelectedTp || undefined,
+              linkedPromesTitle: selectedPromesChapter?.title,
+              linkedPromesJP: selectedPromesChapter?.targetJP,
+              teacherNotes: rppTeacherNotes.trim() || undefined,
+              modelUsed: structuredRppModel || undefined,
+            }
+          : existingDoc?.aiSetup;
+
+      const nowMs = Date.now();
+      const newDoc: TeacherDocRecord = {
+        id: editingId || `tdoc_${nowMs}`,
         tenantId: activeTenant?.id,
         teacherId: profile?.uid || '',
         pertemuan: String(parsedStart),
@@ -2099,19 +2313,46 @@ function MateriPanel({ profile, frozen }: any) {
         fileUrl: finalUrl,
         className: selectedClass,
         subject: finalSubject,
-        updatedAt: Date.now(),
+        academicYearId: existingDoc?.academicYearId || activeYearId || '',
+        academicYearName: existingDoc?.academicYearName || activeYearName || '',
+        semesterId: existingDoc?.semesterId || activeSemesterId || '',
+        semesterKey: existingDoc?.semesterKey || activeSemKey,
+        semesterName: existingDoc?.semesterName || activeSemesterName || '',
+        sourceType: resolvedSourceType,
+        ...(persistedAiSetup ? { aiSetup: persistedAiSetup } : {}),
+        ...(syncedStructuredRpp ? { structuredRpp: syncedStructuredRpp } : {}),
+        ...(reusingFromDoc
+          ? {
+              clonedFromDocId: reusingFromDoc.id,
+              clonedFromAcademicYearName: reusingFromDoc.academicYearName || 'Arsip Sebelumnya',
+            }
+          : existingDoc?.clonedFromDocId
+            ? {
+                clonedFromDocId: existingDoc.clonedFromDocId,
+                clonedFromAcademicYearName: existingDoc.clonedFromAcademicYearName,
+              }
+            : {}),
+        createdAt: existingDoc?.createdAt || nowMs,
+        updatedAt: nowMs,
       };
 
       const res = await saveTeacherDocumentResult(newDoc);
       if (res.isFailure) throw new Error(res.getError());
 
       if (editingId) {
-        setDocuments(documents.map((d) => (d.id === editingId ? newDoc : d)).sort((a, b) => parseInt(a.pertemuan) - parseInt(b.pertemuan)));
+        setDocuments(documents.map((d) => (d.id === editingId ? newDoc : d)).sort((a, b) => parseInt(a.pertemuan || '0') - parseInt(b.pertemuan || '0')));
       } else {
-        setDocuments([...documents, newDoc].sort((a, b) => parseInt(a.pertemuan) - parseInt(b.pertemuan)));
+        setDocuments([...documents, newDoc].sort((a, b) => parseInt(a.pertemuan || '0') - parseInt(b.pertemuan || '0')));
+        setArchiveScope('active');
       }
 
-      alert(editingId ? 'Perubahan dokumen berhasil disimpan!' : 'Dokumen pembelajaran berhasil diunggah & disimpan!');
+      alert(
+        editingId
+          ? 'Perubahan dokumen berhasil disimpan!'
+          : reusingFromDoc
+            ? `Dokumen berhasil direvisi & disimpan ke Tahun Ajaran ${activeYearName || 'Aktif'}! Arsip tahun sebelumnya tetap utuh.`
+            : 'Dokumen pembelajaran berhasil diunggah & diarsipkan untuk tahun ajaran berjalan!'
+      );
       resetForm();
     } catch (error: any) {
       console.error('Error saving teacher document:', error);
@@ -2131,13 +2372,17 @@ function MateriPanel({ profile, frozen }: any) {
     setSelectedFile(null);
     setSelectedPromesChapter(null);
     setAiDraftGrounding(null);
+    setReusingFromDoc(null);
+    setPendingDocSourceType(null);
     setIsUploading(false);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
-  const handleEdit = (docItem: any) => {
-    if (frozen) return;
+  const handleEdit = (docItem: TeacherDocRecord) => {
+    if (isPeriodLocked) return;
     setEditingId(docItem.id);
+    setReusingFromDoc(null);
+    setPendingDocSourceType(docItem.sourceType || null);
     setPertemuan(docItem.pertemuan || '1');
     setPertemuanAkhir(docItem.pertemuanAkhir || docItem.pertemuan || '1');
     setJenis(docItem.jenis || 'RPP');
@@ -2146,12 +2391,147 @@ function MateriPanel({ profile, frozen }: any) {
     setUploadMode(docItem.link && /^https?:\/\//i.test(docItem.link) ? 'link' : 'file');
     setSelectedClass(docItem.className || '');
     setSelectedSubject(docItem.subject || '');
+    if (docItem.aiSetup) {
+      setRppStyle(docItem.aiSetup.pedagogicalStyle || 'gasing_bbl_dl');
+      setRppFormat(docItem.aiSetup.format || 'rpm_deep_learning');
+      setRppModel(docItem.aiSetup.pedagogicalModel || 'pbl');
+      setRppFacility(docItem.aiSetup.classroomMode || 'proyektor_digital');
+      setRppDiff(docItem.aiSetup.differentiationMode || 'heterogen_3_level');
+      setRppJpCount(docItem.aiSetup.jpCount || 2);
+      setRppSelectedTp(docItem.aiSetup.selectedTp || '');
+      setRppTeacherNotes(docItem.aiSetup.teacherNotes || '');
+    }
+    if (docItem.structuredRpp) {
+      setStructuredRpp(docItem.structuredRpp as StructuredRppDocumentClient);
+      setStructuredRppModel(docItem.aiSetup?.modelUsed || '');
+    }
     setSelectedFile(null);
     setShowForm(true);
   };
 
+  /**
+   * Re-opens a saved AI RPP (from archive or active year) with its full AI setup + structured RPP JSON
+   * updated automatically to the currently active Academic Year & Semester, ready for manual edit (0 AI quota)
+   * or AI re-generation with updated classroom notes. Never overwrites the original archived copy.
+   */
+  const handleReuseAiRppForActiveYear = async (docItem: TeacherDocRecord) => {
+    if (isPeriodLocked) {
+      alert('Beralih ke Tahun Ajaran Aktif di Mesin Waktu terlebih dahulu untuk menyalin/merevisi dokumen.');
+      return;
+    }
+    const matchingPair =
+      teacherAssignments.find(
+        (p) =>
+          p.className === docItem.className &&
+          p.subject.toLowerCase() === String(docItem.subject || '').toLowerCase(),
+      ) ||
+      teacherAssignments.find(
+        (p) => p.subject.toLowerCase() === String(docItem.subject || '').toLowerCase(),
+      ) ||
+      teacherAssignments[0];
+
+    const targetCls = matchingPair?.className || docItem.className || '';
+    const targetSubj = matchingPair?.subject || docItem.subject || '';
+
+    setEditingId(null); // Always create a fresh copy in active year so archive stays intact!
+    setReusingFromDoc({ id: docItem.id, academicYearName: docItem.academicYearName || 'Arsip Lama' });
+    setPendingDocSourceType(docItem.structuredRpp ? 'ai_structured' : 'ai_draft');
+    setPertemuan(docItem.pertemuan || '1');
+    setPertemuanAkhir(docItem.pertemuanAkhir || docItem.pertemuan || '1');
+    setJenis(docItem.jenis || 'RPP');
+    setJudul(docItem.judul || '');
+    setSelectedClass(targetCls);
+    setSelectedSubject(targetSubj);
+    setSelectedFile(null);
+    setLink('');
+
+    if (docItem.aiSetup) {
+      setRppStyle(docItem.aiSetup.pedagogicalStyle || 'gasing_bbl_dl');
+      setRppFormat(docItem.aiSetup.format || 'rpm_deep_learning');
+      setRppModel(docItem.aiSetup.pedagogicalModel || 'pbl');
+      setRppFacility(docItem.aiSetup.classroomMode || 'proyektor_digital');
+      setRppDiff(docItem.aiSetup.differentiationMode || 'heterogen_3_level');
+      setRppJpCount(docItem.aiSetup.jpCount || 2);
+      setRppSelectedTp(docItem.aiSetup.selectedTp || '');
+      setRppTeacherNotes(docItem.aiSetup.teacherNotes || '');
+    }
+
+    setShowForm(true);
+
+    if (docItem.structuredRpp) {
+      const clonedRpp = prepareStructuredRppForNewYear(docItem.structuredRpp, {
+        academicYearName: activeYearName || undefined,
+        semesterName: activeSemesterName || undefined,
+        className: targetCls || undefined,
+        subject: targetSubj || undefined,
+      }) as StructuredRppDocumentClient;
+      setStructuredRpp(clonedRpp);
+      setStructuredRppModel(docItem.aiSetup?.modelUsed || '');
+      if (!schoolLetterhead) {
+        const lh = await loadSchoolLetterhead(
+          activeTenant?.id || 'default',
+          activeTenant?.name || 'Satuan Pendidikan',
+        ).catch(() => null);
+        if (lh) setSchoolLetterhead(lh);
+      }
+      setShowRppModal(true);
+    }
+  };
+
+  /**
+   * Zero-disk-duplication clone of an archived uploaded PDF/DOCX/Link document into the active Academic Year.
+   */
+  const handleCloneUploadDocToActiveYear = async (docItem: TeacherDocRecord) => {
+    if (isPeriodLocked) {
+      alert('Beralih ke Tahun Ajaran Aktif di Mesin Waktu terlebih dahulu untuk menyalin dokumen.');
+      return;
+    }
+    const matchingPair =
+      teacherAssignments.find(
+        (p) =>
+          p.className === docItem.className &&
+          p.subject.toLowerCase() === String(docItem.subject || '').toLowerCase(),
+      ) ||
+      teacherAssignments.find(
+        (p) => p.subject.toLowerCase() === String(docItem.subject || '').toLowerCase(),
+      );
+
+    setCloningDocId(docItem.id);
+    try {
+      const cloned = buildClonedDocForActiveYear(
+        {
+          ...docItem,
+          className: matchingPair?.className || docItem.className,
+          subject: matchingPair?.subject || docItem.subject,
+        },
+        {
+          newId: `tdoc_${Date.now()}`,
+          targetYearId: activeYearId,
+          targetYearName: activeYearName,
+          targetSemesterId: activeSemesterId,
+          targetSemesterKey: activeSemKey,
+          targetSemesterName: activeSemesterName,
+        },
+      );
+      const res = await saveTeacherDocumentResult(cloned);
+      if (res.isFailure) throw new Error(res.getError());
+      setDocuments((prev) =>
+        [...prev, cloned].sort((a, b) => parseInt(a.pertemuan || '0') - parseInt(b.pertemuan || '0')),
+      );
+      setArchiveScope('active');
+      alert(
+        `"${docItem.judul}" berhasil disalin ke TA ${activeYearName || 'Aktif'} (tanpa menggandakan file di server). Anda bisa langsung memakainya atau klik Edit bila ingin mengganti file revisi.`,
+      );
+    } catch (e: any) {
+      console.error(e);
+      alert(e?.message || 'Gagal menyalin dokumen ke tahun ajaran aktif.');
+    } finally {
+      setCloningDocId(null);
+    }
+  };
+
   const handleDelete = async (id: string) => {
-    if (frozen) return;
+    if (isPeriodLocked) return;
     if (confirm('Apakah Anda yakin ingin menghapus dokumen ini?')) {
       try {
         const res = await deleteTeacherDocumentResult(id);
@@ -2164,7 +2544,28 @@ function MateriPanel({ profile, frozen }: any) {
     }
   };
 
-  const filteredDocs = filterClass ? documents.filter((d) => d.className === filterClass) : documents;
+  const archivedYearOptions = useMemo(
+    () => extractArchivedYearOptions(documents, activeYearId || null),
+    [documents, activeYearId],
+  );
+  const activeDocsCount = useMemo(
+    () => documents.filter((d) => isDocInActiveAcademicYear(d, activeYearId || null)).length,
+    [documents, activeYearId],
+  );
+  const archivedDocsCount = useMemo(
+    () => documents.filter((d) => isDocArchivedFromOtherYear(d, activeYearId || null)).length,
+    [documents, activeYearId],
+  );
+  const filteredDocs = useMemo(
+    () =>
+      filterTeacherDocsByArchiveScope(documents, {
+        scope: archiveScope,
+        activeYearId: activeYearId || null,
+        archiveYearFilter,
+        classFilter: filterClass,
+      }),
+    [documents, archiveScope, activeYearId, archiveYearFilter, filterClass],
+  );
 
   return (
     <div className="space-y-4">
@@ -2303,11 +2704,33 @@ function MateriPanel({ profile, frozen }: any) {
                   className="flex-1 border border-blue-200 rounded-lg px-3 py-1.5 text-xs bg-white outline-none focus:border-blue-500"
                 >
                   <option value="">-- Pilih Bab Prota/Promes (Opsional) --</option>
-                  {promesChaptersForSelection.map((ch) => (
-                    <option key={ch.id} value={ch.title}>
-                      {ch.title} ({ch.targetJP} JP{ch.cpElement ? ` • ${ch.cpElement}` : ''})
-                    </option>
-                  ))}
+                  {(() => {
+                    const primarySem = activeSemKey;
+                    const otherSem = activeSemKey === 'genap' ? 'ganjil' : 'genap';
+                    const primaryList = promesChaptersForSelection.filter((c) => c.semester === primarySem);
+                    const otherList = promesChaptersForSelection.filter((c) => c.semester === otherSem);
+                    const legacyList = promesChaptersForSelection.filter((c) => !c.semester);
+                    const renderOpt = (ch: typeof promesChaptersForSelection[number]) => (
+                      <option key={ch.id} value={ch.title}>
+                        {ch.title} ({ch.targetJP} JP{ch.cpElement ? ` • ${ch.cpElement}` : ''})
+                      </option>
+                    );
+                    return (
+                      <>
+                        {primaryList.length > 0 && (
+                          <optgroup label={`Semester ${primarySem === 'genap' ? 'Genap' : 'Ganjil'} (Aktif di Mesin Waktu)`}>
+                            {primaryList.map(renderOpt)}
+                          </optgroup>
+                        )}
+                        {otherList.length > 0 && (
+                          <optgroup label={`Semester ${otherSem === 'genap' ? 'Genap' : 'Ganjil'}`}>
+                            {otherList.map(renderOpt)}
+                          </optgroup>
+                        )}
+                        {legacyList.length > 0 && legacyList.map(renderOpt)}
+                      </>
+                    );
+                  })()}
                 </select>
               </div>
             )}
@@ -2363,10 +2786,21 @@ function MateriPanel({ profile, frozen }: any) {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                     <ShieldCheck className="w-4 h-4 text-indigo-600" />
-                    Pengaturan Skill RPP (PPA Revisi 2025 + CP Verbatim BSKAP 046/2025)
+                    Pengaturan Skill RPP (Default: GASING × BBL × Deep Learning • EYD V • Rumus STEM Akurat)
                   </span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 text-xs">
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">Gaya Pedagogi</label>
+                    <select
+                      value={rppStyle}
+                      onChange={(e) => setRppStyle(e.target.value as 'gasing_bbl_dl' | 'ppa_standard')}
+                      className="w-full border border-indigo-300 rounded-lg px-2.5 py-1.5 bg-indigo-50/50 font-semibold text-indigo-950"
+                    >
+                      <option value="gasing_bbl_dl">GASING × BBL × DL (Default)</option>
+                      <option value="ppa_standard">RPM Standar PPA 2025</option>
+                    </select>
+                  </div>
                   <div>
                     <label className="block font-semibold text-slate-600 mb-1">Format RPP</label>
                     <select
@@ -2387,9 +2821,12 @@ function MateriPanel({ profile, frozen }: any) {
                     >
                       <option value="pbl">Problem-Based Learning (PBL)</option>
                       <option value="pjbl">Project-Based Learning (PjBL)</option>
-                      <option value="discovery">Discovery / Inquiry</option>
-                      <option value="praktikum">Praktikum / Eksperimen</option>
-                      <option value="kolaboratif">Diskusi Kolaboratif</option>
+                      <option value="discovery">Discovery / Inquiry Learning</option>
+                      <option value="praktikum">Praktikum / Percobaan Ilmiah</option>
+                      <option value="kolaboratif">Kolaboratif &amp; Studi Kasus</option>
+                      <option value="ctl_stem">Kontekstual (CTL) &amp; STEM</option>
+                      <option value="game_based">Berbasis Permainan (Game-Based)</option>
+                      <option value="genre_based">Berbasis Genre (Bahasa)</option>
                     </select>
                   </div>
                   <div>
@@ -2604,81 +3041,276 @@ function MateriPanel({ profile, frozen }: any) {
         </div>
       )}
 
+      {reusingFromDoc && showForm && (
+        <div className="p-3.5 rounded-xl bg-indigo-50 border border-indigo-200 text-xs text-indigo-900 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <strong>Mode Revisi / Pakai Ulang dari Arsip ({reusingFromDoc.academicYearName}):</strong> Tahun Ajaran otomatis diarahkan ke{' '}
+            <strong>TA {activeYearName || 'Aktif'} ({activeSemesterName})</strong>. Anda bisa langsung edit manual di Editor RPP (0 kuota AI) atau klik <em>Susun RPP dengan AI</em> setelah memperbarui Catatan Khusus Guru. Arsip tahun lama tetap aman.
+          </div>
+          {structuredRpp && (
+            <button
+              type="button"
+              onClick={() => setShowRppModal(true)}
+              className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-bold hover:bg-indigo-700 shrink-0"
+            >
+              Buka Editor RPP
+            </button>
+          )}
+        </div>
+      )}
+
       {documents.length > 0 ? (
         <div className="space-y-4">
-          <div className="flex justify-end">
-            <select
-              value={filterClass}
-              onChange={(e) => setFilterClass(e.target.value)}
-              className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500 text-sm bg-white"
-            >
-              <option value="">Semua Kelas</option>
-              {Array.from(new Set([...uniqueClasses, ...documents.map((d) => d.className).filter(Boolean) as string[]])).map((cls) => (
-                <option key={cls} value={cls}>Filter: Kelas {cls}</option>
-              ))}
-            </select>
-          </div>
-          <div className="bg-white border border-gray-200 rounded-xl overflow-hidden shadow-sm">
-            <table className="w-full text-left text-sm">
-              <thead className="bg-gray-50 border-b border-gray-200">
-                <tr>
-                  <th className="px-6 py-3 font-semibold text-gray-600">Kelas / Mapel</th>
-                  <th className="px-6 py-3 font-semibold text-gray-600">Pertemuan</th>
-                  <th className="px-6 py-3 font-semibold text-gray-600">Jenis &amp; Judul</th>
-                  <th className="px-6 py-3 font-semibold text-gray-600">File</th>
-                  <th className="px-6 py-3 font-semibold text-gray-600 text-right">Aksi</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100">
-                {filteredDocs.map((docItem) => (
-                  <tr key={docItem.id} className="hover:bg-gray-50">
-                    <td className="px-6 py-4">
-                      <div className="font-bold text-gray-900">{docItem.className || '-'}</div>
-                      <div className="text-xs text-gray-500">{docItem.subject || '-'}</div>
-                    </td>
-                    <td className="px-6 py-4 font-medium text-gray-900">
-                      {docItem.pertemuanAkhir && Number(docItem.pertemuanAkhir) > Number(docItem.pertemuan)
-                        ? `Ke-${docItem.pertemuan} s/d ${docItem.pertemuanAkhir}`
-                        : `Ke-${docItem.pertemuan}`}
-                    </td>
-                    <td className="px-6 py-4">
-                      <div className="font-semibold text-gray-900">{docItem.jenis}</div>
-                      <div className="text-gray-500">{docItem.judul}</div>
-                    </td>
-                    <td className="px-6 py-4">
-                      <a
-                        href={docItem.link}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-blue-600 hover:text-blue-800 flex items-center underline"
-                      >
-                        <Eye className="w-4 h-4 mr-1" />
-                        Buka
-                      </a>
-                    </td>
-                    <td className="px-6 py-4 text-right">
-                      <div className="flex items-center justify-end space-x-2">
-                        <button
-                          onClick={() => handleEdit(docItem)}
-                          disabled={frozen}
-                          className="text-gray-400 hover:text-blue-600 disabled:opacity-40"
-                        >
-                          <Edit2 className="w-4 h-4" />
-                        </button>
-                        <button
-                          onClick={() => handleDelete(docItem.id)}
-                          disabled={frozen}
-                          className="text-gray-400 hover:text-red-600 disabled:opacity-40"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            {/* Active Year vs Previous Years Archive Tabs */}
+            <div className="inline-flex flex-wrap bg-gray-100 p-1 rounded-xl text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => {
+                  setArchiveScope('active');
+                  setArchiveYearFilter('');
+                }}
+                className={`px-3 py-1.5 rounded-lg transition-colors ${
+                  archiveScope === 'active'
+                    ? 'bg-white text-blue-700 shadow-2xs'
+                    : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                TA Aktif {activeYearName ? `(${activeYearName})` : ''} · {activeDocsCount}
+              </button>
+              <button
+                type="button"
+                onClick={() => setArchiveScope('archive')}
+                className={`px-3 py-1.5 rounded-lg transition-colors ${
+                  archiveScope === 'archive'
+                    ? 'bg-white text-indigo-700 shadow-2xs'
+                    : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                Arsip Tahun Lalu · {archivedDocsCount}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setArchiveScope('all');
+                  setArchiveYearFilter('');
+                }}
+                className={`px-3 py-1.5 rounded-lg transition-colors ${
+                  archiveScope === 'all'
+                    ? 'bg-white text-gray-900 shadow-2xs'
+                    : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                Semua · {documents.length}
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {archiveScope === 'archive' && archivedYearOptions.length > 0 && (
+                <select
+                  value={archiveYearFilter}
+                  onChange={(e) => setArchiveYearFilter(e.target.value)}
+                  className="border border-indigo-200 rounded-lg px-3 py-2 outline-none focus:border-indigo-500 text-xs font-semibold bg-white text-indigo-900"
+                >
+                  <option value="">Semua Tahun Arsip</option>
+                  {archivedYearOptions.map((opt) => (
+                    <option key={opt.yearId} value={opt.yearId}>
+                      Arsip TA {opt.yearName} ({opt.count})
+                    </option>
+                  ))}
+                </select>
+              )}
+              <select
+                value={filterClass}
+                onChange={(e) => setFilterClass(e.target.value)}
+                className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500 text-sm bg-white"
+              >
+                <option value="">Semua Kelas</option>
+                {Array.from(new Set([...uniqueClasses, ...documents.map((d) => d.className).filter(Boolean) as string[]])).map((cls) => (
+                  <option key={cls} value={cls}>Filter: Kelas {cls}</option>
                 ))}
-              </tbody>
-            </table>
+              </select>
+            </div>
           </div>
+
+          {filteredDocs.length === 0 ? (
+            <div className="bg-gray-50 border border-gray-200 border-dashed rounded-xl p-8 text-center">
+              <FileText className="w-10 h-10 text-gray-300 mx-auto mb-2" />
+              <h4 className="text-gray-800 font-semibold text-sm">
+                {archiveScope === 'archive'
+                  ? 'Belum ada arsip RPP/LKPD dari tahun ajaran sebelumnya.'
+                  : `Belum ada dokumen pada TA ${activeYearName || 'Aktif'}${filterClass ? ` untuk Kelas ${filterClass}` : ''}.`}
+              </h4>
+              {archiveScope === 'active' && archivedDocsCount > 0 && (
+                <p className="text-xs text-indigo-700 mt-1">
+                  Anda memiliki {archivedDocsCount} dokumen di tab <strong>Arsip Tahun Lalu</strong> yang bisa dipakai ulang &amp; direvisi dalam 1 klik.
+                </p>
+              )}
+            </div>
+          ) : (
+            <div className="bg-white border border-gray-200 rounded-xl overflow-hidden shadow-sm overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="bg-gray-50 border-b border-gray-200">
+                  <tr>
+                    <th className="px-6 py-3 font-semibold text-gray-600">Kelas / Mapel</th>
+                    <th className="px-6 py-3 font-semibold text-gray-600">Pertemuan</th>
+                    <th className="px-6 py-3 font-semibold text-gray-600">Jenis, Judul &amp; Arsip TA</th>
+                    <th className="px-6 py-3 font-semibold text-gray-600">File</th>
+                    <th className="px-6 py-3 font-semibold text-gray-600 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {filteredDocs.map((docItem) => {
+                    const isArchived = isDocArchivedFromOtherYear(docItem, activeYearId || null);
+                    const hasAiBlueprint = Boolean(docItem.structuredRpp || docItem.aiSetup);
+                    const hasSyncedLkpd = Boolean(docItem.structuredLkpd);
+                    return (
+                      <tr key={docItem.id} className="hover:bg-gray-50">
+                        <td className="px-6 py-4">
+                          <div className="font-bold text-gray-900">{docItem.className || '-'}</div>
+                          <div className="text-xs text-gray-500">{docItem.subject || '-'}</div>
+                        </td>
+                        <td className="px-6 py-4 font-medium text-gray-900 whitespace-nowrap">
+                          {docItem.pertemuanAkhir && Number(docItem.pertemuanAkhir) > Number(docItem.pertemuan)
+                            ? `Ke-${docItem.pertemuan} s/d ${docItem.pertemuanAkhir}`
+                            : `Ke-${docItem.pertemuan}`}
+                        </td>
+                        <td className="px-6 py-4">
+                          <div className="flex flex-wrap items-center gap-1.5 mb-0.5">
+                            <span className="font-semibold text-gray-900">{docItem.jenis}</span>
+                            {docItem.academicYearName ? (
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                                  isArchived
+                                    ? 'bg-slate-100 text-slate-700 border-slate-200'
+                                    : 'bg-blue-50 text-blue-700 border-blue-200'
+                                }`}
+                              >
+                                TA {docItem.academicYearName}
+                                {docItem.semesterName ? ` • ${docItem.semesterName}` : ''}
+                              </span>
+                            ) : (
+                              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-gray-100 text-gray-600 border border-gray-200">
+                                Arsip Umum
+                              </span>
+                            )}
+                            {hasAiBlueprint && (
+                              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                <Sparkles className="w-2.5 h-2.5" /> RPP AI
+                              </span>
+                            )}
+                            {hasSyncedLkpd && (
+                              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                <Sparkles className="w-2.5 h-2.5" /> LKPD Sinkron
+                              </span>
+                            )}
+                            {docItem.clonedFromAcademicYearName && (
+                              <span className="text-[10px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                                Dari TA {docItem.clonedFromAcademicYearName}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-gray-600">{docItem.judul}</div>
+                        </td>
+                        <td className="px-6 py-4 whitespace-nowrap">
+                          <a
+                            href={docItem.link}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-blue-600 hover:text-blue-800 inline-flex items-center underline"
+                          >
+                            <Eye className="w-4 h-4 mr-1" />
+                            Buka
+                          </a>
+                        </td>
+                        <td className="px-6 py-4 text-right whitespace-nowrap">
+                          <div className="flex items-center justify-end gap-2">
+                            {hasSyncedLkpd && (
+                              <button
+                                type="button"
+                                onClick={() => void handleOpenSavedStructuredLkpd(docItem)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 text-xs font-bold"
+                                title="Buka LKPD Versi Siswa & Pegangan Guru (Kunci + Rubrik 4 Level)"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                Siswa &amp; Kunci
+                              </button>
+                            )}
+                            {docItem.structuredRpp && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleGenerateSyncedLkpd(
+                                    docItem.structuredRpp as StructuredRppDocumentClient,
+                                    docItem.id,
+                                  )
+                                }
+                                disabled={isPeriodLocked || generatingSyncedLkpd}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-50 text-teal-800 hover:bg-teal-100 border border-teal-200 text-xs font-bold disabled:opacity-40"
+                                title="Susun LKPD Tersinkron 1-to-1 (STAGE_1..STAGE_5) langsung dari RPP ini"
+                              >
+                                <Sparkles className="w-3.5 h-3.5" />
+                                {generatingSyncedLkpd ? 'Menyusun...' : 'Buat LKPD'}
+                              </button>
+                            )}
+                            {hasAiBlueprint ? (
+                              <button
+                                type="button"
+                                onClick={() => void handleReuseAiRppForActiveYear(docItem)}
+                                disabled={isPeriodLocked}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 text-xs font-bold disabled:opacity-40"
+                                title="Buka ulang setup AI & struktur RPP ini untuk direvisi ke Tahun Ajaran Aktif (arsip lama tetap utuh)"
+                              >
+                                <Sparkles className="w-3.5 h-3.5" />
+                                {isArchived ? 'Revisi ke TA Aktif' : 'Pakai Ulang AI'}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => void handleCloneUploadDocToActiveYear(docItem)}
+                                disabled={isPeriodLocked || cloningDocId === docItem.id}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 text-xs font-bold disabled:opacity-40"
+                                title="Salin dokumen ini ke Tahun Ajaran Aktif tanpa menggandakan file di server"
+                              >
+                                <Copy className="w-3.5 h-3.5" />
+                                {cloningDocId === docItem.id
+                                  ? 'Menyalin...'
+                                  : isArchived
+                                    ? 'Salin ke TA Aktif'
+                                    : 'Duplikat'}
+                              </button>
+                            )}
+                            {!isArchived && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleEdit(docItem)}
+                                  disabled={isPeriodLocked}
+                                  className="text-gray-400 hover:text-blue-600 disabled:opacity-40"
+                                  title="Edit dokumen"
+                                >
+                                  <Edit2 className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDelete(docItem.id)}
+                                  disabled={isPeriodLocked}
+                                  className="text-gray-400 hover:text-red-600 disabled:opacity-40"
+                                  title="Hapus dokumen"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       ) : (
         <div className="bg-gray-50 border border-gray-200 border-dashed rounded-xl p-8 text-center">
@@ -2700,9 +3332,28 @@ function MateriPanel({ profile, frozen }: any) {
             }
           }
           modelUsed={structuredRppModel}
+          generatingSyncedLkpd={generatingSyncedLkpd}
+          onGenerateSyncedLkpd={(rppDoc) => void handleGenerateSyncedLkpd(rppDoc, editingId || undefined)}
           onChange={setStructuredRpp}
           onAttachOfficialHtml={handleAttachStructuredRppHtml}
           onClose={() => setShowRppModal(false)}
+        />
+      )}
+
+      {showLkpdModal && structuredLkpd && (
+        <StructuredLkpdDocumentModal
+          lkpd={structuredLkpd}
+          letterhead={
+            schoolLetterhead || {
+              schoolName: activeTenant?.name || structuredLkpd.identitas.satuanPendidikan,
+              principalName: structuredLkpd.identitas.kepalaSekolah,
+            }
+          }
+          modelUsed={structuredLkpdModel}
+          savingArchive={savingLkpdArchive}
+          onChange={setStructuredLkpd}
+          onSaveToArchive={(htmlStr, lkpdDoc) => void handleSaveSyncedLkpdToArchive(htmlStr, lkpdDoc)}
+          onClose={() => setShowLkpdModal(false)}
         />
       )}
     </div>

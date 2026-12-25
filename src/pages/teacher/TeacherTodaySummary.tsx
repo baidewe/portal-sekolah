@@ -95,19 +95,25 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
     }
     setLoading(true);
     try {
-      const [schedRes, masterRes, docsRes, attSnap, absSnap, myAbsSnap, piketSnap, annSnap, calRes, examRes] =
-        await Promise.all([
-          getTeacherSchedulesResult(profile.uid),
-          getCurriculumMasterResult(),
-          getTeacherDocumentsResult(profile.uid),
-          getDocs(query(collection(db, 'attendance_logs'), where('teacherId', '==', profile.uid))),
-          getDocs(query(collection(db, 'teacher_absences'), where('date', '==', todayIso))),
-          getDocs(query(collection(db, 'teacher_absences'), where('teacherId', '==', profile.uid))).catch(() => null),
-          getDocs(collection(db, 'piket_logs')).catch(() => null),
-          getDocs(collection(db, 'school_announcements')),
-          getAcademicCalendar(tenantId || undefined),
-          getTeacherExamSchedulesResult(profile.uid),
-        ]);
+      // Run in small batches (max 3-4 concurrent HTTP requests) to stay well within cPanel Entry Process limits
+      const [schedRes, masterRes, calRes] = await Promise.all([
+        getTeacherSchedulesResult(profile.uid),
+        getCurriculumMasterResult(tenantId || undefined),
+        getAcademicCalendar(tenantId || undefined),
+      ]);
+
+      const [docsRes, attSnap, absSnap, myAbsSnap] = await Promise.all([
+        getTeacherDocumentsResult(profile.uid),
+        getDocs(query(collection(db, 'attendance_logs'), where('teacherId', '==', profile.uid))).catch(() => null),
+        getDocs(query(collection(db, 'teacher_absences'), where('date', '==', todayIso))).catch(() => null),
+        getDocs(query(collection(db, 'teacher_absences'), where('teacherId', '==', profile.uid))).catch(() => null),
+      ]);
+
+      const [piketSnap, annSnap, examRes] = await Promise.all([
+        getDocs(collection(db, 'piket_logs')).catch(() => null),
+        getDocs(collection(db, 'school_announcements')).catch(() => null),
+        getTeacherExamSchedulesResult(profile.uid),
+      ]);
 
       const allScheds = schedRes.isSuccess ? schedRes.getValue() || [] : [];
       const teacherClasses = Array.from(new Set(allScheds.map((s: any) => String(s.className || '')).filter(Boolean))) as string[];
@@ -136,7 +142,7 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
       setTodaySchedules(groupedToday);
 
       // Count how many of today's grouped sessions have already been logged
-      const allMyLogs = attSnap.docs.map((d) => d.data() as any);
+      const allMyLogs = attSnap ? attSnap.docs.map((d) => d.data() as any) : [];
       const todayLogs = allMyLogs.filter((a) => String(a.tanggal || a.date || '') === todayIso);
 
       // Compute SOP Attendance reminder list (last 14 days + today, excluding holidays/exams & Piket/Izin)
@@ -187,15 +193,19 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
         setTeacherDocs(docsRes.getValue() || []);
       }
 
-      const openAbsences = absSnap.docs
-        .map((d) => ({ id: d.id, ...(d.data() as any) }))
-        .filter((a) => (!tenantId || !a.tenantId || a.tenantId === tenantId) && a.status === 'OPEN');
+      const openAbsences = absSnap
+        ? absSnap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as any) }))
+            .filter((a) => (!tenantId || !a.tenantId || a.tenantId === tenantId) && a.status === 'OPEN')
+        : [];
       setOpenAbsencesCount(openAbsences.length);
 
-      const announcements = annSnap.docs
-        .map((d) => ({ id: d.id, ...(d.data() as any) }))
-        .filter((a) => !tenantId || !a.tenantId || a.tenantId === tenantId)
-        .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+      const announcements = annSnap
+        ? annSnap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as any) }))
+            .filter((a) => !tenantId || !a.tenantId || a.tenantId === tenantId)
+            .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+        : [];
       if (announcements.length > 0) {
         setLatestAnnouncement({
           title: announcements[0].title || 'Pengumuman Sekolah',

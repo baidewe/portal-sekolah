@@ -1,4 +1,10 @@
 import bskap046Raw from './data/bskap046OfficialCp.json';
+import { RowDataPacket } from 'mysql2';
+import { getDbPool } from './db';
+import {
+  normalizeRawCatalogArray,
+  PlatformRegulationBundle,
+} from '../src/domains/curriculum/regulationParserUtils';
 
 /**
  * Tier-1 National Curriculum Knowledge Base (Indonesia — Official 2025/2026)
@@ -151,19 +157,19 @@ export const FORBIDDEN_LABELING_WORDS = [
 ];
 
 const EXTRA_ALIASES_BY_CODE: Record<string, string[]> = {
-  'I.1': ['pai', 'pendidikan agama islam', 'agama islam', 'pabp', 'paibp', 'alquran hadits', 'fiqih', 'akidah akhlak', 'ski'],
+  'I.1': ['pai', 'pai bp', 'pai dan bp', 'agama', 'pendidikan agama islam', 'agama islam', 'pabp', 'paibp', 'alquran hadits', 'fiqih', 'akidah akhlak', 'ski'],
   'I.2': ['pak', 'agama kristen', 'pendidikan agama kristen'],
   'I.3': ['agama katolik', 'pendidikan agama katolik'],
   'I.4': ['agama hindu', 'pendidikan agama hindu'],
   'I.5': ['agama buddha', 'pendidikan agama buddha'],
   'I.6': ['agama khonghucu', 'pendidikan agama khonghucu'],
   II: ['pendidikan pancasila', 'ppkn', 'pkn', 'pancasila'],
-  'III.1': ['bahasa indonesia', 'b. indonesia', 'bindo', 'b indonesia'],
-  'III.2': ['bahasa indonesia tingkat lanjut', 'bindo lanjut', 'sastra indonesia'],
-  'IV.1': ['matematika', 'mtk', 'matematika wajib', 'matematika umum'],
-  'IV.2': ['matematika tingkat lanjut', 'matematika peminatan', 'mtk lanjut', 'mtk tl'],
-  'V.1': ['bahasa inggris', 'b. inggris', 'bing', 'english', 'bahasa inggris umum'],
-  'V.2': ['bahasa inggris tingkat lanjut', 'bing lanjut', 'english advanced'],
+  'III.1': ['bahasa indonesia', 'b indonesia', 'bhs indonesia', 'bhs indo', 'bahasa indo', 'bindo', 'b indo'],
+  'III.2': ['bahasa indonesia tingkat lanjut', 'bhs indonesia lanjut', 'bhs indo lanjut', 'bindo lanjut', 'sastra indonesia'],
+  'IV.1': ['matematika', 'mtk', 'mat', 'mat wajib', 'mat umum', 'mtk wajib', 'mtk umum', 'matematika wajib', 'matematika umum'],
+  'IV.2': ['matematika tingkat lanjut', 'matematika peminatan', 'matematika tl', 'mat lanjut', 'mat tl', 'mat minat', 'mat peminatan', 'mtk lanjut', 'mtk tl', 'mtk minat', 'mtk peminatan'],
+  'V.1': ['bahasa inggris', 'b inggris', 'bhs inggris', 'bhs ing', 'b ing', 'bing', 'english', 'bahasa inggris umum'],
+  'V.2': ['bahasa inggris tingkat lanjut', 'bhs inggris lanjut', 'b inggris lanjut', 'bing lanjut', 'bing tl', 'english advanced'],
   VI: ['ipas', 'ilmu pengetahuan alam dan sosial'],
   VII: ['ipa', 'ilmu pengetahuan alam'],
   VIII: ['fisika', 'ipa fisika'],
@@ -171,16 +177,16 @@ const EXTRA_ALIASES_BY_CODE: Record<string, string[]> = {
   X: ['biologi', 'ipa biologi'],
   XI: ['informatika', 'tik', 'komputer'],
   XII: ['ips', 'ilmu pengetahuan sosial'],
-  'XIII.1': ['sejarah', 'sejarah indonesia'],
-  'XIII.2': ['sejarah tingkat lanjut', 'sejarah peminatan'],
+  'XIII.1': ['sejarah', 'sejarah indonesia', 'sejarah wajib', 'sejarah ind', 'sej ind'],
+  'XIII.2': ['sejarah tingkat lanjut', 'sejarah peminatan', 'sejarah minat'],
   XIV: ['geografi'],
   XV: ['ekonomi', 'akuntansi'],
   XVI: ['sosiologi'],
   XVII: ['antropologi'],
-  'XVIII.1': ['seni musik', 'seni budaya'],
-  'XVIII.2': ['seni rupa', 'seni budaya'],
-  'XVIII.3': ['seni tari', 'seni budaya'],
-  'XVIII.4': ['seni teater', 'seni budaya'],
+  'XVIII.1': ['seni musik', 'seni budaya', 'senbud', 'sbk', 'sbdp', 'seni'],
+  'XVIII.2': ['seni rupa', 'seni budaya', 'senbud'],
+  'XVIII.3': ['seni tari', 'seni budaya', 'senbud'],
+  'XVIII.4': ['seni teater', 'seni budaya', 'senbud'],
   'XIX.1': ['prakarya budi daya', 'prakarya', 'pkwu'],
   'XIX.2': ['prakarya kerajinan', 'prakarya', 'pkwu'],
   'XIX.3': ['prakarya pengolahan', 'prakarya', 'pkwu'],
@@ -189,13 +195,13 @@ const EXTRA_ALIASES_BY_CODE: Record<string, string[]> = {
   'XX.2': ['pkwu kerajinan', 'pkwu', 'prakarya dan kewirausahaan'],
   'XX.3': ['pkwu pengolahan', 'pkwu', 'prakarya dan kewirausahaan'],
   'XX.4': ['pkwu rekayasa', 'pkwu', 'prakarya dan kewirausahaan'],
-  XXI: ['pjok', 'penjas', 'penjasorkes', 'olahraga'],
-  XXII: ['bahasa arab', 'b. arab'],
-  XXIII: ['bahasa jepang', 'b. jepang'],
-  XXIV: ['bahasa jerman', 'b. jerman'],
-  XXV: ['bahasa korea', 'b. korea'],
-  XXVI: ['bahasa mandarin', 'b. mandarin'],
-  XXVII: ['bahasa prancis', 'b. prancis'],
+  XXI: ['pjok', 'penjas', 'penjaskes', 'penjasorkes', 'pjkr', 'olahraga'],
+  XXII: ['bahasa arab', 'b arab', 'bhs arab'],
+  XXIII: ['bahasa jepang', 'b jepang', 'bhs jepang'],
+  XXIV: ['bahasa jerman', 'b jerman', 'bhs jerman'],
+  XXV: ['bahasa korea', 'b korea', 'bhs korea'],
+  XXVI: ['bahasa mandarin', 'b mandarin', 'bhs mandarin'],
+  XXVII: ['bahasa prancis', 'b prancis', 'bhs prancis'],
   XXVIII: [
     'koding dan kecerdasan artifisial',
     'koding & kecerdasan artifisial',
@@ -261,16 +267,126 @@ function buildOfficialCatalog(): NationalCpEntry[] {
 
 export const NATIONAL_CP_CATALOG: NationalCpEntry[] = buildOfficialCatalog();
 
+export interface ActiveCurriculumRegulationBundle extends PlatformRegulationBundle {
+  versionId: string;
+  isBuiltin: boolean;
+  updatedAt: number;
+  updatedBy: string;
+}
+
+export function getBuiltinRegulationBundle(): ActiveCurriculumRegulationBundle {
+  return {
+    versionId: 'builtin-bskap-046-2025',
+    regulationCode: 'BSKAP No. 046/H/KR/2025',
+    regulationTitle: 'Kurikulum Merdeka — Pembelajaran Mendalam (BSKAP 046/H/KR/2025 & Permendikdasmen 13/2025)',
+    effectiveYear: '2025/2026',
+    notes: 'Paket regulasi nasional bawaan sistem (46 mata pelajaran verbatim KepKa BSKAP 046/H/KR/2025 & PPA Revisi 2025).',
+    graduateProfileDimensions: [...EIGHT_GRADUATE_PROFILE_DIMENSIONS],
+    deepLearningPrinciples: [...DEEP_LEARNING_PRINCIPLES],
+    mandatoryModulAjarRules: [...MANDATORY_MODUL_AJAR_RULES],
+    mandatoryRaportRules: [...MANDATORY_RAPORT_ASSESSMENT_RULES],
+    catalog: NATIONAL_CP_CATALOG,
+    isBuiltin: true,
+    updatedAt: 0,
+    updatedBy: 'Sistem Bawaan EduOS',
+  };
+}
+
+let cachedActiveRegulation: ActiveCurriculumRegulationBundle | null = null;
+let cachedRegulationLoadedAt = 0;
+const REGULATION_CACHE_TTL_MS = 60_000;
+
+function hydrateStoredRegulation(raw: Record<string, any>): ActiveCurriculumRegulationBundle {
+  const builtin = getBuiltinRegulationBundle();
+  const normalizedCatalog = normalizeRawCatalogArray(raw.catalog).map((entry) => {
+    const extra = entry.code ? EXTRA_ALIASES_BY_CODE[entry.code] || [] : [];
+    return {
+      ...entry,
+      aliases: Array.from(new Set([...entry.aliases, ...extra])),
+    };
+  });
+
+  return {
+    versionId: String(raw.versionId || 'custom-active'),
+    regulationCode: String(raw.regulationCode || builtin.regulationCode),
+    regulationTitle: String(raw.regulationTitle || builtin.regulationTitle),
+    effectiveYear: String(raw.effectiveYear || builtin.effectiveYear),
+    notes: raw.notes ? String(raw.notes) : undefined,
+    graduateProfileDimensions:
+      Array.isArray(raw.graduateProfileDimensions) && raw.graduateProfileDimensions.length > 0
+        ? raw.graduateProfileDimensions.map(String)
+        : builtin.graduateProfileDimensions,
+    deepLearningPrinciples:
+      Array.isArray(raw.deepLearningPrinciples) && raw.deepLearningPrinciples.length > 0
+        ? raw.deepLearningPrinciples.map(String)
+        : builtin.deepLearningPrinciples,
+    mandatoryModulAjarRules:
+      Array.isArray(raw.mandatoryModulAjarRules) && raw.mandatoryModulAjarRules.length > 0
+        ? raw.mandatoryModulAjarRules.map(String)
+        : builtin.mandatoryModulAjarRules,
+    mandatoryRaportRules:
+      Array.isArray(raw.mandatoryRaportRules) && raw.mandatoryRaportRules.length > 0
+        ? raw.mandatoryRaportRules.map(String)
+        : builtin.mandatoryRaportRules,
+    catalog: normalizedCatalog.length > 0 ? normalizedCatalog : builtin.catalog,
+    isBuiltin: Boolean(raw.isBuiltin),
+    updatedAt: Number(raw.updatedAt) || Date.now(),
+    updatedBy: String(raw.updatedBy || 'Platform Admin'),
+  };
+}
+
+export function invalidateActiveRegulationCache(): void {
+  cachedActiveRegulation = null;
+  cachedRegulationLoadedAt = 0;
+}
+
+export function getActiveRegulationBundle(): ActiveCurriculumRegulationBundle {
+  return cachedActiveRegulation || getBuiltinRegulationBundle();
+}
+
+/**
+ * Loads the active Platform-managed Tier-1 Curriculum Regulation from MySQL (with 60s in-memory cache).
+ * Falls back cleanly to built-in BSKAP 046/H/KR/2025 if none has been published yet.
+ */
+export async function ensureActiveRegulationLoaded(forceRefresh = false): Promise<ActiveCurriculumRegulationBundle> {
+  const now = Date.now();
+  if (!forceRefresh && cachedActiveRegulation && now - cachedRegulationLoadedAt < REGULATION_CACHE_TTL_MS) {
+    return cachedActiveRegulation;
+  }
+
+  try {
+    const pool = getDbPool();
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT data FROM app_documents WHERE collection_path = 'platform_curriculum_regulations' AND doc_id = 'active' LIMIT 1`
+    );
+    if (rows.length > 0) {
+      const parsed = JSON.parse(rows[0].data);
+      if (parsed && !parsed.isBuiltin && Array.isArray(parsed.catalog) && parsed.catalog.length > 0) {
+        cachedActiveRegulation = hydrateStoredRegulation(parsed);
+        cachedRegulationLoadedAt = now;
+        return cachedActiveRegulation;
+      }
+    }
+  } catch (err) {
+    console.warn('[curriculumKnowledgeBase] Falling back to builtin BSKAP catalog:', (err as any)?.message || err);
+  }
+
+  cachedActiveRegulation = getBuiltinRegulationBundle();
+  cachedRegulationLoadedAt = now;
+  return cachedActiveRegulation;
+}
+
 /**
  * Returns the Tier-1 National CP Catalog filtered strictly to phases valid for the tenant's school level.
- * E.g. SMA -> only Fase E & F, hiding SD/SMP-only phases (A–D) and subjects with no E/F phase.
+ * Automatically reads from the active Platform regulation bundle.
  */
 export function getNationalCpCatalogForLevel(level?: SchoolLevel | string): NationalCpEntry[] {
-  if (!level) return NATIONAL_CP_CATALOG;
+  const activeCatalog = getActiveRegulationBundle().catalog;
+  if (!level) return activeCatalog;
   const allowed = new Set<CurriculumPhase>(getAllowedPhasesForSchoolLevel(level));
   const filtered: NationalCpEntry[] = [];
 
-  for (const entry of NATIONAL_CP_CATALOG) {
+  for (const entry of activeCatalog) {
     const scopedPhases: Partial<Record<CurriculumPhase, NationalCpPhaseSpec>> = {};
     for (const ph of Object.keys(entry.phases) as CurriculumPhase[]) {
       if (allowed.has(ph) && entry.phases[ph]) {
@@ -288,7 +404,24 @@ export function getNationalCpCatalogForLevel(level?: SchoolLevel | string): Nati
 }
 
 const FASE_E_IPA_SUBJECTS = new Set(['fisika', 'kimia', 'biologi', 'ipa fisika', 'ipa kimia', 'ipa biologi']);
-const FASE_E_IPS_SUBJECTS = new Set(['sejarah', 'geografi', 'ekonomi', 'sosiologi', 'sejarah indonesia']);
+const FASE_E_IPS_SUBJECTS = new Set(['sejarah', 'geografi', 'ekonomi', 'sosiologi', 'sejarah indonesia', 'sejarah wajib', 'sejarah ind']);
+
+export function normalizeSubjectNameForMatch(raw: string): string {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/[./\-_&()]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function hasWholeWordAliasMatch(haystack: string, alias: string): boolean {
+  if (!haystack || !alias) return false;
+  return new RegExp(`(?:^|\\s)${escapeRegExp(alias)}(?:\\s|$)`).test(haystack);
+}
 
 export function findNationalCpReference(
   subject: string,
@@ -303,20 +436,22 @@ export function findNationalCpReference(
   cpSummary: string;
   elementDetails: OfficialCpElementDetail[];
 } {
-  const norm = String(subject || '').toLowerCase().trim();
+  const activeReg = getActiveRegulationBundle();
+  const activeCatalog = activeReg.catalog;
+  const norm = normalizeSubjectNameForMatch(subject);
 
-  // Official BSKAP 046/2025 Kelas X (Fase E) mapping:
+  // Official BSKAP Kelas X (Fase E) mapping:
   // Fisika/Kimia/Biologi in Fase E are formally under IPA (code VII) Fase E;
   // Sejarah/Geografi/Ekonomi/Sosiologi in Fase E are formally under IPS (code XII) Fase E.
   if (phase === 'E') {
     if (FASE_E_IPA_SUBJECTS.has(norm)) {
-      const ipaEntry = NATIONAL_CP_CATALOG.find((e) => e.code === 'VII');
+      const ipaEntry = activeCatalog.find((e) => e.code === 'VII');
       const phaseData = ipaEntry?.phases.E;
       if (ipaEntry && phaseData) {
         return {
           matched: true,
           code: ipaEntry.code,
-          subjectName: `${subject} (Rumpun ${ipaEntry.subjectName} — Fase E BSKAP 046/2025)`,
+          subjectName: `${subject} (Rumpun ${ipaEntry.subjectName} — Fase E ${activeReg.regulationCode})`,
           phase,
           elements: phaseData.elements,
           coreScope: phaseData.coreScope,
@@ -326,13 +461,13 @@ export function findNationalCpReference(
       }
     }
     if (FASE_E_IPS_SUBJECTS.has(norm)) {
-      const ipsEntry = NATIONAL_CP_CATALOG.find((e) => e.code === 'XII');
+      const ipsEntry = activeCatalog.find((e) => e.code === 'XII');
       const phaseData = ipsEntry?.phases.E;
       if (ipsEntry && phaseData) {
         return {
           matched: true,
           code: ipsEntry.code,
-          subjectName: `${subject} (Rumpun ${ipsEntry.subjectName} — Fase E BSKAP 046/2025)`,
+          subjectName: `${subject} (Rumpun ${ipsEntry.subjectName} — Fase E ${activeReg.regulationCode})`,
           phase,
           elements: phaseData.elements,
           coreScope: phaseData.coreScope,
@@ -343,13 +478,29 @@ export function findNationalCpReference(
     }
   }
 
-  // Prefer exact alias match first (so "Matematika Tingkat Lanjut" doesn't collide with "Matematika")
-  const exactMatch = NATIONAL_CP_CATALOG.find((entry) => entry.aliases.some((alias) => norm === alias));
-  const fuzzyMatch =
-    exactMatch ||
-    NATIONAL_CP_CATALOG.find((entry) =>
-      entry.aliases.some((alias) => norm.includes(alias) || alias.includes(norm))
-    );
+  // 1. Prefer exact normalized alias match first (so "MAT. LANJUT" hits IV.2 and "MAT. WAJIB" hits IV.1)
+  const exactMatch = activeCatalog.find((entry) =>
+    entry.aliases.some((alias) => normalizeSubjectNameForMatch(alias) === norm)
+  );
+
+  // 2. Otherwise find the most specific word-boundary alias match (longest alias wins; prevents "mat" matching "informatika")
+  let fuzzyMatch: NationalCpEntry | undefined = exactMatch;
+  if (!fuzzyMatch && norm) {
+    let bestScore = 0;
+    for (const entry of activeCatalog) {
+      for (const rawAlias of entry.aliases) {
+        const alias = normalizeSubjectNameForMatch(rawAlias);
+        if (!alias) continue;
+        const matched =
+          hasWholeWordAliasMatch(norm, alias) ||
+          (norm.length >= 5 && hasWholeWordAliasMatch(alias, norm));
+        if (matched && alias.length > bestScore) {
+          bestScore = alias.length;
+          fuzzyMatch = entry;
+        }
+      }
+    }
+  }
 
   if (fuzzyMatch) {
     const phaseData =
@@ -378,7 +529,7 @@ export function findNationalCpReference(
     phase,
     elements: ['Pemahaman Konsep', 'Keterampilan Proses / Penerapan'],
     coreScope: [],
-    cpSummary: `Capaian Pembelajaran Fase ${phase} (${PHASE_DESCRIPTIONS[phase].grades}) mengacu pada Kurikulum Merdeka (Keputusan Kepala BSKAP No. 046/H/KR/2025 & Permendikdasmen No. 13 Tahun 2025).`,
+    cpSummary: `Capaian Pembelajaran Fase ${phase} (${PHASE_DESCRIPTIONS[phase].grades}) mengacu pada ${activeReg.regulationTitle} (${activeReg.regulationCode}).`,
     elementDetails: [],
   };
 }

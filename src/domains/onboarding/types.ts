@@ -86,6 +86,7 @@ export interface SchoolReadinessSnapshot {
     hasCalendar: boolean;
     teachersCount: number;
     studentsCount: number;
+    isPartialFetchError?: boolean;
   };
 }
 
