@@ -161,6 +161,8 @@ test('RPP Engine v1.2-complete embeds Phase Calibration, Guardrails, 15/25/20/15
   assert.equal(rpp.observasiFormatif?.length, 4);
   assert.equal(rpp.observasiFormatif?.[0].bagianLabel?.startsWith('Bagian A'), true);
   assert.equal(rpp.asesmen.rubrikKktp.length, 3);
+  assert.equal(rpp.asesmen.rubrikKktp[0].aspek, 'Ketepatan Konsep & Pola');
+  assert.equal(rpp.identitas.modelPembelajaranLabel, 'Problem-Based Learning (PBL)');
   assert.equal(rpp.validationChecklist?.every((v) => v.passed), true);
 });
 

@@ -8,11 +8,9 @@ import {
   Clock,
   CheckCircle2,
   ShieldCheck,
-  Sparkles,
   BookOpenCheck,
   HelpCircle,
   Trophy,
-  AlertTriangle,
 } from 'lucide-react';
 import OfficialSchoolLetterhead from '../common/OfficialSchoolLetterhead';
 import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
@@ -739,45 +737,6 @@ export const StructuredLkpdDocumentModal: React.FC<StructuredLkpdDocumentModalPr
               <p className="text-[11px] text-slate-500 mt-0.5">
                 Tersinkron dengan RPP: {lkpd.linkedRppTitle} • Guru: {lkpd.identitas.namaGuru}
               </p>
-            </div>
-
-            {/* Automated Sync Audit Banner */}
-            <div className="p-3 rounded-xl bg-slate-50 border border-slate-300 text-xs space-y-2 avoid-break">
-              <p className="font-extrabold text-slate-900 flex items-center gap-1.5">
-                <Sparkles className="w-4 h-4 text-indigo-600" />
-                Validator Otomatis Sinkronisasi RPP ↔ LKPD (Standar Sekolah)
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
-                {[
-                  { ok: audit.allFiveSyncIdsPaired, text: 'Seluruh 5 bagian (Bagian A s.d. Bagian E) berpasangan RPP ↔ LKPD' },
-                  { ok: audit.timeAllocationMatchesRpp, text: `Alokasi waktu cocok ${totalMenitAktual} menit (${lkpd.identitas.jpCount} JP)` },
-                  { ok: audit.formalFormulaDeferredToStage3, text: 'Rumus & istilah teknis ditunda hingga Bagian C (Temukan Polanya)' },
-                  { ok: audit.formativeSummativeSeparated, text: 'Bagian A–D Formatif Non-Grading & Rubrik 4 Level khusus Bagian E' },
-                  { ok: audit.differentiationBoxesSynced, text: 'Kotak Bantuan, Cek Mandiri, Refleksi 1 Kalimat & Level Bos lengkap' },
-                  { ok: audit.notOnlyMultipleChoice !== false, text: 'Bukan kumpulan soal pilihan ganda semata (ruang eksplorasi aktif)' },
-                  {
-                    ok: audit.phaseCalibrationApplied !== false,
-                    text: lkpd.phaseCalibration
-                      ? `Kalibrasi jenjang aktif (${lkpd.phaseCalibration.label}: ${lkpd.phaseCalibration.mencongakMode})`
-                      : 'Kalibrasi jenjang aktif',
-                  },
-                  { ok: audit.formulaTextClean, text: 'Audit EYD V & teks rumus Matematika/Fisika/Kimia/Biologi bersih' },
-                ].map((c, idx) => (
-                  <div
-                    key={idx}
-                    className={`flex items-start gap-1.5 p-1.5 rounded border ${
-                      c.ok ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-amber-50 border-amber-200 text-amber-900'
-                    }`}
-                  >
-                    {c.ok ? (
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
-                    ) : (
-                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-                    )}
-                    <span>{c.text}</span>
-                  </div>
-                ))}
-              </div>
             </div>
 
             {/* Kunci Jawaban per Sync ID */}

@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { X, Printer, Upload, Edit3, Eye, Clock, CheckCircle2, ShieldCheck, Sparkles, AlertTriangle } from 'lucide-react';
+import { X, Printer, Upload, Edit3, Eye, Clock, CheckCircle2, ShieldCheck, Sparkles } from 'lucide-react';
 import OfficialSchoolLetterhead from '../common/OfficialSchoolLetterhead';
 import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
 import { ScienceRichText } from '../shared/ScienceRichText';
@@ -561,11 +561,7 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
                 {rpp.judulRpp}
               </h1>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                {isGasingStyle
-                  ? `Gaya Sekolah Default: GASING × BBL × Deep Learning v1.2${
-                      rpp.phaseCalibration ? ` (${rpp.phaseCalibration.label})` : ''
-                    } • PPA Revisi 2025 • BSKAP 046/2025`
-                  : 'Berbasis Permendikdasmen No. 13/2025 • BSKAP No. 046/H/KR/2025 • PPA Revisi Juli 2025'}
+                Berbasis Permendikdasmen No. 13/2025 • BSKAP No. 046/H/KR/2025 • PPA Revisi Juli 2025
               </p>
             </div>
 
@@ -592,7 +588,12 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
                 </tr>
                 <tr>
                   <td className="border border-slate-300 bg-slate-50 px-2.5 py-1.5 font-semibold">Model Pembelajaran</td>
-                  <td className="border border-slate-300 px-2.5 py-1.5" colSpan={3}>{rpp.identitas.modelPembelajaranLabel}</td>
+                  <td className="border border-slate-300 px-2.5 py-1.5" colSpan={3}>
+                    {String(rpp.identitas.modelPembelajaranLabel || '').replace(
+                      /^GASING\s*[×x]\s*BBL\s*[×x]\s*Deep Learning\s*[•\-–]\s*/i,
+                      ''
+                    )}
+                  </td>
                 </tr>
               </tbody>
             </table>
@@ -873,27 +874,6 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
                     </tbody>
                   </table>
                 </div>
-
-                {rpp.validationChecklist && rpp.validationChecklist.length > 0 && (
-                  <div className="p-2.5 rounded bg-slate-50 border border-slate-200 avoid-break">
-                    <strong className="block text-slate-800 mb-1 text-[11px]">Validator Otomatis Kualitas RPP:</strong>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[10px]">
-                      {rpp.validationChecklist.map((vc, idx) => (
-                        <div key={idx} className="flex items-start gap-1.5 text-slate-700">
-                          {vc.passed ? (
-                            <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0 mt-0.5" />
-                          ) : (
-                            <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0 mt-0.5" />
-                          )}
-                          <span>
-                            {vc.label}
-                            {vc.note ? ` (${vc.note})` : ''}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 avoid-break">
                   <div className="p-2 rounded border border-slate-200">

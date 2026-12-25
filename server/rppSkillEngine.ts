@@ -489,11 +489,11 @@ ${modelStageMapping}
    - Bagian E (syncId: "STAGE_5_TRANSFER", tahap: "Penutup", ~${minStage5} menit / 25%): Aplikasi Mendalam & Refleksi (DL Meaningful & Mindful • BBL Konsolidasi Memori). Berikan 1 studi kasus nyata/lintas konteks untuk diskusi kelompok ("Misi Dunia Nyata") + panduan menutup kelas dengan refleksi metakognitif 1 kalimat. Ini adalah SATU-SATUNYA tahap asesmen sumatif (grading).
 
 4. MESIN RUBRIK PENILAIAN (FORMATIF & SUMATIF):
-   - Asesmen Formatif (Bagian A s.d. Bagian D): MURNI NON-GRADING (BBL_02). WAJIB menghasilkan array "observasiFormatif" berupa checklist observasi cepat 3 level ("Belum Muncul" | "Mulai Muncul" | "Konsisten") untuk memantau proses berpikir saat eksplorasi dan mencongak.
-   - Asesmen Sumatif (KHUSUS Bagian E / STAGE_5_TRANSFER): GRADING (masuk penilaian capaian pembelajaran). WAJIB menyusun "rubrikKktp" analitik 4 level ("1 - Perlu Bimbingan" = baruMemulai, "2 - Cukup" = berkembang, "3 - Baik" = cakap, "4 - Sangat Baik" = mahir) dengan 3 kriteria WAJIB berikut secara PERSIS:
-     1) "Ketepatan Konsep & Pola (GASING)" — akurasi penerapan konsep/rumus dari Tahap 3 tanpa kesalahan prosedural mendasar.
-     2) "Transfer & Analisis Konteks Nyata (DL: Meaningful)" — kemampuan menggunakan konsep untuk memecahkan studi kasus dunia nyata di Tahap 5.
-     3) "Kesadaran Proses Berpikir (DL: Mindful)" — kejelasan argumen, alasan pengambilan keputusan, dan kualitas refleksi 1 kalimat.
+   - Asesmen Formatif (Bagian A s.d. Bagian D): MURNI NON-GRADING (BBL_02). WAJIB menghasilkan array "observasiFormatif" berupa checklist observasi cepat 3 level ("Belum Muncul" | "Mulai Muncul" | "Konsisten") untuk memantau proses berpikir saat eksplorasi dan latihan cepat.
+   - Asesmen Sumatif (KHUSUS Bagian E / STAGE_5_TRANSFER): GRADING (masuk penilaian capaian pembelajaran). WAJIB menyusun "rubrikKktp" analitik 4 level ("1 - Perlu Bimbingan" = baruMemulai, "2 - Cukup" = berkembang, "3 - Baik" = cakap, "4 - Sangat Baik" = mahir) dengan 3 kriteria WAJIB berikut secara formal (tanpa singkatan internal AI):
+     1) "Ketepatan Konsep & Pola" — akurasi penerapan konsep/rumus dari Tahap 3 tanpa kesalahan prosedural mendasar.
+     2) "Transfer & Analisis Konteks Nyata" — kemampuan menggunakan konsep untuk memecahkan studi kasus dunia nyata di Tahap 5.
+     3) "Kesadaran Proses Berpikir" — kejelasan argumen, alasan pengambilan keputusan, dan kualitas refleksi 1 kalimat.
 
 5. MESIN DIFERENSIASI (SCAFFOLDING VS PENGAYAAN):
    - "perluBimbingan" (Strategi Langkah Mikro & Pengurangan Beban Kognitif): Skenario intervensi 3–5 menit saat peserta didik tidak lulus cek titik kritis atau kesulitan melihat pola di Bagian B/C — guru memecah soal menjadi langkah mikro, kembali ke alat peraga/analogi lebih sederhana, atau memasangkan dengan tutor sebaya; tersinkron dengan "Kotak Bantuan (Hint Box)" berisi contoh terisi sebagian pada LKPD Bagian B & C.
@@ -595,7 +595,7 @@ KEMBALIKAN JSON MURNI (tanpa markdown codefence) dengan skema PERSIS berikut:
     "tujuanPembelajaran": ["TP operasional 1 (Kompetensi + Konten + target SOLO)", "TP operasional 2"],
     "pemahamanBermakna": "Esensi konsep yang tetap melekat dalam kehidupan nyata peserta didik",
     "pertanyaanPemantik": ["Pertanyaan pemantik yang membangkitkan rasa ingin tahu (bahasa sehari-hari, tanpa jargon)"],
-    "praktikPedagogis": "Penjelasan ringkas penerapan GASING × BBL × Deep Learning & model pembelajaran terpilih",
+    "praktikPedagogis": "Penjelasan ringkas penerapan model pembelajaran terpilih (${modelMeta.label}) dan prinsip Pembelajaran Mendalam (tanpa menyebut kode/istilah internal AI)",
     "kemitraanPembelajaran": "Kolaborasi antarpeserta didik (Konsultan Kelompok) dan keterlibatan orang tua/komunitas",
     "lingkunganPembelajaran": "Budaya belajar aman psikologis (BBL Safe Space), inklusif, saling memuliakan",
     "pemanfaatanDigital": "Pemanfaatan media/teknologi digital yang realistis sesuai sarana kelas"
@@ -670,21 +670,21 @@ ${observasiFormatifSchema}
     "contohSoalAtauTugas": ["Butir Misi Dunia Nyata 1 (kontekstual Bagian E)", "Butir Analisis & Argumen Keputusan 2", "Butir Refleksi 1 Kalimat (Mindful)"],
     "rubrikKktp": [
       {
-        "aspek": "Ketepatan Konsep & Pola (GASING)",
+        "aspek": "Ketepatan Konsep & Pola",
         "baruMemulai": "1 - Perlu Bimbingan: ...",
         "berkembang": "2 - Cukup: ...",
         "cakap": "3 - Baik (Tuntas KKTP): ...",
         "mahir": "4 - Sangat Baik: ..."
       },
       {
-        "aspek": "Transfer & Analisis Konteks Nyata (DL: Meaningful)",
+        "aspek": "Transfer & Analisis Konteks Nyata",
         "baruMemulai": "1 - Perlu Bimbingan: ...",
         "berkembang": "2 - Cukup: ...",
         "cakap": "3 - Baik (Tuntas KKTP): ...",
         "mahir": "4 - Sangat Baik: ..."
       },
       {
-        "aspek": "Kesadaran Proses Berpikir (DL: Mindful)",
+        "aspek": "Kesadaran Proses Berpikir",
         "baruMemulai": "1 - Perlu Bimbingan: ...",
         "berkembang": "2 - Cukup: ...",
         "cakap": "3 - Baik (Tuntas KKTP): ...",
@@ -760,21 +760,21 @@ function buildDefaultObservasiFormatif(rawObs: any[], topic: string): RppObserva
 function buildDefaultGasingRubrik(rawRubrik: any[], topic: string): RppKktpRow[] {
   const mandatoryDefaults: RppKktpRow[] = [
     {
-      aspek: 'Ketepatan Konsep & Pola (GASING)',
+      aspek: 'Ketepatan Konsep & Pola',
       baruMemulai: `1 - Perlu Bimbingan: Masih melakukan kesalahan prosedural mendasar dalam menerapkan konsep atau rumus ${topic} dari Bagian C.`,
       berkembang: `2 - Cukup: Menerapkan sebagian besar langkah konsep ${topic} dengan benar, namun masih terdapat kekeliruan prosedural kecil.`,
       cakap: `3 - Baik (Tuntas): Menerapkan konsep dan rumus ${topic} dari Bagian C secara tepat tanpa kesalahan prosedural mendasar.`,
       mahir: `4 - Sangat Baik: Menerapkan konsep dan rumus ${topic} secara tepat, efisien, dan mampu memverifikasi kebenaran langkahnya secara mandiri.`,
     },
     {
-      aspek: 'Transfer & Analisis Konteks Nyata (DL: Meaningful)',
+      aspek: 'Transfer & Analisis Konteks Nyata',
       baruMemulai: '1 - Perlu Bimbingan: Belum mampu mengaitkan konsep yang dipelajari dengan studi kasus Misi Dunia Nyata di Bagian E.',
       berkembang: '2 - Cukup: Mampu mengenali unsur masalah dunia nyata, tetapi solusi yang disusun masih sebagian atau kurang lengkap.',
       cakap: '3 - Baik (Tuntas): Mampu menganalisis dan memecahkan studi kasus Misi Dunia Nyata di Bagian E secara logis dan relevan.',
       mahir: '4 - Sangat Baik: Mampu memecahkan studi kasus dunia nyata secara mendalam serta memprediksi dampak jika variabel konteks diubah.',
     },
     {
-      aspek: 'Kesadaran Proses Berpikir (DL: Mindful)',
+      aspek: 'Kesadaran Proses Berpikir',
       baruMemulai: '1 - Perlu Bimbingan: Belum mampu menjelaskan alasan di balik jawaban maupun menuliskan refleksi 1 kalimat yang bermakna.',
       berkembang: '2 - Cukup: Menyampaikan alasan pengambilan keputusan secara singkat, tetapi refleksi belum menunjukkan kesadaran proses berpikir.',
       cakap: '3 - Baik (Tuntas): Menjelaskan argumen dan alasan keputusan dengan jelas serta menulis refleksi 1 kalimat yang jujur dan bermakna.',
@@ -885,10 +885,7 @@ export function validateAndNormalizeStructuredRpp(
       jpCount: meta.jpCount,
       namaGuru: meta.teacherName,
       kepalaSekolah: meta.principalName,
-      modelPembelajaranLabel:
-        style === 'gasing_bbl_dl'
-          ? `GASING × BBL × Deep Learning • ${modelMeta.label}`
-          : modelMeta.label,
+      modelPembelajaranLabel: modelMeta.label,
     },
     identifikasi: {
       kesiapanMurid: String(
@@ -925,9 +922,7 @@ export function validateAndNormalizeStructuredRpp(
         : [`Mengapa pemahaman tentang ${meta.topic} penting dalam kehidupan sehari-hari kita?`],
       praktikPedagogis: String(
         sanitizedRaw?.desainPembelajaran?.praktikPedagogis ||
-          (style === 'gasing_bbl_dl'
-            ? `Integrasi GASING × BBL × Deep Learning (${phaseCal.label}: ${phaseCal.mencongakMode}) melalui model ${modelMeta.label} dengan alur Bagian A hingga Bagian E.`
-            : modelMeta.label)
+          `Penerapan model ${modelMeta.label} terintegrasi prinsip Pembelajaran Mendalam (berkesadaran, bermakna, dan menggembirakan).`
       ),
       kemitraanPembelajaran: String(
         sanitizedRaw?.desainPembelajaran?.kemitraanPembelajaran ||
