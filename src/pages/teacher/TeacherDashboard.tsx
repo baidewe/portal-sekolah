@@ -78,25 +78,40 @@ export default function TeacherDashboard() {
     };
   }, [profile?.uid, isVirtualMode]);
 
-  const tabs = [
-    { id: 'absensi', label: 'Absensi & Jurnal', icon: <Users className="w-5 h-5" /> },
-    { id: 'interaksi', label: 'Siswa & Ekskul', icon: <MessageSquare className="w-5 h-5 text-indigo-600" /> },
-    { id: 'piket', label: 'Guru Piket', icon: <AlertCircle className="w-5 h-5" /> },
-    ...(homeroomClass ? [{ id: 'walikelas', label: 'Wali Kelas', icon: <Users className="w-5 h-5 text-indigo-500" /> }] : []),
-    { id: 'promes', label: 'Prota & Promes', icon: <BookOpen className="w-5 h-5" /> },
-    { id: 'materi', label: 'RPP & LKPD', icon: <FileText className="w-5 h-5" /> },
-    { id: 'lms', label: 'Kelas Digital (LMS)', icon: <CheckSquare className="w-5 h-5" /> },
-    { id: 'nilai', label: 'Input Nilai', icon: <Award className="w-5 h-5" /> },
-    { id: 'supervisi', label: 'Supervisi Admin', icon: <CheckCircle className="w-5 h-5" /> },
-    { id: 'legal', label: 'Berkas Legal', icon: <ShieldCheck className="w-5 h-5" /> },
-    { id: 'catatan', label: 'Catatan Khusus', icon: <MessageSquare className="w-5 h-5" /> },
-    { id: 'ketersediaan', label: 'Ketersediaan Waktu', icon: <Clock className="w-5 h-5" /> },
-    { id: 'tools', label: 'Alat Guru', icon: <Key className="w-5 h-5" /> },
+  const tabGroups = [
+    {
+      title: 'Tugas Harian',
+      items: [
+        { id: 'absensi', label: 'Absensi & Jurnal', icon: <Users className="w-4 h-4" /> },
+        { id: 'nilai', label: 'Input Nilai', icon: <Award className="w-4 h-4" /> },
+        { id: 'interaksi', label: 'Siswa & Ekskul', icon: <MessageSquare className="w-4 h-4" /> },
+        { id: 'piket', label: 'Guru Piket', icon: <AlertCircle className="w-4 h-4" /> },
+        ...(homeroomClass ? [{ id: 'walikelas', label: 'Wali Kelas', icon: <Users className="w-4 h-4" /> }] : []),
+      ],
+    },
+    {
+      title: 'Perangkat & Kelas',
+      items: [
+        { id: 'promes', label: 'Prota & Promes', icon: <BookOpen className="w-4 h-4" /> },
+        { id: 'materi', label: 'RPP & LKPD', icon: <FileText className="w-4 h-4" /> },
+        { id: 'lms', label: 'Kelas Digital (LMS)', icon: <CheckSquare className="w-4 h-4" /> },
+      ],
+    },
+    {
+      title: 'Administrasi & Lainnya',
+      items: [
+        { id: 'supervisi', label: 'Supervisi Admin', icon: <CheckCircle className="w-4 h-4" /> },
+        { id: 'legal', label: 'Berkas Legal', icon: <ShieldCheck className="w-4 h-4" /> },
+        { id: 'catatan', label: 'Catatan Khusus', icon: <MessageSquare className="w-4 h-4" /> },
+        { id: 'ketersediaan', label: 'Ketersediaan Waktu', icon: <Clock className="w-4 h-4" /> },
+        { id: 'tools', label: 'Alat Guru', icon: <Key className="w-4 h-4" /> },
+      ],
+    },
   ];
 
   return (
     <div className="space-y-5 sm:space-y-6">
-      <div className="bg-white rounded-xl shadow-none sm:shadow-sm border border-slate-200 p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      <div className="bg-white rounded-xl border border-slate-200/80 p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h2 className="text-xl sm:text-2xl font-bold text-slate-800 mb-1 tracking-tight">Dashboard Guru</h2>
           <p className="text-slate-500 text-sm">Kelola kelas, presensi siswa, materi, dan nilai dengan rapi.</p>
@@ -108,25 +123,43 @@ export default function TeacherDashboard() {
 
       <TeacherTodaySummary profile={profile} frozen={frozen} onNavigateTab={setActiveTab} />
 
-      <div className="bg-white rounded-xl shadow-none sm:shadow-sm border border-slate-200 overflow-hidden">
-        <div className="border-b border-slate-200">
-          <nav className="flex -mb-px overflow-x-auto no-scrollbar">
-            {tabs.map((tab) => (
-              <button
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
-                className={`whitespace-nowrap py-3.5 px-4 sm:px-5 border-b-2 font-semibold text-sm flex items-center space-x-2 transition-colors ${
-                  activeTab === tab.id
-                    ? 'border-emerald-700 text-emerald-800 bg-emerald-50/50'
-                    : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
-                }`}
-              >
-                {tab.icon}
-                <span>{tab.label}</span>
-              </button>
-            ))}
-          </nav>
-        </div>
+      <div className="bg-white rounded-xl border border-slate-200/80 overflow-hidden">
+        <nav
+          aria-label="Navigasi Dashboard Guru"
+          className="border-b border-slate-200/80 bg-[#F6F8F7]/70 p-4 sm:p-5 space-y-4"
+        >
+          {tabGroups.map((group) => (
+            <div key={group.title}>
+              <div className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold mb-2">
+                {group.title}
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5">
+                {group.items.map((tab) => {
+                  const isActive = activeTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setActiveTab(tab.id)}
+                      className={`min-h-[48px] flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-left text-sm font-medium transition-all ${
+                        isActive
+                          ? 'bg-emerald-700 border-emerald-700 text-white shadow-sm'
+                          : 'bg-white border-slate-200/80 text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40'
+                      }`}
+                    >
+                      <span className={`shrink-0 ${isActive ? 'text-white' : 'text-slate-500'}`}>
+                        {tab.icon}
+                      </span>
+                      <span className="leading-tight">
+                        {tab.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </nav>
 
         <div className="p-4 sm:p-6">
           {activeTab === 'absensi' && <AbsensiPanel profile={profile} frozen={frozen} />}

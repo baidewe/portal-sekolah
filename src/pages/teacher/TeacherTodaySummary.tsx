@@ -314,15 +314,15 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
         const visibleItems = showAllMissedSop ? missedSopSessions : missedSopSessions.slice(0, 4);
         return (
           <div
-            className={`p-4 rounded-2xl border space-y-2.5 ${
+            className={`p-4 sm:p-5 rounded-xl border space-y-3 ${
               isUrgent
-                ? 'bg-rose-50/90 border-rose-200 text-rose-950'
-                : 'bg-amber-50/80 border-amber-200 text-amber-950'
+                ? 'bg-rose-50/70 border-rose-200 text-rose-800'
+                : 'bg-amber-50/60 border-amber-200 text-amber-800'
             }`}
           >
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2 text-xs sm:text-sm font-bold">
-                <ShieldAlert className={`w-4 h-4 shrink-0 ${isUrgent ? 'text-rose-600' : 'text-amber-600'}`} />
+                <ShieldAlert className={`w-4 h-4 shrink-0 ${isUrgent ? 'text-rose-600' : 'text-amber-700'}`} />
                 <span>
                   {isUrgent
                     ? `Pengingat SOP Absen: ${missedSopSessions.length} Sesi Belum Diabsen (${pastMissedCount} Terlewat)`
@@ -332,8 +332,8 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
               <button
                 type="button"
                 onClick={() => onNavigateTab('absensi')}
-                className={`text-xs font-bold px-3 py-1 rounded-lg text-white transition-colors ${
-                  isUrgent ? 'bg-rose-600 hover:bg-rose-700' : 'bg-amber-600 hover:bg-amber-700'
+                className={`min-h-[38px] text-xs font-semibold px-3.5 py-2 rounded-lg text-white transition-colors ${
+                  isUrgent ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-700 hover:bg-emerald-800'
                 }`}
               >
                 Isi Absen Sekarang →
@@ -348,13 +348,13 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
                   }`}
                 >
                   <span
-                    className={`font-bold px-1.5 py-0.5 rounded text-[11px] ${
-                      item.isToday ? 'bg-amber-100 text-amber-900' : 'bg-rose-100 text-rose-800'
+                    className={`font-semibold px-1.5 py-0.5 rounded text-[11px] ${
+                      item.isToday ? 'bg-amber-100 text-amber-900' : 'bg-rose-50 text-rose-800'
                     }`}
                   >
                     Pertemuan ke-{item.pertemuanKe}
                   </span>
-                  <span className="font-semibold">
+                  <span className="font-semibold text-slate-800">
                     {item.className} • {item.subject}
                   </span>
                   <span className="text-[11px] text-slate-500">
@@ -367,7 +367,7 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
               <button
                 type="button"
                 onClick={() => setShowAllMissedSop((v) => !v)}
-                className={`text-[11px] font-semibold underline ${
+                className={`text-xs font-semibold underline ${
                   isUrgent ? 'text-rose-700' : 'text-amber-800'
                 }`}
               >
@@ -382,15 +382,15 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {/* CARD 1: AGENDA MENGAJAR HARI INI */}
-        <div className="bg-white rounded-2xl border border-gray-200 p-4 shadow-xs flex flex-col justify-between gap-3">
+        <div className="h-full bg-white rounded-xl border border-slate-200/80 p-4 sm:p-5 flex flex-col justify-between gap-4">
           <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-2.5">
-              <div className="p-2 rounded-xl bg-blue-50 text-blue-600">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-100 shrink-0">
                 <Calendar className="w-5 h-5" />
               </div>
               <div>
-                <div className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider">{todayLabel}</div>
-                <h4 className="font-bold text-gray-900 text-sm">
+                <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">{todayLabel}</div>
+                <h4 className="font-bold text-slate-800 text-sm mt-0.5 leading-snug">
                   {loading
                     ? 'Memuat jadwal...'
                     : todayExamsCount > 0 && todaySchedules.length === 0
@@ -409,10 +409,10 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
             </div>
             {todaySchedules.length > 0 && (
               <span
-                className={`text-[11px] font-bold px-2 py-0.5 rounded-full whitespace-nowrap ${
+                className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full whitespace-nowrap border ${
                   completedCount >= todaySchedules.length
-                    ? 'bg-emerald-100 text-emerald-700'
-                    : 'bg-blue-50 text-blue-700'
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : 'bg-slate-100 text-slate-700 border-slate-200'
                 }`}
               >
                 {completedCount}/{todaySchedules.length} Absen
@@ -420,11 +420,11 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
             <button
               type="button"
               onClick={() => onNavigateTab('absensi')}
-              className="text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 px-3 py-1.5 rounded-lg inline-flex items-center gap-1 transition-colors"
+              className="min-h-[40px] text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 px-3.5 py-2 rounded-lg inline-flex items-center gap-1.5 transition-colors"
             >
               Buka Absensi <ArrowRight className="w-3.5 h-3.5" />
             </button>
@@ -432,7 +432,7 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
               type="button"
               onClick={openLeaveForm}
               disabled={frozen}
-              className="text-xs font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-3 py-1.5 rounded-lg inline-flex items-center gap-1 transition-colors disabled:opacity-50"
+              className="min-h-[40px] text-xs font-semibold text-amber-800 bg-amber-50/80 hover:bg-amber-100 border border-amber-200 px-3.5 py-2 rounded-lg inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
             >
               <Send className="w-3.5 h-3.5" /> Izin / Titip Tugas
             </button>
@@ -441,22 +441,22 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
 
         {/* CARD 2: STATUS GURU PIKET HARI INI (DARI KURIKULUM) */}
         <div
-          className={`rounded-2xl border p-4 shadow-xs flex flex-col justify-between gap-3 ${
+          className={`h-full rounded-xl border p-4 sm:p-5 flex flex-col justify-between gap-4 ${
             isMePiketToday
-              ? 'bg-amber-50/80 border-amber-300'
-              : 'bg-white border-gray-200'
+              ? 'bg-amber-50/60 border-amber-200'
+              : 'bg-white border-slate-200/80'
           }`}
         >
           <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-2.5">
-              <div className={`p-2 rounded-xl ${isMePiketToday ? 'bg-amber-200 text-amber-800' : 'bg-orange-50 text-orange-600'}`}>
+            <div className="flex items-start gap-3">
+              <div className={`p-2.5 rounded-xl border shrink-0 ${isMePiketToday ? 'bg-amber-100 text-amber-800 border-amber-200' : 'bg-amber-50 text-amber-700 border-amber-100'}`}>
                 <ShieldAlert className="w-5 h-5" />
               </div>
               <div>
-                <div className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">
+                <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
                   Jadwal Piket ({DAY_NAMES[todayIdx]})
                 </div>
-                <h4 className="font-bold text-gray-900 text-sm">
+                <h4 className="font-bold text-slate-800 text-sm mt-0.5 leading-snug">
                   {isMePiketToday
                     ? 'Anda Bertugas Piket Hari Ini'
                     : piketToday?.teacherName
@@ -466,14 +466,14 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
               </div>
             </div>
             {openAbsencesCount > 0 && (
-              <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 border border-rose-200 whitespace-nowrap">
+              <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-rose-50 text-rose-800 border border-rose-200 whitespace-nowrap">
                 {openAbsencesCount} Titip Tugas
               </span>
             )}
           </div>
 
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs text-gray-600">
+          <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+            <span className="text-xs text-slate-600">
               {openAbsencesCount > 0
                 ? `${openAbsencesCount} kelas kosong menunggu diambil alih.`
                 : 'Belum ada laporan kelas kosong hari ini.'}
@@ -481,7 +481,7 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
             <button
               type="button"
               onClick={() => onNavigateTab('piket')}
-              className="text-xs font-semibold text-amber-800 hover:text-amber-950 inline-flex items-center gap-1 whitespace-nowrap"
+              className="min-h-[40px] text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-3 py-2 rounded-lg inline-flex items-center gap-1 whitespace-nowrap transition-colors"
             >
               Panel Piket <ArrowRight className="w-3.5 h-3.5" />
             </button>
@@ -489,23 +489,29 @@ export default function TeacherTodaySummary({ profile, frozen, onNavigateTab }: 
         </div>
 
         {/* CARD 3: PENGUMUMAN TERBARU SEKOLAH */}
-        <div className="bg-white rounded-2xl border border-gray-200 p-4 shadow-xs flex flex-col justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-xl bg-indigo-50 text-indigo-600">
-              <Bell className="w-5 h-5" />
+        <div className="h-full bg-white rounded-xl border border-slate-200/80 p-4 sm:p-5 flex flex-col justify-between gap-4">
+          <div className="space-y-2.5">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-100 shrink-0">
+                <Bell className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Info Sekolah</div>
+                <h4 className="font-bold text-slate-800 text-sm mt-0.5 truncate">
+                  {latestAnnouncement ? latestAnnouncement.title : 'Belum Ada Pengumuman Terbaru'}
+                </h4>
+              </div>
             </div>
-            <div className="min-w-0">
-              <div className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider">Info Sekolah</div>
-              <h4 className="font-bold text-gray-900 text-sm truncate">
-                {latestAnnouncement ? latestAnnouncement.title : 'Belum Ada Pengumuman Terbaru'}
-              </h4>
-            </div>
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed line-clamp-2">
+              {latestAnnouncement
+                ? latestAnnouncement.content
+                : 'Pengumuman resmi dari Kepala Sekolah atau Admin akan muncul otomatis di sini.'}
+            </p>
           </div>
-          <p className="text-xs text-gray-600 line-clamp-2">
-            {latestAnnouncement
-              ? latestAnnouncement.content
-              : 'Pengumuman resmi dari Kepala Sekolah atau Admin akan muncul otomatis di sini.'}
-          </p>
+          <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
+            <span>Papan Informasi Resmi</span>
+            {latestAnnouncement?.date && <span>{latestAnnouncement.date}</span>}
+          </div>
         </div>
       </div>
 
