@@ -17,7 +17,7 @@ import {
 import OfficialSchoolLetterhead from '../common/OfficialSchoolLetterhead';
 import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
 import { ScienceRichText } from '../shared/ScienceRichText';
-import { RppKktpRowClient, RppSyncIdClient } from './StructuredRppDocumentModal';
+import { RppKktpRowClient, RppPhaseCalibrationClient, RppSyncIdClient } from './StructuredRppDocumentModal';
 
 export interface LkpdHintBoxClient {
   judul: string;
@@ -38,20 +38,25 @@ export interface LkpdTantanganLevelBosClient {
 
 export interface LkpdStageItemClient {
   syncId: RppSyncIdClient;
+  bagianKode?: 'Bagian A' | 'Bagian B' | 'Bagian C' | 'Bagian D' | 'Bagian E';
   judulTahap: string;
   estimasiMenit: number;
   statusPenilaian: 'Formatif (Non-Grading)' | 'Sumatif (Dinilai)';
   instruksiSiswa: string[];
   aktivitasAtauSoal: string[];
   ruangJawabanHint: string;
+  statusPemanasanChecklist?: boolean;
+  compactQuickAnswerMode?: boolean;
   hintBox?: LkpdHintBoxClient | null;
   cekMandiri?: LkpdCekMandiriClient | null;
   kriteriaSukses?: string[];
+  refleksiSatuKalimatPrompt?: string | null;
   tantanganLevelBos?: LkpdTantanganLevelBosClient | null;
 }
 
 export interface LkpdTeacherAnswerKeyItemClient {
   syncId: RppSyncIdClient;
+  bagianKode?: string;
   judulTahap: string;
   kunciAtauContohRespon: string[];
   catatanPenilaian: string;
@@ -63,6 +68,8 @@ export interface LkpdSyncAuditClient {
   formalFormulaDeferredToStage3: boolean;
   formativeSummativeSeparated: boolean;
   differentiationBoxesSynced: boolean;
+  notOnlyMultipleChoice?: boolean;
+  phaseCalibrationApplied?: boolean;
   formulaTextClean: boolean;
   formulaIssues: string[];
 }
@@ -70,6 +77,7 @@ export interface LkpdSyncAuditClient {
 export interface StructuredLkpdDocumentClient {
   judulLkpd: string;
   pedagogicalStyle: 'gasing_bbl_dl' | 'ppa_standard';
+  phaseCalibration?: RppPhaseCalibrationClient;
   linkedRppTitle: string;
   identitas: {
     satuanPendidikan: string;
@@ -109,11 +117,11 @@ interface StructuredLkpdDocumentModalProps {
 }
 
 const SYNC_STAGE_BADGE: Record<RppSyncIdClient, { label: string; color: string }> = {
-  STAGE_1_GATE: { label: 'STAGE_1_GATE', color: 'bg-sky-100 text-sky-900 border-sky-300' },
-  STAGE_2_CONCRETE: { label: 'STAGE_2_CONCRETE', color: 'bg-amber-100 text-amber-900 border-amber-300' },
-  STAGE_3_ABSTRACT: { label: 'STAGE_3_ABSTRACT', color: 'bg-indigo-100 text-indigo-900 border-indigo-300' },
-  STAGE_4_REFLEX: { label: 'STAGE_4_REFLEX', color: 'bg-teal-100 text-teal-900 border-teal-300' },
-  STAGE_5_TRANSFER: { label: 'STAGE_5_TRANSFER', color: 'bg-emerald-100 text-emerald-900 border-emerald-300' },
+  STAGE_1_GATE: { label: 'Bagian A', color: 'bg-sky-100 text-sky-900 border-sky-300' },
+  STAGE_2_CONCRETE: { label: 'Bagian B', color: 'bg-amber-100 text-amber-900 border-amber-300' },
+  STAGE_3_ABSTRACT: { label: 'Bagian C', color: 'bg-indigo-100 text-indigo-900 border-indigo-300' },
+  STAGE_4_REFLEX: { label: 'Bagian D', color: 'bg-teal-100 text-teal-900 border-teal-300' },
+  STAGE_5_TRANSFER: { label: 'Bagian E', color: 'bg-emerald-100 text-emerald-900 border-emerald-300' },
 };
 
 export const StructuredLkpdDocumentModal: React.FC<StructuredLkpdDocumentModalProps> = ({
@@ -537,8 +545,8 @@ export const StructuredLkpdDocumentModal: React.FC<StructuredLkpdDocumentModalPr
                       }`}
                     >
                       <div className="flex items-center gap-2">
-                        <span className="px-1.5 py-0.5 rounded bg-white/15 text-[10px] font-mono font-bold">
-                          {badge.label}
+                        <span className="px-2 py-0.5 rounded bg-white/15 text-[10px] font-bold">
+                          {st.bagianKode || badge.label}
                         </span>
                         <h2 className="text-xs font-extrabold">{st.judulTahap}</h2>
                       </div>
@@ -582,22 +590,67 @@ export const StructuredLkpdDocumentModal: React.FC<StructuredLkpdDocumentModalPr
                         ))}
                       </ol>
 
-                      {/* Answer Writing Space */}
-                      <div className="border border-dashed border-slate-400 rounded-lg p-3 min-h-[78px] bg-slate-50/40 avoid-break">
-                        <p className="text-[10px] font-semibold text-slate-500 mb-3">
-                          Ruang Jawaban — {st.ruangJawabanHint}
-                        </p>
-                        <div className="space-y-4">
-                          <div className="border-b border-dotted border-slate-300" />
-                          <div className="border-b border-dotted border-slate-300" />
-                          {isSummative && (
-                            <>
-                              <div className="border-b border-dotted border-slate-300" />
-                              <div className="border-b border-dotted border-slate-300" />
-                            </>
-                          )}
+                      {/* Answer Writing Space — tailored per Bagian A..E */}
+                      {st.compactQuickAnswerMode ? (
+                        <div className="border border-dashed border-teal-400 rounded-lg p-3 bg-teal-50/30 avoid-break">
+                          <p className="text-[10px] font-bold text-teal-800 mb-2">
+                            Jawaban Cepat (Tanpa Coretan Panjang) — {st.ruangJawabanHint}
+                          </p>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {st.aktivitasAtauSoal.map((_q, qIdx) => (
+                              <div key={qIdx} className="flex items-center gap-2 text-[11px] text-slate-700">
+                                <span className="font-bold">{qIdx + 1}.</span>
+                                <span className="flex-1 border-b border-slate-400 h-4" />
+                              </div>
+                            ))}
+                          </div>
                         </div>
-                      </div>
+                      ) : (
+                        <div className="border border-dashed border-slate-400 rounded-lg p-3 min-h-[78px] bg-slate-50/40 avoid-break">
+                          <p className="text-[10px] font-semibold text-slate-500 mb-3">
+                            Ruang Jawaban — {st.ruangJawabanHint}
+                          </p>
+                          <div className="space-y-4">
+                            <div className="border-b border-dotted border-slate-300" />
+                            <div className="border-b border-dotted border-slate-300" />
+                            {isSummative && (
+                              <>
+                                <div className="border-b border-dotted border-slate-300" />
+                                <div className="border-b border-dotted border-slate-300" />
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Bagian A: Status Kesiapan tanpa kolom skor (BBL_02 Safe Space) */}
+                      {(st.statusPemanasanChecklist || st.syncId === 'STAGE_1_GATE') && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-sky-50 border border-sky-200 text-[11px] avoid-break">
+                          <span className="font-bold text-sky-950">
+                            Status Pemanasan (Tanpa Nilai Rapor):
+                          </span>
+                          <div className="flex items-center gap-4 font-semibold text-sky-900">
+                            <span>☐ Siap Lanjut</span>
+                            <span>☐ Perlu Review Singkat</span>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Bagian E: Kotak Refleksi 1 Kalimat (DL: Mindful) */}
+                      {isSummative && st.refleksiSatuKalimatPrompt && (
+                        <div className="p-3 rounded-lg bg-indigo-50/70 border border-indigo-300 avoid-break space-y-2">
+                          <p className="font-extrabold text-indigo-950 text-[11px] uppercase">
+                            Kotak Refleksi 1 Kalimat (Kesadaran Belajar)
+                          </p>
+                          <p className="text-slate-800 text-xs">
+                            <ScienceRichText text={st.refleksiSatuKalimatPrompt} />
+                          </p>
+                          <div className="pt-2 space-y-4">
+                            <div className="border-b border-indigo-400" />
+                            <div className="border-b border-dotted border-indigo-300" />
+                          </div>
+                        </div>
+                      )}
 
                       {/* DIFF_SUPPORT Hint Box (STAGE_2 & STAGE_3) */}
                       {st.hintBox && (
@@ -696,12 +749,19 @@ export const StructuredLkpdDocumentModal: React.FC<StructuredLkpdDocumentModalPr
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
                 {[
-                  { ok: audit.allFiveSyncIdsPaired, text: 'Semua 5 Sync ID (STAGE_1 s.d. STAGE_5) berpasangan RPP ↔ LKPD' },
+                  { ok: audit.allFiveSyncIdsPaired, text: 'Seluruh 5 bagian (Bagian A s.d. Bagian E) berpasangan RPP ↔ LKPD' },
                   { ok: audit.timeAllocationMatchesRpp, text: `Alokasi waktu cocok ${totalMenitAktual} menit (${lkpd.identitas.jpCount} JP)` },
-                  { ok: audit.formalFormulaDeferredToStage3, text: 'Rumus formal ditunda hingga STAGE_3_ABSTRACT' },
-                  { ok: audit.formativeSummativeSeparated, text: 'STAGE_1–4 Formatif Non-Grading & Rubrik 4 Level khusus STAGE_5' },
-                  { ok: audit.differentiationBoxesSynced, text: 'Kotak Bantuan (DIFF_SUPPORT) & Level Bos (DIFF_ENRICHMENT) sinkron' },
-                  { ok: audit.formulaTextClean, text: 'Audit teks rumus Matematika/Fisika/Kimia/Biologi bersih' },
+                  { ok: audit.formalFormulaDeferredToStage3, text: 'Rumus & istilah teknis ditunda hingga Bagian C (Temukan Polanya)' },
+                  { ok: audit.formativeSummativeSeparated, text: 'Bagian A–D Formatif Non-Grading & Rubrik 4 Level khusus Bagian E' },
+                  { ok: audit.differentiationBoxesSynced, text: 'Kotak Bantuan, Cek Mandiri, Refleksi 1 Kalimat & Level Bos lengkap' },
+                  { ok: audit.notOnlyMultipleChoice !== false, text: 'Bukan kumpulan soal pilihan ganda semata (ruang eksplorasi aktif)' },
+                  {
+                    ok: audit.phaseCalibrationApplied !== false,
+                    text: lkpd.phaseCalibration
+                      ? `Kalibrasi jenjang aktif (${lkpd.phaseCalibration.label}: ${lkpd.phaseCalibration.mencongakMode})`
+                      : 'Kalibrasi jenjang aktif',
+                  },
+                  { ok: audit.formulaTextClean, text: 'Audit EYD V & teks rumus Matematika/Fisika/Kimia/Biologi bersih' },
                 ].map((c, idx) => (
                   <div
                     key={idx}
@@ -730,8 +790,8 @@ export const StructuredLkpdDocumentModal: React.FC<StructuredLkpdDocumentModalPr
                   <div key={k.syncId} className="p-3 space-y-1.5 avoid-break">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-bold text-slate-900">
-                        <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 mr-2">
-                          {k.syncId}
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 mr-2">
+                          {k.bagianKode || SYNC_STAGE_BADGE[k.syncId].label}
                         </span>
                         {k.judulTahap}
                       </span>
@@ -749,10 +809,10 @@ export const StructuredLkpdDocumentModal: React.FC<StructuredLkpdDocumentModalPr
               </div>
             </section>
 
-            {/* Rubrik Sumatif 4 Level (STAGE_5 Only) */}
+            {/* Rubrik Sumatif 4 Level (Bagian E Only) */}
             <section className="space-y-2 avoid-break">
               <h2 className="text-xs font-extrabold uppercase tracking-wide bg-emerald-800 text-white px-3 py-1.5 rounded-t">
-                2. Rubrik Sumatif Analitik 4 Level (Khusus STAGE_5_TRANSFER — Tersinkron RPP)
+                2. Rubrik Sumatif Analitik 4 Level (Khusus Bagian E: Misi Dunia Nyata — Tersinkron RPP)
               </h2>
               <table className="w-full text-[11px] border-collapse border border-slate-300">
                 <thead>
@@ -781,13 +841,13 @@ export const StructuredLkpdDocumentModal: React.FC<StructuredLkpdDocumentModalPr
             {/* Panduan Diferensiasi Guru */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs avoid-break">
               <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 space-y-1">
-                <p className="font-bold text-amber-950">Panduan Intervensi DIFF_SUPPORT (3–5 Menit)</p>
+                <p className="font-bold text-amber-950">Panduan Intervensi Pendampingan (Langkah Mikro 3–5 Menit)</p>
                 <p className="text-slate-700 leading-relaxed">
                   <ScienceRichText text={lkpd.peganganGuru.catatanIntervensiDiffSupport} />
                 </p>
               </div>
               <div className="p-3 rounded-lg bg-purple-50 border border-purple-200 space-y-1">
-                <p className="font-bold text-purple-950">Panduan Pengayaan DIFF_ENRICHMENT (Konsultan Kelompok &amp; Level Bos)</p>
+                <p className="font-bold text-purple-950">Panduan Pengayaan (Konsultan Kelompok &amp; Tantangan Level Bos)</p>
                 <p className="text-slate-700 leading-relaxed">
                   <ScienceRichText text={lkpd.peganganGuru.catatanPengayaanDiffEnrichment} />
                 </p>

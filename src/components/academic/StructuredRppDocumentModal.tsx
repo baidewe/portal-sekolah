@@ -14,6 +14,7 @@ export type RppSyncIdClient =
 export interface RppStageItemClient {
   tahap: 'Pendahuluan' | 'Memahami' | 'Mengaplikasi' | 'Merefleksi' | 'Penutup';
   syncId?: RppSyncIdClient;
+  syncLabel?: string;
   namaFaseGasing?: string;
   aturanPenilaian?: string;
   prinsip: string[];
@@ -25,10 +26,18 @@ export interface RppStageItemClient {
 
 export interface RppObservasiFormatifRowClient {
   stageId: 'STAGE_1_GATE' | 'STAGE_2_CONCRETE' | 'STAGE_3_ABSTRACT' | 'STAGE_4_REFLEX';
+  bagianLabel?: string;
   indikator: string;
   belumMuncul: string;
   mulaiMuncul: string;
   konsisten: string;
+}
+
+export interface RppPhaseCalibrationClient {
+  band: 'fase_A_to_C' | 'fase_D' | 'fase_E_to_F';
+  label: string;
+  mencongakMode: string;
+  concreteType: string;
 }
 
 export interface RppValidationCheckItemClient {
@@ -49,6 +58,7 @@ export interface StructuredRppDocumentClient {
   judulRpp: string;
   format: 'rpm_deep_learning' | 'rpp_ringkas';
   pedagogicalStyle?: 'gasing_bbl_dl' | 'ppa_standard';
+  phaseCalibration?: RppPhaseCalibrationClient;
   identitas: {
     satuanPendidikan: string;
     mataPelajaran: string;
@@ -215,6 +225,21 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
 
   const effectivePrincipal =
     letterhead.principalName || rpp.identitas.kepalaSekolah || 'Kepala Sekolah';
+
+  const isGasingStyle = rpp.pedagogicalStyle === 'gasing_bbl_dl';
+  const FRIENDLY_RPP_SYNC_LABEL: Record<RppSyncIdClient, string> = {
+    STAGE_1_GATE: 'Sinkron LKPD: Bagian A',
+    STAGE_2_CONCRETE: 'Sinkron LKPD: Bagian B',
+    STAGE_3_ABSTRACT: 'Sinkron LKPD: Bagian C',
+    STAGE_4_REFLEX: 'Sinkron LKPD: Bagian D',
+    STAGE_5_TRANSFER: 'Sinkron LKPD: Bagian E',
+  };
+  const FRIENDLY_OBS_LABEL: Record<RppObservasiFormatifRowClient['stageId'], string> = {
+    STAGE_1_GATE: 'Bagian A (Pemanasan Cepat)',
+    STAGE_2_CONCRETE: 'Bagian B (Eksplorasi Konkret)',
+    STAGE_3_ABSTRACT: 'Bagian C (Temukan Polanya)',
+    STAGE_4_REFLEX: 'Bagian D (Tantangan 60 Detik)',
+  };
 
   return (
     <div
@@ -527,9 +552,11 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
                 {rpp.judulRpp}
               </h1>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                {rpp.pedagogicalStyle === 'ppa_standard'
-                  ? 'Berbasis Permendikdasmen No. 13/2025 • BSKAP No. 046/H/KR/2025 • PPA Revisi Juli 2025'
-                  : 'Gaya Sekolah Default: GASING × BBL × Deep Learning (Sync STAGE_1–STAGE_5) • PPA Revisi 2025 • BSKAP 046/2025'}
+                {isGasingStyle
+                  ? `Gaya Sekolah Default: GASING × BBL × Deep Learning v1.2${
+                      rpp.phaseCalibration ? ` (${rpp.phaseCalibration.label})` : ''
+                    } • PPA Revisi 2025 • BSKAP 046/2025`
+                  : 'Berbasis Permendikdasmen No. 13/2025 • BSKAP No. 046/H/KR/2025 • PPA Revisi Juli 2025'}
               </p>
             </div>
 
@@ -659,10 +686,10 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
                   {rpp.pengalamanBelajar.map((st, idx) => (
                     <tr key={idx} className="align-top">
                       <td className="border border-slate-300 px-2.5 py-2 bg-slate-50/60">
-                        {st.syncId && (
+                        {(st.syncLabel || (isGasingStyle && st.syncId)) && (
                           <div className="mb-1">
-                            <span className="inline-block font-mono text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-800 text-white">
-                              {st.syncId}
+                            <span className="inline-block text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-900 text-white">
+                              {st.syncLabel || (st.syncId ? FRIENDLY_RPP_SYNC_LABEL[st.syncId] : '')}
                             </span>
                           </div>
                         )}
@@ -718,7 +745,9 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
               {/* Diferensiasi */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 avoid-break text-xs">
                 <div className="p-2.5 rounded border border-amber-200 bg-amber-50/40">
-                  <strong className="text-amber-900 block mb-0.5">Diferensiasi — Perlu Bimbingan (DIFF_SUPPORT)</strong>
+                  <strong className="text-amber-900 block mb-0.5">
+                    {isGasingStyle ? 'Diferensiasi — Perlu Bimbingan (Kotak Bantuan)' : 'Diferensiasi — Perlu Bimbingan'}
+                  </strong>
                   <p className="text-slate-700 leading-relaxed"><ScienceRichText text={rpp.diferensiasi.perluBimbingan} /></p>
                 </div>
                 <div className="p-2.5 rounded border border-blue-200 bg-blue-50/40">
@@ -726,7 +755,9 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
                   <p className="text-slate-700 leading-relaxed"><ScienceRichText text={rpp.diferensiasi.cukup} /></p>
                 </div>
                 <div className="p-2.5 rounded border border-emerald-200 bg-emerald-50/40">
-                  <strong className="text-emerald-900 block mb-0.5">Diferensiasi — Mahir (DIFF_ENRICHMENT)</strong>
+                  <strong className="text-emerald-900 block mb-0.5">
+                    {isGasingStyle ? 'Diferensiasi — Mahir (Konsultan & Level Bos)' : 'Diferensiasi — Mahir'}
+                  </strong>
                   <p className="text-slate-700 leading-relaxed"><ScienceRichText text={rpp.diferensiasi.mahir} /></p>
                 </div>
               </div>
@@ -767,13 +798,13 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
                 {rpp.observasiFormatif && rpp.observasiFormatif.length > 0 && (
                   <div className="avoid-break">
                     <strong className="block text-slate-800 mb-1">
-                      Checklist Observasi Formatif Cepat (STAGE_1 s.d. STAGE_4 — Non-Grading / BBL_02):
+                      Checklist Observasi Formatif Cepat (Bagian A s.d. Bagian D — Non-Grading / Tanpa Skor Rapor):
                     </strong>
                     <table className="w-full text-[11px] border-collapse border border-slate-300">
                       <thead>
                         <tr className="bg-slate-100">
-                          <th className="border border-slate-300 px-2 py-1.5 text-left w-[15%]">Sync ID</th>
-                          <th className="border border-slate-300 px-2 py-1.5 text-left w-[25%]">Indikator Proses Berpikir</th>
+                          <th className="border border-slate-300 px-2 py-1.5 text-left w-[18%]">Tahap / Bagian</th>
+                          <th className="border border-slate-300 px-2 py-1.5 text-left w-[22%]">Indikator Proses Berpikir</th>
                           <th className="border border-slate-300 px-2 py-1.5 text-left w-[20%]">Belum Muncul</th>
                           <th className="border border-slate-300 px-2 py-1.5 text-left w-[20%]">Mulai Muncul</th>
                           <th className="border border-slate-300 px-2 py-1.5 text-left w-[20%] bg-emerald-50 text-emerald-900">Konsisten</th>
@@ -782,7 +813,9 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
                       <tbody>
                         {rpp.observasiFormatif.map((row, idx) => (
                           <tr key={idx} className="align-top">
-                            <td className="border border-slate-300 px-2 py-1.5 font-mono text-[10px] font-bold">{row.stageId}</td>
+                            <td className="border border-slate-300 px-2 py-1.5 font-semibold text-indigo-900">
+                              {row.bagianLabel || FRIENDLY_OBS_LABEL[row.stageId] || row.stageId}
+                            </td>
                             <td className="border border-slate-300 px-2 py-1.5 font-semibold"><ScienceRichText text={row.indikator} /></td>
                             <td className="border border-slate-300 px-2 py-1.5"><ScienceRichText text={row.belumMuncul} /></td>
                             <td className="border border-slate-300 px-2 py-1.5"><ScienceRichText text={row.mulaiMuncul} /></td>
@@ -796,25 +829,25 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
 
                 <div className="avoid-break">
                   <strong className="block text-slate-800 mb-1">
-                    {rpp.pedagogicalStyle === 'ppa_standard'
-                      ? 'Rubrik Kriteria Ketercapaian Tujuan Pembelajaran (KKTP — 4 Skala):'
-                      : 'Rubrik Sumatif Analitik 4 Level (Khusus STAGE_5_TRANSFER — Grading):'}
+                    {isGasingStyle
+                      ? 'Rubrik Sumatif Analitik 4 Level (Khusus Bagian E: Misi Dunia Nyata — Grading):'
+                      : 'Rubrik Kriteria Ketercapaian Tujuan Pembelajaran (KKTP — 4 Skala):'}
                   </strong>
                   <table className="w-full text-[11px] border-collapse border border-slate-300">
                     <thead>
                       <tr className="bg-slate-100">
                         <th className="border border-slate-300 px-2 py-1.5 text-left w-[20%]">Aspek Kompetensi</th>
                         <th className="border border-slate-300 px-2 py-1.5 text-left w-[20%]">
-                          {rpp.pedagogicalStyle === 'ppa_standard' ? 'Baru Memulai' : '1 - Perlu Bimbingan'}
+                          {isGasingStyle ? '1 - Perlu Bimbingan' : 'Baru Memulai'}
                         </th>
                         <th className="border border-slate-300 px-2 py-1.5 text-left w-[20%]">
-                          {rpp.pedagogicalStyle === 'ppa_standard' ? 'Berkembang' : '2 - Cukup'}
+                          {isGasingStyle ? '2 - Cukup' : 'Berkembang'}
                         </th>
                         <th className="border border-slate-300 px-2 py-1.5 text-left w-[20%] bg-emerald-50 text-emerald-900">
-                          {rpp.pedagogicalStyle === 'ppa_standard' ? 'Cakap (Tuntas)' : '3 - Baik (Tuntas)'}
+                          {isGasingStyle ? '3 - Baik (Tuntas)' : 'Cakap (Tuntas)'}
                         </th>
                         <th className="border border-slate-300 px-2 py-1.5 text-left w-[20%] bg-indigo-50 text-indigo-900">
-                          {rpp.pedagogicalStyle === 'ppa_standard' ? 'Mahir' : '4 - Sangat Baik'}
+                          {isGasingStyle ? '4 - Sangat Baik' : 'Mahir'}
                         </th>
                       </tr>
                     </thead>

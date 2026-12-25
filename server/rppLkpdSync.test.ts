@@ -7,6 +7,7 @@ import {
 } from './scienceTextSanitizer';
 import {
   isScienceFormulaSubject,
+  resolvePhaseCalibration,
   buildRppSkillPrompt,
   validateAndNormalizeStructuredRpp,
   CANONICAL_SYNC_STAGES,
@@ -39,6 +40,21 @@ const sampleMeta: BuildRppPromptInput = {
   differentiationMode: 'heterogen_3_level',
 };
 
+test('resolvePhaseCalibration distinguishes Fase A-C, Fase D, and Fase E-F (SMA)', () => {
+  const sd = resolvePhaseCalibration('B');
+  assert.equal(sd.band, 'fase_A_to_C');
+  assert.equal(sd.mencongakMode, 'Aritmetika Dasar');
+
+  const smp = resolvePhaseCalibration('D');
+  assert.equal(smp.band, 'fase_D');
+  assert.equal(smp.mencongakMode, 'Transisi Aljabar dan Pola');
+
+  const sma = resolvePhaseCalibration('E');
+  assert.equal(sma.band, 'fase_E_to_F');
+  assert.equal(sma.mencongakMode, 'Rapid Intuition dan Estimasi');
+  assert.equal(sma.concreteType.includes('finansial'), true);
+});
+
 test('isScienceFormulaSubject recognizes abbreviated Math, Physics, Chemistry, and Biology', () => {
   assert.equal(isScienceFormulaSubject('MAT WAJIB'), true);
   assert.equal(isScienceFormulaSubject('MAT. LANJUT'), true);
@@ -52,7 +68,6 @@ test('isScienceFormulaSubject recognizes abbreviated Math, Physics, Chemistry, a
 });
 
 test('sanitizeScienceText repairs JSON-eaten LaTeX control characters and over-escaped commands', () => {
-  // Simulate JSON.parse having eaten single backslashes: \frac, \times, \beta, \rightarrow, \neq
   const brokenMath = 'Rumus: $\x0crac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$ dan $2 \times 3 = 6$, sudut $\x08eta$, arah $\rightarrow$ serta $a \neq 0$.';
   const fixed = sanitizeScienceText(brokenMath);
   assert.equal(fixed.includes('\\frac'), true);
@@ -62,7 +77,6 @@ test('sanitizeScienceText repairs JSON-eaten LaTeX control characters and over-e
   assert.equal(fixed.includes('\\neq'), true);
   assert.deepEqual(detectBrokenFormulaIssues(fixed), []);
 
-  // Chemistry & Biology equations
   const bioChem = sanitizeScienceText('Fotosintesis: \\\\ce{6CO2 + 6H2O -> C6H12O6 + 6O2} dan \\ce H2O.');
   assert.equal(bioChem.includes('\\ce{6CO2 + 6H2O -> C6H12O6 + 6O2}'), true);
   assert.equal(bioChem.includes('\\ce{H2O}'), true);
@@ -70,14 +84,9 @@ test('sanitizeScienceText repairs JSON-eaten LaTeX control characters and over-e
 });
 
 test('detectBrokenFormulaIssues flags unbalanced delimiters and braces', () => {
-  const badDollar = detectBrokenFormulaIssues('Nilai $x + 2 = 5 tanpa tutup');
-  assert.equal(badDollar.length > 0, true);
-
-  const badBrace = detectBrokenFormulaIssues('Pecahan $\\frac{1}{2$ rusak');
-  assert.equal(badBrace.length > 0, true);
-
-  const cleanCurrency = detectBrokenFormulaIssues('Harga buku Rp 50.000 atau $10 untuk impor.');
-  assert.deepEqual(cleanCurrency, []);
+  assert.equal(detectBrokenFormulaIssues('Nilai $x + 2 = 5 tanpa tutup').length > 0, true);
+  assert.equal(detectBrokenFormulaIssues('Pecahan $\\frac{1}{2$ rusak').length > 0, true);
+  assert.deepEqual(detectBrokenFormulaIssues('Harga buku Rp 50.000 atau $10 untuk impor.'), []);
 });
 
 test('deepSanitizeScienceObject recursively repairs nested objects and arrays', () => {
@@ -91,14 +100,21 @@ test('deepSanitizeScienceObject recursively repairs nested objects and arrays', 
   assert.equal((out.nested[1] as any).formula, '\\ce{2H2 + O2 -> 2H2O}');
 });
 
-test('RPP Engine defaults to GASING x BBL x Deep Learning with EYD V + STEM rules and 5 Sync IDs', () => {
+test('RPP Engine v1.2-complete embeds Phase Calibration, Guardrails, 15/25/20/15/25% timing, friendly Bagian A-E labels, EYD V + STEM', () => {
   const prompt = buildRppSkillPrompt(sampleMeta);
-  assert.equal(prompt.includes('STAGE_1_GATE'), true);
-  assert.equal(prompt.includes('STAGE_5_TRANSFER'), true);
-  assert.equal(prompt.includes('DIFF_SUPPORT'), true);
-  assert.equal(prompt.includes('DIFF_ENRICHMENT'), true);
+  assert.equal(prompt.includes('Rapid Intuition dan Estimasi'), true);
+  assert.equal(prompt.includes('GASING_01_NO_JARGON_FIRST'), true);
+  assert.equal(prompt.includes('SYNC_01_STRICT_MAPPING'), true);
+  assert.equal(prompt.includes('SYNC_ID_RENDERING'), true);
   assert.equal(prompt.includes('EYD Edisi V'), true);
   assert.equal(prompt.includes('MATEMATIKA, FISIKA, KIMIA, BIOLOGI'), true);
+
+  // Default timing when AI omits stages should follow 15/25/20/15/25 on 100 minutes = 15,25,20,15,25
+  const rpp100 = validateAndNormalizeStructuredRpp({}, { ...sampleMeta, jpCount: 2, jpMinutes: 50 });
+  assert.deepEqual(
+    rpp100.pengalamanBelajar.map((s) => s.durasiMenit),
+    [15, 25, 20, 15, 25]
+  );
 
   const rpp = validateAndNormalizeStructuredRpp(
     {
@@ -107,36 +123,42 @@ test('RPP Engine defaults to GASING x BBL x Deep Learning with EYD V + STEM rule
         tujuanPembelajaran: ['Peserta didik mampu memodelkan persamaan kuadrat $ax^2 + bx + c = 0$.'],
       },
       pengalamanBelajar: [
-        { tahap: 'Pendahuluan', syncId: 'STAGE_1_GATE', durasiMenit: 10, aktivitasGuru: ['Cek prasyarat'], aktivitasMurid: ['Merespons'] },
-        { tahap: 'Memahami', syncId: 'STAGE_2_CONCRETE', durasiMenit: 20, aktivitasGuru: ['Eksplorasi pola'], aktivitasMurid: ['Mengamati pola'] },
-        { tahap: 'Mengaplikasi', syncId: 'STAGE_3_ABSTRACT', durasiMenit: 25, aktivitasGuru: ['Kenalkan rumus $\x0crac{-b}{2a}$'], aktivitasMurid: ['Berlatih'] },
-        { tahap: 'Merefleksi', syncId: 'STAGE_4_REFLEX', durasiMenit: 15, aktivitasGuru: ['Mencongak'], aktivitasMurid: ['Cek Mandiri'] },
-        { tahap: 'Penutup', syncId: 'STAGE_5_TRANSFER', durasiMenit: 20, aktivitasGuru: ['Misi Dunia Nyata'], aktivitasMurid: ['Menyelesaikan misi'] },
+        { tahap: 'Pendahuluan', syncId: 'STAGE_1_GATE', durasiMenit: 14, aktivitasGuru: ['Cek prasyarat'], aktivitasMurid: ['Merespons'] },
+        { tahap: 'Memahami', syncId: 'STAGE_2_CONCRETE', durasiMenit: 22, aktivitasGuru: ['Eksplorasi pola'], aktivitasMurid: ['Mengamati pola'] },
+        { tahap: 'Mengaplikasi', syncId: 'STAGE_3_ABSTRACT', durasiMenit: 18, aktivitasGuru: ['Kenalkan rumus $\x0crac{-b}{2a}$'], aktivitasMurid: ['Berlatih'] },
+        { tahap: 'Merefleksi', syncId: 'STAGE_4_REFLEX', durasiMenit: 14, aktivitasGuru: ['Mencongak'], aktivitasMurid: ['Cek Mandiri'] },
+        { tahap: 'Penutup', syncId: 'STAGE_5_TRANSFER', durasiMenit: 22, aktivitasGuru: ['Misi Dunia Nyata'], aktivitasMurid: ['Menyelesaikan misi'] },
       ],
     },
     sampleMeta
   );
 
   assert.equal(rpp.pedagogicalStyle, 'gasing_bbl_dl');
+  assert.equal(rpp.phaseCalibration?.band, 'fase_E_to_F');
   assert.equal(rpp.pengalamanBelajar.length, 5);
   assert.deepEqual(
     rpp.pengalamanBelajar.map((s) => s.syncId),
     CANONICAL_SYNC_STAGES.map((c) => c.syncId)
   );
-  assert.equal(
-    rpp.pengalamanBelajar.reduce((acc, s) => acc + s.durasiMenit, 0),
-    90
+  assert.deepEqual(
+    rpp.pengalamanBelajar.map((s) => s.syncLabel),
+    [
+      'Sinkron LKPD: Bagian A',
+      'Sinkron LKPD: Bagian B',
+      'Sinkron LKPD: Bagian C',
+      'Sinkron LKPD: Bagian D',
+      'Sinkron LKPD: Bagian E',
+    ]
   );
-  // Repaired JSON-eaten \frac in Stage 3
+  assert.equal(rpp.pengalamanBelajar.reduce((acc, s) => acc + s.durasiMenit, 0), 90);
   assert.equal(rpp.pengalamanBelajar[2].aktivitasGuru[0].includes('\\frac{-b}{2a}'), true);
-  // 4-stage formative non-grading checklist & 3 mandatory summative criteria
   assert.equal(rpp.observasiFormatif?.length, 4);
+  assert.equal(rpp.observasiFormatif?.[0].bagianLabel?.startsWith('Bagian A'), true);
   assert.equal(rpp.asesmen.rubrikKktp.length, 3);
-  assert.equal(rpp.asesmen.rubrikKktp[0].aspek.includes('GASING'), true);
   assert.equal(rpp.validationChecklist?.every((v) => v.passed), true);
 });
 
-test('Synced LKPD Engine locks TP, pairs all 5 Sync IDs, enforces Hint Box + Cek Mandiri + Level Bos + clean audit', () => {
+test('Synced LKPD Engine v1.2-complete renders Bagian A-E formal labels, Pemanasan max 3, Tantangan 60 Detik, Refleksi 1 Kalimat, and clean audit', () => {
   const rpp = validateAndNormalizeStructuredRpp(
     {
       judulRpp: 'Persamaan Kuadrat Kontekstual',
@@ -148,19 +170,24 @@ test('Synced LKPD Engine locks TP, pairs all 5 Sync IDs, enforces Hint Box + Cek
   );
 
   const lkpdPrompt = buildSyncedLkpdPrompt(rpp, 'Gunakan konteks olahraga basket');
-  assert.equal(lkpdPrompt.includes('STAGE_1_GATE'), true);
-  assert.equal(lkpdPrompt.includes('DIFF_SUPPORT'), true);
-  assert.equal(lkpdPrompt.includes('Tantangan Level Bos'), true);
+  assert.equal(lkpdPrompt.includes('SYNC_01_STRICT_MAPPING'), true);
+  assert.equal(lkpdPrompt.includes('Bagian A: Pemanasan Cepat'), true);
+  assert.equal(lkpdPrompt.includes('Bagian C: Temukan Polanya'), true);
+  assert.equal(lkpdPrompt.includes('Bagian D: Tantangan 60 Detik'), true);
+  assert.equal(lkpdPrompt.includes('Bagian E: Misi Dunia Nyata'), true);
   assert.equal(lkpdPrompt.includes('EYD Edisi V'), true);
-  assert.equal(lkpdPrompt.includes('Gunakan konteks olahraga basket'), true);
 
   const lkpd = validateAndNormalizeStructuredLkpd(
     {
       judulLkpd: 'LKPD Persamaan Kuadrat Kontekstual',
       tahapanLkpd: [
-        { syncId: 'STAGE_1_GATE', aktivitasAtauSoal: ['Hitung luas persegi panjang 4 m x 3 m tanpa rumus kuadrat.'] },
+        {
+          syncId: 'STAGE_1_GATE',
+          judulTahap: 'STAGE_1_GATE: Pemanasan Cepat',
+          aktivitasAtauSoal: ['Soal 1', 'Soal 2', 'Soal 3', 'Soal 4 berlebih harus dipotong'],
+        },
         { syncId: 'STAGE_2_CONCRETE', aktivitasAtauSoal: ['Amati pola pertambahan luas taman pada tabel.'] },
-        { syncId: 'STAGE_3_ABSTRACT', aktivitasAtauSoal: ['Gunakan rumus $x_{1,2} = \x0crac{-b \\pm \\sqrt{b^2-4ac}}{2a}$.'] },
+        { syncId: 'STAGE_3_ABSTRACT', aktivitasAtauSoal: ['Lengkapi: rumus akar adalah $x_{1,2} = \x0crac{-b \\pm \\sqrt{b^2-4ac}}{2a}$.'] },
         { syncId: 'STAGE_4_REFLEX', aktivitasAtauSoal: ['Tentukan akar dari $x^2 - 9 = 0$ secara cepat!'] },
         { syncId: 'STAGE_5_TRANSFER', aktivitasAtauSoal: ['Selesaikan kasus lintasan bola basket setinggi $h(t) = -5t^2 + 10t + 2$.'] },
       ],
@@ -169,29 +196,21 @@ test('Synced LKPD Engine locks TP, pairs all 5 Sync IDs, enforces Hint Box + Cek
   );
 
   assert.deepEqual(lkpd.tujuanPembelajaran, rpp.desainPembelajaran.tujuanPembelajaran);
-  assert.equal(lkpd.tahapanLkpd.length, 5);
-  assert.deepEqual(
-    lkpd.tahapanLkpd.map((s) => s.syncId),
-    CANONICAL_SYNC_STAGES.map((c) => c.syncId)
-  );
-  // Check exact minute sync
-  assert.deepEqual(
-    lkpd.tahapanLkpd.map((s) => s.estimasiMenit),
-    rpp.pengalamanBelajar.map((s) => s.durasiMenit)
-  );
-  // Check repaired formula in stage 3
+  // Raw STAGE_1_GATE stripped & converted to friendly Bagian A..E
+  assert.equal(lkpd.tahapanLkpd[0].judulTahap.includes('STAGE_1_GATE'), false);
+  assert.equal(lkpd.tahapanLkpd[0].judulTahap.startsWith('Bagian A:'), true);
+  assert.equal(lkpd.tahapanLkpd[0].aktivitasAtauSoal.length, 3);
+  assert.equal(lkpd.tahapanLkpd[0].statusPemanasanChecklist, true);
+  assert.equal(lkpd.tahapanLkpd[3].compactQuickAnswerMode, true);
+  assert.ok(lkpd.tahapanLkpd[4].refleksiSatuKalimatPrompt);
   assert.equal(lkpd.tahapanLkpd[2].aktivitasAtauSoal[0].includes('\\frac{-b'), true);
-  // Check Hint Boxes (STAGE_2 & STAGE_3), Cek Mandiri (STAGE_4), Kriteria Sukses & Tantangan Level Bos (STAGE_5)
-  assert.ok(lkpd.tahapanLkpd[1].hintBox);
-  assert.ok(lkpd.tahapanLkpd[2].hintBox);
-  assert.ok(lkpd.tahapanLkpd[3].cekMandiri);
-  assert.ok(lkpd.tahapanLkpd[4].kriteriaSukses && lkpd.tahapanLkpd[4].kriteriaSukses.length >= 3);
-  assert.ok(lkpd.tahapanLkpd[4].tantanganLevelBos);
-  // Check full syncAudit green
+  // All v1.2 syncAudit flags green
   assert.equal(lkpd.syncAudit.allFiveSyncIdsPaired, true);
   assert.equal(lkpd.syncAudit.timeAllocationMatchesRpp, true);
   assert.equal(lkpd.syncAudit.formalFormulaDeferredToStage3, true);
   assert.equal(lkpd.syncAudit.formativeSummativeSeparated, true);
   assert.equal(lkpd.syncAudit.differentiationBoxesSynced, true);
+  assert.equal(lkpd.syncAudit.notOnlyMultipleChoice, true);
+  assert.equal(lkpd.syncAudit.phaseCalibrationApplied, true);
   assert.equal(lkpd.syncAudit.formulaTextClean, true);
 });

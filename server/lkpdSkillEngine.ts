@@ -2,10 +2,12 @@ import {
   CANONICAL_SYNC_STAGES,
   INDONESIAN_EYD_GRAMMAR_RULE,
   PedagogicalStyleId,
+  PhaseCalibrationProfile,
   RppKktpRow,
   RppSyncId,
   StructuredRppDocument,
   buildScienceNotationRule,
+  resolvePhaseCalibration,
 } from './rppSkillEngine';
 import {
   auditDocumentFormulas,
@@ -13,12 +15,16 @@ import {
 } from './scienceTextSanitizer';
 
 /**
- * EduOS Synced LKPD Specialist Skill Engine
+ * EduOS Synced LKPD Specialist Skill Engine (pedagogy_rule_engine v1.2-complete)
  *
- * Generates a student-ready + teacher-key LKPD strictly paired 1-to-1 with a StructuredRppDocument
- * via the 5 GASING × BBL × Deep Learning Sync IDs (`STAGE_1_GATE` .. `STAGE_5_TRANSFER`),
- * including DIFF_SUPPORT Hint Box, Mindful Self-Assessment, Student-Friendly Success Criteria,
- * DIFF_ENRICHMENT Boss-Level Challenge, EYD V Indonesian grammar, and zero-error STEM equations.
+ * Generates a student-ready + teacher-key LKPD strictly paired 1-to-1 with a StructuredRppDocument:
+ * - Internal Sync IDs (`STAGE_1_GATE` .. `STAGE_5_TRANSFER`) rendered externally as formal labels
+ *   (`Bagian A: Pemanasan Cepat` .. `Bagian E: Misi Dunia Nyata`) per `sync_id_rendering`.
+ * - Phase-calibrated concrete & rapid-intuition tasks (`Fase A–C` vs `D` vs `E–F`).
+ * - Global Guardrails: `BBL_01` (no formula before Stage 3), `BBL_02` (non-grading Stage 1–4),
+ *   `GASING_01` (no technical jargon first), `SYNC_01` (never multiple-choice-only worksheets).
+ * - DIFF_SUPPORT Hint Boxes (Bagian B & C), Mindful Self-Assessment (Bagian D),
+ *   Student-Friendly Kriteria Sukses + Refleksi 1 Kalimat + Tantangan Level Bos (Bagian E).
  */
 
 export interface LkpdHintBox {
@@ -40,20 +46,32 @@ export interface LkpdTantanganLevelBos {
 
 export interface LkpdStageItem {
   syncId: RppSyncId;
+  bagianKode: 'Bagian A' | 'Bagian B' | 'Bagian C' | 'Bagian D' | 'Bagian E';
   judulTahap: string;
   estimasiMenit: number;
   statusPenilaian: 'Formatif (Non-Grading)' | 'Sumatif (Dinilai)';
   instruksiSiswa: string[];
   aktivitasAtauSoal: string[];
   ruangJawabanHint: string;
+  /** Bagian A: status cek kesiapan ('Siap Lanjut' / 'Perlu Review') tanpa skor */
+  statusPemanasanChecklist?: boolean;
+  /** Bagian D: mode jawaban cepat tanpa ruang coretan panjang ('Tantangan 60 Detik') */
+  compactQuickAnswerMode?: boolean;
+  /** Bagian B & C: DIFF_SUPPORT Kotak Bantuan terisi sebagian */
   hintBox?: LkpdHintBox | null;
+  /** Bagian D: DL Mindful Cek Mandiri */
   cekMandiri?: LkpdCekMandiri | null;
+  /** Bagian E: versi ringkas ramah siswa di atas kotak Misi Dunia Nyata */
   kriteriaSukses?: string[];
+  /** Bagian E: kotak khusus Refleksi 1 Kalimat di bawah Misi Dunia Nyata */
+  refleksiSatuKalimatPrompt?: string | null;
+  /** Bagian E: DIFF_ENRICHMENT Tantangan Level Bos */
   tantanganLevelBos?: LkpdTantanganLevelBos | null;
 }
 
 export interface LkpdTeacherAnswerKeyItem {
   syncId: RppSyncId;
+  bagianKode: string;
   judulTahap: string;
   kunciAtauContohRespon: string[];
   catatanPenilaian: string;
@@ -65,6 +83,8 @@ export interface LkpdSyncAudit {
   formalFormulaDeferredToStage3: boolean;
   formativeSummativeSeparated: boolean;
   differentiationBoxesSynced: boolean;
+  notOnlyMultipleChoice: boolean;
+  phaseCalibrationApplied: boolean;
   formulaTextClean: boolean;
   formulaIssues: string[];
 }
@@ -72,6 +92,7 @@ export interface LkpdSyncAudit {
 export interface StructuredLkpdDocument {
   judulLkpd: string;
   pedagogicalStyle: PedagogicalStyleId;
+  phaseCalibration?: PhaseCalibrationProfile;
   linkedRppTitle: string;
   identitas: {
     satuanPendidikan: string;
@@ -105,12 +126,14 @@ export function buildSyncedLkpdPrompt(
   teacherNotes?: string
 ): string {
   const style: PedagogicalStyleId = rpp.pedagogicalStyle || 'gasing_bbl_dl';
+  const phaseCal = rpp.phaseCalibration || resolvePhaseCalibration(rpp.identitas.fase);
   const scienceRule = buildScienceNotationRule(rpp.identitas.mataPelajaran);
 
   const stageSummary = (rpp.pengalamanBelajar || [])
     .map((st, idx) => {
-      const syncId = st.syncId || CANONICAL_SYNC_STAGES[idx]?.syncId || 'STAGE_1_GATE';
-      return `- [${syncId}] ${st.tahap} (${st.durasiMenit} menit) | ${st.namaFaseGasing || ''}
+      const canonical = CANONICAL_SYNC_STAGES[idx] || CANONICAL_SYNC_STAGES[0];
+      const syncId = st.syncId || canonical.syncId;
+      return `- [${syncId} → ${canonical.displayLabelLkpd}] ${st.tahap} (${st.durasiMenit} menit) | ${st.namaFaseGasing || ''}
   Aktivitas Guru: ${(st.aktivitasGuru || []).join(' ; ')}
   Aktivitas Murid: ${(st.aktivitasMurid || []).join(' ; ')}`;
     })
@@ -120,12 +143,15 @@ export function buildSyncedLkpdPrompt(
     .map((r, i) => `${i + 1}. ${r.aspek}`)
     .join('\n');
 
-  return `Anda adalah Pakar Perancang Lembar Kerja Peserta Didik (LKPD) Indonesia yang menyusun LKPD TERSINKRONISASI 100% dengan RPP Guru berbasis standar sekolah GASING × Brain-Based Learning (BBL) × Deep Learning.
+  return `Anda adalah Pakar Perancang Lembar Kerja Peserta Didik (LKPD) Indonesia yang menyusun LKPD TERSINKRONISASI 100% dengan RPP Guru berbasis Pedagogy Rule Engine v1.2-complete (GASING × Brain-Based Learning × Deep Learning).
 
 RPP SUMBER (WAJIB DISINKRONKAN 1-TO-1 — JANGAN MENYIMPANG DARI RPP INI):
 - Judul RPP: ${rpp.judulRpp}
 - Satuan Pendidikan: ${rpp.identitas.satuanPendidikan}
 - Mata Pelajaran / Kelas / Fase: ${rpp.identitas.mataPelajaran} / ${rpp.identitas.kelas} / Fase ${rpp.identitas.fase}
+- Kalibrasi Jenjang (${phaseCal.label}):
+  * Tahap Konkret (Bagian B): ${phaseCal.concreteType}
+  * Tantangan Cepat (Bagian D): ${phaseCal.mencongakMode}
 - Semester / Tahun Pelajaran: ${rpp.identitas.semester} / ${rpp.identitas.tahunPelajaran}
 - Pertemuan ke-${rpp.identitas.pertemuanKe} | Alokasi Waktu WAJIB SAMA: ${rpp.identitas.alokasiWaktuLabel}
 - Tujuan Pembelajaran (TP) WAJIB PERSIS SAMA:
@@ -134,23 +160,25 @@ ${(rpp.desainPembelajaran?.tujuanPembelajaran || []).map((tp, i) => `  ${i + 1}.
 - Alur 5 Tahap RPP:
 ${stageSummary}
 - Diferensiasi RPP:
-  * DIFF_SUPPORT (Perlu Bimbingan): ${rpp.diferensiasi?.perluBimbingan || '-'}
-  * Cukup: ${rpp.diferensiasi?.cukup || '-'}
-  * DIFF_ENRICHMENT (Mahir): ${rpp.diferensiasi?.mahir || '-'}
-- Kriteria Rubrik Sumatif STAGE_5 di RPP:
+  * Pendampingan / Kotak Bantuan: ${rpp.diferensiasi?.perluBimbingan || '-'}
+  * Reguler / Cukup: ${rpp.diferensiasi?.cukup || '-'}
+  * Pengayaan / Level Bos: ${rpp.diferensiasi?.mahir || '-'}
+- Kriteria Rubrik Sumatif Bagian E di RPP:
 ${rubricSummary}
 ${teacherNotes ? `- Catatan Tambahan Guru untuk LKPD: "${teacherNotes}"` : ''}
 
-ATURAN SINKRONISASI KETAT RPP ↔ LKPD (WAJIB DIPENUHI SELURUHNYA):
-1. Semua 5 Sync ID ("STAGE_1_GATE", "STAGE_2_CONCRETE", "STAGE_3_ABSTRACT", "STAGE_4_REFLEX", "STAGE_5_TRANSFER") WAJIB muncul berurutan dengan durasi menit SAMA PERSIS seperti di RPP.
-2. STAGE_1_GATE (Formatif — Non-Grading): Aktivitas pemanasan / cek titik kritis prasyarat yang ramah dan aman psikologis (BBL). DILARANG mencantumkan rumus formal di STAGE_1_GATE.
-3. STAGE_2_CONCRETE (Formatif — Non-Grading): Eksplorasi konkret, analogi, tabel pengamatan, atau pola visual. DILARANG mencantumkan rumus formal di STAGE_2_CONCRETE. WAJIB menyertakan "hintBox" (Kotak Bantuan / DIFF_SUPPORT) berisi 1 contoh awal yang sudah terisi sebagian (worked example).
-4. STAGE_3_ABSTRACT (Formatif — Non-Grading): Rumus, persamaan, atau kaidah formal BARU DIKENALKAN DI SINI sebagai formalisasi pola dari STAGE_2. WAJIB menyertakan "hintBox" (Kotak Bantuan / DIFF_SUPPORT) dengan langkah awal terisi sebagian agar siswa tidak buntu.
-5. STAGE_4_REFLEX (Formatif — Non-Grading): Latihan mencongak / rapid intuition singkat (5–8 butir cepat tanpa skor rapor) + WAJIB menyertakan "cekMandiri" (self-assessment 3–4 pernyataan sadar belajar — DL: Mindful).
-6. STAGE_5_TRANSFER (Sumatif — Dinilai): Misi Dunia Nyata (studi kasus autentik kontekstual) + permintaan menuliskan argumen & refleksi 1 kalimat. WAJIB menyertakan:
-   - "kriteriaSukses": 3 poin versi ringkas berbahasa ramah siswa yang diturunkan langsung dari 3 kriteria Rubrik Sumatif RPP (ditampilkan di atas kotak Misi Dunia Nyata).
-   - "tantanganLevelBos" (DIFF_ENRICHMENT): 1 soal terbuka lintas konteks atau prediksi perubahan variabel (bukan soal rutin dengan angka lebih besar).
-7. Versi Siswa ("tahapanLkpd") TIDAK BOLEH membocorkan kunci jawaban! Seluruh kunci jawaban, contoh respons ideal, dan panduan penilaian WAJIB diletakkan hanya di objek "peganganGuru".
+GUARDRAILS & ATURAN SINKRONISASI KETAT v1.2-COMPLETE (WAJIB DIPENUHI SELURUHNYA):
+1. SYNC_01_STRICT_MAPPING: DILARANG membuat LKPD yang hanya berupa kumpulan soal pilihan ganda! Setiap bagian harus menyajikan ruang eksplorasi, pencatatan pola, kalimat rumpang, estimasi cepat, dan studi kasus terbuka.
+2. SYNC_ID_RENDERING: JANGAN pernah menulis kode mentah seperti "STAGE_1_GATE" atau "DIFF_SUPPORT" di teks yang dibaca siswa! Gunakan judul formal yang ramah baca: "Bagian A: Pemanasan Cepat", "Bagian B: Eksplorasi Konkret", "Bagian C: Temukan Polanya", "Bagian D: Tantangan 60 Detik", "Bagian E: Misi Dunia Nyata". Kode "syncId" hanya diisi pada properti JSON "syncId".
+3. Bagian A (syncId: "STAGE_1_GATE" — Formatif Non-Grading): Kotak 'Pemanasan Cepat' berisi MAKSIMAL 3 soal mini / cek prasyarat tanpa kolom skor (peserta didik cukup menandai status 'Siap Lanjut' atau 'Perlu Review'). BBL_01 & GASING_01: DILARANG memunculkan rumus formal maupun istilah teknis/jargon!
+4. Bagian B (syncId: "STAGE_2_CONCRETE" — Formatif Non-Grading): Aktivitas 'Eksplorasi Konkret' sesuai kalibrasi fase (${phaseCal.concreteType}) berupa panduan tabel observasi, ruang sketsa/diagram, atau alur pencatatan data hasil simulasi agar siswa melihat pola sendiri. BBL_01 & GASING_01: DILARANG membocorkan rumus formal maupun jargon teknis! WAJIB menyertakan "hintBox" (Kotak Bantuan berisi 1 contoh awal terisi sebagian).
+5. Bagian C (syncId: "STAGE_3_ABSTRACT" — Formatif Non-Grading): Bagian 'Temukan Polanya' WAJIB menyertakan kalimat rumpang (fill-in-the-blank, mis. "Berdasarkan tabel di Bagian B, hubungan antara ... dan ... dapat dituliskan sebagai ______") agar siswa merumuskan sendiri definisi/istilah teknis/rumus formalnya (rumus BARU muncul di sini!), diikuti 1–2 latihan terbimbing + WAJIB menyertakan "hintBox" (Kotak Bantuan berisi langkah awal terisi sebagian).
+6. Bagian D (syncId: "STAGE_4_REFLEX" — Formatif Non-Grading): Kotak 'Tantangan 60 Detik' berisi 3–5 soal tebak pola atau estimasi cepat (${phaseCal.mencongakMode}) tanpa memerlukan coretan panjang atau kalkulator + WAJIB menyertakan "cekMandiri" (self-assessment 3 pernyataan sadar belajar — DL: Mindful).
+7. Bagian E (syncId: "STAGE_5_TRANSFER" — Sumatif Dinilai): 1 halaman 'Misi Dunia Nyata' (studi kasus terbuka lintas konteks dengan panduan analisis) + WAJIB menyertakan:
+   - "kriteriaSukses": 3 poin versi ringkas berbahasa ramah siswa yang diturunkan langsung dari 3 kriteria Rubrik Sumatif RPP (ditampilkan tepat di atas Misi Dunia Nyata).
+   - "refleksiSatuKalimatPrompt": pertanyaan pemantik khusus untuk kotak 'Refleksi 1 Kalimat' di bagian paling bawah Misi Dunia Nyata.
+   - "tantanganLevelBos": 1 soal terbuka lintas konteks atau meminta siswa mengubah variabel studi kasus lalu memprediksi dampaknya (BUKAN soal rutin berangka besar).
+8. Versi Siswa ("tahapanLkpd") TIDAK BOLEH membocorkan kunci jawaban! Seluruh kunci jawaban, contoh respons ideal, dan panduan penilaian WAJIB diletakkan hanya di objek "peganganGuru".
 
 ${INDONESIAN_EYD_GRAMMAR_RULE}${scienceRule}
 
@@ -158,87 +186,91 @@ KEMBALIKAN JSON MURNI (tanpa markdown codefence) dengan skema PERSIS berikut:
 {
   "judulLkpd": "LKPD: [Judul spesifik sesuai topik RPP & EYD V]",
   "petunjukUmumSiswa": [
-    "Bacalah tujuan pembelajaran dan setiap instruksi tahap dengan saksama.",
-    "Tahap 1 hingga Tahap 4 adalah ruang belajar dan berlatih tanpa tekanan nilai; jangan takut mencoba.",
-    "Gunakan Kotak Bantuan (Hint Box) pada Tahap 2 atau Tahap 3 apabila mengalami kesulitan."
+    "Bacalah tujuan pembelajaran dan setiap instruksi bagian dengan saksama.",
+    "Bagian A hingga Bagian D adalah ruang belajar tanpa nilai rapor; jangan ragu mencoba dan berdiskusi.",
+    "Manfaatkan Kotak Bantuan pada Bagian B atau Bagian C apabila kamu membutuhkan pijakan awal."
   ],
   "alatDanBahan": ["Alat tulis", "Buku catatan", "..."],
   "tahapanLkpd": [
     {
       "syncId": "STAGE_1_GATE",
-      "judulTahap": "Tahap 1: Gerbang Prasyarat & Cek Titik Kritis",
-      "estimasiMenit": 10,
+      "judulTahap": "Bagian A: Pemanasan Cepat",
+      "estimasiMenit": 14,
       "statusPenilaian": "Formatif (Non-Grading)",
-      "instruksiSiswa": ["Instruksi jelas ramah siswa (EYD V)"],
-      "aktivitasAtauSoal": ["Soal/aktivitas prasyarat 1 (tanpa rumus formal)", "Soal/aktivitas prasyarat 2"],
-      "ruangJawabanHint": "Tuliskan jawaban singkatmu pada kotak ini."
+      "instruksiSiswa": ["Jawablah maksimal 3 pertanyaan pemanasan berikut dengan bahasa sehari-hari (tanpa skor nilai)."],
+      "aktivitasAtauSoal": ["Soal mini prasyarat 1 (bahasa sehari-hari, tanpa rumus)", "Soal mini prasyarat 2"],
+      "ruangJawabanHint": "Tuliskan jawaban singkatmu lalu centang status kesiapan di bawah."
     },
     {
       "syncId": "STAGE_2_CONCRETE",
-      "judulTahap": "Tahap 2: Eksplorasi Konkret & Menemukan Pola",
-      "estimasiMenit": 20,
+      "judulTahap": "Bagian B: Eksplorasi Konkret",
+      "estimasiMenit": 22,
       "statusPenilaian": "Formatif (Non-Grading)",
-      "instruksiSiswa": ["..."],
-      "aktivitasAtauSoal": ["Aktivitas/pengamatan konkret 1 (tanpa rumus formal)", "Pertanyaan penemuan pola 2"],
-      "ruangJawabanHint": "Catat hasil pengamatan pola yang kamu temukan.",
+      "instruksiSiswa": ["Lakukan pengamatan/simulasi kasus berikut dan catat pola yang kamu temukan (belum menggunakan rumus formal)."],
+      "aktivitasAtauSoal": ["Panduan pengamatan / tabel pencatatan data 1", "Pertanyaan penemuan pola dari data 2"],
+      "ruangJawabanHint": "Catat data pengamatan, sketsa, atau tabel pola yang kamu temukan di ruang ini.",
       "hintBox": {
-        "judul": "Kotak Bantuan (DIFF_SUPPORT) — Contoh Terisi Sebagian",
-        "langkahAwalTerisi": "Langkah 1 sudah terisi sebagai pijakan awal...",
-        "pertanyaanPenuntun": "Dari langkah awal tersebut, pola apa yang kamu lihat pada langkah berikutnya?"
+        "judul": "Kotak Bantuan (Opsional) — Contoh Terisi Sebagian",
+        "langkahAwalTerisi": "Langkah awal sudah terisi sebagai contoh pijakan...",
+        "pertanyaanPenuntun": "Dari baris contoh tersebut, pola apa yang berubah pada langkah selanjutnya?"
       }
     },
     {
       "syncId": "STAGE_3_ABSTRACT",
-      "judulTahap": "Tahap 3: Abstraksi Konsep & Rumus/Kaidah Formal",
-      "estimasiMenit": 25,
+      "judulTahap": "Bagian C: Temukan Polanya",
+      "estimasiMenit": 18,
       "statusPenilaian": "Formatif (Non-Grading)",
-      "instruksiSiswa": ["..."],
-      "aktivitasAtauSoal": ["Formalisasi konsep/rumus dari pola Tahap 2 (rumus baru muncul di sini)", "Latihan terbimbing 1", "Latihan terbimbing 2"],
-      "ruangJawabanHint": "Tuliskan langkah penyelesaianmu secara runtut.",
+      "instruksiSiswa": ["Lengkapi kalimat rumpang terbimbing di bawah untuk merumuskan konsep/rumus formal dari pola Bagian B."],
+      "aktivitasAtauSoal": [
+        "Kalimat rumpang terbimbing: Dari pola di Bagian B, apabila ... maka konsep/rumusnya dapat ditulis sebagai ______.",
+        "Latihan terbimbing menerapkan rumus/kaidah formal 1",
+        "Latihan terbimbing 2"
+      ],
+      "ruangJawabanHint": "Lengkapi bagian rumpang dan tuliskan langkah penyelesaianmu secara runtut.",
       "hintBox": {
-        "judul": "Kotak Bantuan (DIFF_SUPPORT) — Contoh Terisi Sebagian",
+        "judul": "Kotak Bantuan (Opsional) — Langkah Awal Terisi Sebagian",
         "langkahAwalTerisi": "Diketahui ... Langkah substitusi awal: ...",
-        "pertanyaanPenuntun": "Lanjutkan perhitungan dari baris terakhir di atas."
+        "pertanyaanPenuntun": "Lanjutkan langkah terakhir dari baris contoh di atas."
       }
     },
     {
       "syncId": "STAGE_4_REFLEX",
-      "judulTahap": "Tahap 4: Latihan Cepat (Mencongak) & Cek Mandiri",
-      "estimasiMenit": 15,
+      "judulTahap": "Bagian D: Tantangan 60 Detik",
+      "estimasiMenit": 14,
       "statusPenilaian": "Formatif (Non-Grading)",
-      "instruksiSiswa": ["Jawablah dengan cepat dan percaya diri tanpa takut salah."],
-      "aktivitasAtauSoal": ["Butir cepat 1", "Butir cepat 2", "Butir cepat 3", "Butir cepat 4", "Butir cepat 5"],
+      "instruksiSiswa": ["Jawablah 3–5 soal tebak pola / estimasi cepat berikut tanpa kalkulator dan tanpa coretan panjang!"],
+      "aktivitasAtauSoal": ["Tebak cepat 1", "Tebak cepat 2", "Tebak cepat 3", "Tebak cepat 4"],
       "ruangJawabanHint": "Isi jawaban cepat secara langsung.",
       "cekMandiri": {
-        "instruksi": "Berilah tanda centang (✓) pada kolom yang paling menggambarkan pemahamanmu saat ini (Belum Paham | Mulai Paham | Sangat Paham).",
+        "instruksi": "Berilah tanda centang (✓) sesuai pemahamanmu saat ini (tanpa memengaruhi nilai rapor).",
         "pernyataan": [
-          "Saya memahami pola konkret sebelum menggunakan rumus/aturan.",
-          "Saya dapat menerapkan konsep/rumus secara tepat tanpa bingung langkah.",
-          "Saya siap mengerjakan Misi Dunia Nyata pada Tahap 5."
+          "Saya memahami pola konkret pada Bagian B sebelum memakai rumus.",
+          "Saya mampu menyusun dan menerapkan rumus/aturan pada Bagian C.",
+          "Saya siap menyelesaikan Misi Dunia Nyata pada Bagian E."
         ]
       }
     },
     {
       "syncId": "STAGE_5_TRANSFER",
-      "judulTahap": "Tahap 5: Misi Dunia Nyata & Refleksi 1 Kalimat",
-      "estimasiMenit": 20,
+      "judulTahap": "Bagian E: Misi Dunia Nyata",
+      "estimasiMenit": 22,
       "statusPenilaian": "Sumatif (Dinilai)",
       "kriteriaSukses": [
-        "Konsep dan langkah perhitunganku tepat sesuai aturan di Tahap 3.",
-        "Aku mampu memakai konsep ini untuk menyelesaikan masalah nyata dengan alasan yang masuk akal.",
-        "Aku menuliskan penjelasan proses berpikirku secara jelas dan refleksi 1 kalimat yang jujur."
+        "Konsep dan langkah penyelesaian yang saya gunakan tepat sesuai Bagian C.",
+        "Saya mampu menyelesaikan studi kasus nyata ini dengan analisis yang logis.",
+        "Saya menjelaskan alasan keputusan secara runtut dan menulis Refleksi 1 Kalimat yang jujur."
       ],
-      "instruksiSiswa": ["Baca Kriteria Sukses di atas terlebih dahulu, lalu selesaikan Misi Dunia Nyata berikut."],
+      "instruksiSiswa": ["Bacalah Kriteria Sukses terlebih dahulu, lalu selesaikan Misi Dunia Nyata berikut secara mendalam."],
       "aktivitasAtauSoal": [
-        "Studi Kasus Misi Dunia Nyata (kontekstual, terukur, akurat)",
-        "Jelaskan alasan pengambilan keputusanmu secara logis.",
-        "Refleksi 1 Kalimat (Mindful): Tuliskan satu kalimat tentang hal paling bermakna yang kamu pelajari hari ini."
+        "Studi Kasus Misi Dunia Nyata (terbuka, kontekstual, dengan panduan analisis langkah demi langkah)",
+        "Jelaskan alasan pengambilan keputusanmu berdasarkan bukti/perhitungan."
       ],
-      "ruangJawabanHint": "Tuliskan analisis, jawaban lengkap, alasan, dan refleksi 1 kalimat di lembar jawaban.",
+      "ruangJawabanHint": "Tuliskan analisis lengkap, perhitungan/argumen, dan kesimpulan misimu di sini.",
+      "refleksiSatuKalimatPrompt": "Tuliskan tepat 1 kalimat yang merangkum pemahaman terpenting atau perubahan cara berpikirmu setelah menyelesaikan misi hari ini:",
       "tantanganLevelBos": {
-        "judul": "Tantangan Level Bos (Opsional — DIFF_ENRICHMENT)",
-        "skenario": "Skenario lintas konteks / perubahan variabel dari Misi Dunia Nyata...",
-        "pertanyaanTantangan": "Prediksikan dampaknya atau rancang satu soal balik (reverse problem) beserta pembuktiannya!"
+        "judul": "Tantangan Level Bos (Opsional — Pengayaan)",
+        "skenario": "Skenario lintas konteks atau perubahan satu variabel utama pada Misi Dunia Nyata...",
+        "pertanyaanTantangan": "Prediksikan dampaknya beserta pembuktiannya, atau rancanglah satu soal balik (reverse problem) untuk teman kelompokmu!"
       }
     }
   ],
@@ -246,36 +278,36 @@ KEMBALIKAN JSON MURNI (tanpa markdown codefence) dengan skema PERSIS berikut:
     "kunciJawabanPerTahap": [
       {
         "syncId": "STAGE_1_GATE",
-        "judulTahap": "Tahap 1: Gerbang Prasyarat & Cek Titik Kritis",
-        "kunciAtauContohRespon": ["Kunci/contoh respons 1", "Kunci/contoh respons 2"],
-        "catatanPenilaian": "Non-grading; jika peserta didik gagal di sini, aktifkan intervensi DIFF_SUPPORT 3–5 menit."
+        "judulTahap": "Bagian A: Pemanasan Cepat",
+        "kunciAtauContohRespon": ["Contoh respons prasyarat 1", "Contoh respons prasyarat 2"],
+        "catatanPenilaian": "Non-grading; jika peserta didik menandai 'Perlu Review', jalankan remedial singkat 2 menit sebelum Bagian B."
       },
       {
         "syncId": "STAGE_2_CONCRETE",
-        "judulTahap": "Tahap 2: Eksplorasi Konkret & Menemukan Pola",
+        "judulTahap": "Bagian B: Eksplorasi Konkret",
         "kunciAtauContohRespon": ["..."],
-        "catatanPenilaian": "Non-grading; pantau observasi pola."
+        "catatanPenilaian": "Non-grading; pantau observasi pola dan aktifkan Kotak Bantuan bagi peserta didik yang macet."
       },
       {
         "syncId": "STAGE_3_ABSTRACT",
-        "judulTahap": "Tahap 3: Abstraksi Konsep & Rumus/Kaidah Formal",
-        "kunciAtauContohRespon": ["..."],
-        "catatanPenilaian": "Non-grading; pastikan rumus/notasi dipahami dari pola konkret."
+        "judulTahap": "Bagian C: Temukan Polanya",
+        "kunciAtauContohRespon": ["Jawaban kalimat rumpang & latihan terbimbing..."],
+        "catatanPenilaian": "Non-grading; pastikan hubungan pola konkret ke rumus/istilah formal dipahami utuh."
       },
       {
         "syncId": "STAGE_4_REFLEX",
-        "judulTahap": "Tahap 4: Latihan Cepat (Mencongak) & Cek Mandiri",
-        "kunciAtauContohRespon": ["..."],
-        "catatanPenilaian": "Non-grading; murid yang tuntas 100% dalam separuh waktu diarahkan ke peran Konsultan Kelompok / Tantangan Level Bos."
+        "judulTahap": "Bagian D: Tantangan 60 Detik",
+        "kunciAtauContohRespon": ["Kunci cepat 1..4"],
+        "catatanPenilaian": "Non-grading; peserta didik yang tuntas 100% dalam separuh waktu ditugaskan menjadi Konsultan Kelompok / diarahkan ke Tantangan Level Bos."
       },
       {
         "syncId": "STAGE_5_TRANSFER",
-        "judulTahap": "Tahap 5: Misi Dunia Nyata & Refleksi 1 Kalimat",
-        "kunciAtauContohRespon": ["Penyelesaian lengkap Misi Dunia Nyata...", "Contoh refleksi 1 kalimat bermakna...", "Panduan jawaban Tantangan Level Bos..."],
+        "judulTahap": "Bagian E: Misi Dunia Nyata",
+        "kunciAtauContohRespon": ["Penyelesaian lengkap Misi Dunia Nyata...", "Contoh Refleksi 1 Kalimat berkualitas...", "Panduan jawaban Tantangan Level Bos..."],
         "catatanPenilaian": "Sumatif (Grading) menggunakan Rubrik Analitik 4 Level yang tersinkron dengan RPP."
       }
     ],
-    "catatanIntervensiDiffSupport": "Panduan teknis guru menggunakan Kotak Bantuan & langkah mikro 3–5 menit.",
+    "catatanIntervensiDiffSupport": "Panduan teknis guru menggunakan Kotak Bantuan & intervensi langkah mikro 3–5 menit.",
     "catatanPengayaanDiffEnrichment": "Panduan guru memfasilitasi Konsultan Kelompok & Tantangan Level Bos."
   }
 }
@@ -288,6 +320,7 @@ export function validateAndNormalizeStructuredLkpd(
 ): StructuredLkpdDocument {
   const sanitized = deepSanitizeScienceObject(rawJson || {});
   const style: PedagogicalStyleId = rpp.pedagogicalStyle || 'gasing_bbl_dl';
+  const phaseCal = rpp.phaseCalibration || resolvePhaseCalibration(rpp.identitas.fase);
 
   const rawStages: any[] = Array.isArray(sanitized?.tahapanLkpd) ? sanitized.tahapanLkpd : [];
   const stageBySync = new Map<string, any>();
@@ -304,17 +337,31 @@ export function validateAndNormalizeStructuredLkpd(
 
     const instruksiSiswa = Array.isArray(src.instruksiSiswa)
       ? src.instruksiSiswa.map(String).filter(Boolean)
-      : [`Ikuti kegiatan ${canonical.namaFaseGasing} sesuai arahan guru.`];
+      : [`Ikuti kegiatan ${canonical.displayLabelLkpd} sesuai arahan guru.`];
 
-    const aktivitasAtauSoal = Array.isArray(src.aktivitasAtauSoal)
+    let aktivitasAtauSoal = Array.isArray(src.aktivitasAtauSoal)
       ? src.aktivitasAtauSoal.map(String).filter(Boolean)
       : rppStage?.aktivitasMurid?.length
         ? rppStage.aktivitasMurid
-        : [`Kerjakan aktivitas ${canonical.namaFaseGasing} dengan cermat.`];
+        : [`Kerjakan aktivitas ${canonical.displayLabelLkpd} dengan cermat.`];
+
+    // Enforce max 3 mini items on Bagian A (Pemanasan Cepat)
+    if (canonical.syncId === 'STAGE_1_GATE' && aktivitasAtauSoal.length > 3) {
+      aktivitasAtauSoal = aktivitasAtauSoal.slice(0, 3);
+    }
+
+    // Ensure formal friendly title (strip any raw STAGE_X_... prefix if AI leaked one)
+    const rawTitle = String(src.judulTahap || '').replace(/STAGE_[1-5]_[A-Z]+\s*[:\-–]?\s*/gi, '').trim();
+    const judulTahap = rawTitle
+      ? rawTitle.startsWith(canonical.bagianKode)
+        ? rawTitle
+        : `${canonical.bagianKode}: ${rawTitle.replace(/^Tahap\s*\d+\s*[:\-–]?\s*/i, '')}`
+      : canonical.displayLabelLkpd;
 
     const item: LkpdStageItem = {
       syncId: canonical.syncId,
-      judulTahap: String(src.judulTahap || `Tahap ${idx + 1}: ${canonical.namaFaseGasing}`),
+      bagianKode: canonical.bagianKode,
+      judulTahap,
       estimasiMenit: rppDuration,
       statusPenilaian: isSummative ? 'Sumatif (Dinilai)' : 'Formatif (Non-Grading)',
       instruksiSiswa,
@@ -322,16 +369,29 @@ export function validateAndNormalizeStructuredLkpd(
       ruangJawabanHint: String(
         src.ruangJawabanHint ||
           (isSummative
-            ? 'Tuliskan penyelesaian lengkap, alasan pengambilan keputusan, dan refleksi 1 kalimat pada ruang jawaban.'
-            : 'Tuliskan hasil pengamatan atau jawabanmu secara ringkas dan jelas.')
+            ? 'Tuliskan analisis, penyelesaian lengkap, dan alasan pengambilan keputusanmu di sini.'
+            : canonical.syncId === 'STAGE_4_REFLEX'
+              ? 'Tuliskan jawaban cepat secara langsung tanpa coretan panjang.'
+              : 'Tuliskan hasil pengamatan atau jawabanmu secara ringkas dan jelas.')
       ),
     };
 
-    // Guarantee DIFF_SUPPORT Hint Box at STAGE_2_CONCRETE and STAGE_3_ABSTRACT
+    if (canonical.syncId === 'STAGE_1_GATE') {
+      item.statusPemanasanChecklist = true;
+    }
+
+    if (canonical.syncId === 'STAGE_4_REFLEX') {
+      item.compactQuickAnswerMode = true;
+    }
+
+    // Guarantee DIFF_SUPPORT Hint Box at Bagian B & Bagian C
     if (canonical.syncId === 'STAGE_2_CONCRETE' || canonical.syncId === 'STAGE_3_ABSTRACT') {
       const hb = src.hintBox;
       item.hintBox = {
-        judul: String(hb?.judul || 'Kotak Bantuan (Hint Box — DIFF_SUPPORT)'),
+        judul: String(hb?.judul || 'Kotak Bantuan (Opsional) — Contoh Terisi Sebagian').replace(
+          /\s*\(?\s*DIFF_SUPPORT\s*\)?\s*/gi,
+          ' '
+        ).trim(),
         langkahAwalTerisi: String(
           hb?.langkahAwalTerisi ||
             'Contoh langkah awal terisi sebagian: identifikasi data utama yang diketahui terlebih dahulu, lalu amati pola perubahannya secara bertahap.'
@@ -343,7 +403,7 @@ export function validateAndNormalizeStructuredLkpd(
       };
     }
 
-    // Guarantee Mindful Self-Assessment at STAGE_4_REFLEX (or STAGE_3 if provided)
+    // Guarantee Mindful Self-Assessment at Bagian D
     if (canonical.syncId === 'STAGE_4_REFLEX') {
       const cm = src.cekMandiri;
       item.cekMandiri = {
@@ -355,27 +415,35 @@ export function validateAndNormalizeStructuredLkpd(
           Array.isArray(cm?.pernyataan) && cm.pernyataan.length > 0
             ? cm.pernyataan.map(String).filter(Boolean)
             : [
-                'Saya dapat memahami pola dasar dari contoh konkret pada Tahap 2.',
-                'Saya mampu menerapkan konsep atau aturan formal pada Tahap 3 dengan runtut.',
-                'Saya siap menyelesaikan Misi Dunia Nyata pada Tahap 5.',
+                'Saya memahami pola dasar dari Eksplorasi Konkret pada Bagian B.',
+                'Saya mampu merumuskan dan menerapkan konsep/rumus pada Bagian C.',
+                'Saya siap menyelesaikan Misi Dunia Nyata pada Bagian E.',
               ],
       };
     }
 
-    // Guarantee Student-Friendly Success Criteria & Boss-Level Challenge at STAGE_5_TRANSFER
+    // Guarantee Student-Friendly Success Criteria, Refleksi 1 Kalimat, & Boss-Level Challenge at Bagian E
     if (isSummative) {
       item.kriteriaSukses =
         Array.isArray(src.kriteriaSukses) && src.kriteriaSukses.length > 0
           ? src.kriteriaSukses.map(String).filter(Boolean)
           : [
-              'Konsep, pola, dan langkah penyelesaian yang saya gunakan tepat sesuai materi Tahap 3.',
+              'Konsep, pola, dan langkah penyelesaian yang saya gunakan tepat sesuai Bagian C.',
               'Saya berhasil menggunakan konsep untuk memecahkan studi kasus dunia nyata secara logis.',
-              'Saya menjelaskan alasan keputusan dengan jelas dan menuliskan refleksi 1 kalimat yang jujur.',
+              'Saya menjelaskan alasan keputusan dengan jelas dan menuliskan Refleksi 1 Kalimat yang jujur.',
             ];
+
+      item.refleksiSatuKalimatPrompt = String(
+        src.refleksiSatuKalimatPrompt ||
+          'Tuliskan 1 kalimat yang merangkum hal paling bermakna atau perubahan cara berpikirmu setelah menyelesaikan Misi Dunia Nyata hari ini:'
+      );
 
       const bos = src.tantanganLevelBos;
       item.tantanganLevelBos = {
-        judul: String(bos?.judul || 'Tantangan Level Bos (Opsional — DIFF_ENRICHMENT)'),
+        judul: String(bos?.judul || 'Tantangan Level Bos (Opsional — Pengayaan)').replace(
+          /\s*\(?\s*DIFF_ENRICHMENT\s*\)?\s*/gi,
+          ' '
+        ).trim(),
         skenario: String(
           bos?.skenario ||
             'Jika salah satu kondisi atau variabel utama pada Misi Dunia Nyata di atas diubah, situasi baru akan muncul.'
@@ -404,9 +472,10 @@ export function validateAndNormalizeStructuredLkpd(
     const srcKey = keyBySync.get(st.syncId) || rawKeys[idx] || {};
     const responses = Array.isArray(srcKey.kunciAtauContohRespon)
       ? srcKey.kunciAtauContohRespon.map(String).filter(Boolean)
-      : ['Contoh respons kunci diselaraskan dengan aktivitas peserta didik pada tahap ini.'];
+      : ['Contoh respons kunci diselaraskan dengan aktivitas peserta didik pada bagian ini.'];
     return {
       syncId: st.syncId,
+      bagianKode: st.bagianKode,
       judulTahap: st.judulTahap,
       kunciAtauContohRespon: responses,
       catatanPenilaian: String(
@@ -423,6 +492,7 @@ export function validateAndNormalizeStructuredLkpd(
       sanitized?.judulLkpd || `LKPD Tersinkron: ${rpp.judulRpp.replace(/^Perencanaan Pembelajaran[^:]*:\s*/i, '')}`
     ),
     pedagogicalStyle: style,
+    phaseCalibration: phaseCal,
     linkedRppTitle: rpp.judulRpp,
     identitas: {
       satuanPendidikan: rpp.identitas.satuanPendidikan,
@@ -449,9 +519,9 @@ export function validateAndNormalizeStructuredLkpd(
         ? sanitized.petunjukUmumSiswa.map(String).filter(Boolean)
         : [
             'Tuliskan identitas dirimu secara lengkap pada kolom yang tersedia.',
-            'Tahap 1 hingga Tahap 4 adalah ruang belajar tanpa tekanan nilai rapor; beranilah mencoba dan bertanya.',
-            'Gunakan Kotak Bantuan (Hint Box) di Tahap 2 atau Tahap 3 apabila kamu membutuhkan pijakan awal.',
-            'Baca Kriteria Sukses sebelum mengerjakan Misi Dunia Nyata pada Tahap 5.',
+            'Bagian A hingga Bagian D adalah ruang belajar tanpa tekanan nilai rapor; beranilah mencoba dan bertanya.',
+            'Gunakan Kotak Bantuan pada Bagian B atau Bagian C apabila kamu membutuhkan pijakan awal.',
+            'Baca Kriteria Sukses sebelum mengerjakan Misi Dunia Nyata pada Bagian E.',
           ],
     alatDanBahan:
       Array.isArray(sanitized?.alatDanBahan) && sanitized.alatDanBahan.length > 0
@@ -474,12 +544,14 @@ export function validateAndNormalizeStructuredLkpd(
       formalFormulaDeferredToStage3: true,
       formativeSummativeSeparated: false,
       differentiationBoxesSynced: false,
+      notOnlyMultipleChoice: true,
+      phaseCalibrationApplied: true,
       formulaTextClean: true,
       formulaIssues: [],
     },
   });
 
-  // Compute deterministic Sync Audit matching the 5 YAML output_validation_checklist checks + formula cleanliness
+  // Compute deterministic Sync Audit matching v1.2-complete guardrails + checklist + STEM cleanliness
   const allFiveSyncIdsPaired = CANONICAL_SYNC_STAGES.every(
     (c, i) =>
       lkpdDoc.tahapanLkpd[i]?.syncId === c.syncId &&
@@ -490,7 +562,7 @@ export function validateAndNormalizeStructuredLkpd(
   const rppTotalMin = (rpp.pengalamanBelajar || []).reduce((s, st) => s + Number(st.durasiMenit || 0), 0);
   const timeAllocationMatchesRpp = lkpdTotalMin === rppTotalMin && lkpdTotalMin === rpp.identitas.totalMenit;
 
-  // Heuristic check: STAGE_1_GATE & STAGE_2_CONCRETE should not introduce display math `$$` or `\frac`
+  // BBL_01 heuristic: Bagian A & B should not introduce display math `$$` or formal `\frac`
   const stage1And2Text = [
     ...(lkpdDoc.tahapanLkpd[0]?.aktivitasAtauSoal || []),
     ...(lkpdDoc.tahapanLkpd[1]?.aktivitasAtauSoal || []),
@@ -507,7 +579,13 @@ export function validateAndNormalizeStructuredLkpd(
     Boolean(lkpdDoc.tahapanLkpd[2]?.hintBox) &&
     Boolean(lkpdDoc.tahapanLkpd[3]?.cekMandiri) &&
     Boolean(lkpdDoc.tahapanLkpd[4]?.kriteriaSukses?.length) &&
+    Boolean(lkpdDoc.tahapanLkpd[4]?.refleksiSatuKalimatPrompt) &&
     Boolean(lkpdDoc.tahapanLkpd[4]?.tantanganLevelBos);
+
+  // SYNC_01 heuristic: reject multiple-choice-only worksheets (if >70% items look like A./B./C./D. options)
+  const allItems = lkpdDoc.tahapanLkpd.flatMap((st) => st.aktivitasAtauSoal);
+  const mcLikeCount = allItems.filter((q) => /\bA\.\s+.*\bB\.\s+.*\bC\.\s+/s.test(q)).length;
+  const notOnlyMultipleChoice = allItems.length === 0 || mcLikeCount / allItems.length < 0.7;
 
   const formulaIssues = auditDocumentFormulas(lkpdDoc);
 
@@ -517,6 +595,8 @@ export function validateAndNormalizeStructuredLkpd(
     formalFormulaDeferredToStage3,
     formativeSummativeSeparated,
     differentiationBoxesSynced,
+    notOnlyMultipleChoice,
+    phaseCalibrationApplied: Boolean(lkpdDoc.phaseCalibration),
     formulaTextClean: formulaIssues.length === 0,
     formulaIssues,
   };
