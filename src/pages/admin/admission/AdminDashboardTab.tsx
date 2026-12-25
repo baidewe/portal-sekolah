@@ -23,6 +23,8 @@ export default function AdminDashboardTab() {
     waitlisted: 0,
     notSelected: 0,
     enrolled: 0,
+    converted: 0,
+    withdrawn: 0,
     unpaidCount: 0,
     totalQuota: 0,
     remainingQuota: 0
@@ -51,6 +53,8 @@ export default function AdminDashboardTab() {
           let waitlisted = 0;
           let notSelected = 0;
           let enrolled = 0;
+          let converted = 0;
+          let withdrawn = 0;
 
           applicants.forEach(a => {
             if (a.status === ApplicantStatus.DRAFT) draft++;
@@ -62,6 +66,8 @@ export default function AdminDashboardTab() {
             if (a.status === ApplicantStatus.WAITLISTED) waitlisted++;
             if (a.status === ApplicantStatus.NOT_SELECTED) notSelected++;
             if (a.status === ApplicantStatus.ENROLLED) enrolled++;
+            if (a.status === ApplicantStatus.WITHDRAWN) withdrawn++;
+            if (a.convertedStudentUid) converted++;
           });
 
           // Tenant-isolated unpaid admission invoices
@@ -91,6 +97,8 @@ export default function AdminDashboardTab() {
             waitlisted,
             notSelected,
             enrolled,
+            converted,
+            withdrawn,
             unpaidCount: unpaidInvoices,
             totalQuota,
             remainingQuota
@@ -159,8 +167,8 @@ export default function AdminDashboardTab() {
         </div>
       </div>
 
-      <h3 className="text-lg font-bold text-gray-900 mt-8 mb-4">Hasil Seleksi</h3>
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+      <h3 className="text-lg font-bold text-gray-900 mt-8 mb-4">Hasil Seleksi &amp; Status Siswa</h3>
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
         <div className="bg-emerald-50 p-4 rounded-xl border border-emerald-200">
           <p className="text-xs text-emerald-600 font-semibold uppercase mb-1">Lulus Seleksi</p>
           <p className="text-xl font-bold text-emerald-900">{metrics.selected}</p>
@@ -176,6 +184,14 @@ export default function AdminDashboardTab() {
         <div className="bg-indigo-50 p-4 rounded-xl border border-indigo-200">
           <p className="text-xs text-indigo-600 font-semibold uppercase mb-1">Daftar Ulang</p>
           <p className="text-xl font-bold text-indigo-900">{metrics.enrolled}</p>
+        </div>
+        <div className="bg-teal-50 p-4 rounded-xl border border-teal-200">
+          <p className="text-xs text-teal-700 font-semibold uppercase mb-1">Jadi Siswa Aktif</p>
+          <p className="text-xl font-bold text-teal-900">{metrics.converted}</p>
+        </div>
+        <div className="bg-slate-100 p-4 rounded-xl border border-slate-300">
+          <p className="text-xs text-slate-600 font-semibold uppercase mb-1">Mengundurkan Diri</p>
+          <p className="text-xl font-bold text-slate-900">{metrics.withdrawn}</p>
         </div>
       </div>
     </div>

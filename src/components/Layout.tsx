@@ -12,6 +12,7 @@ import { DEMO_SCHOOL_LOGO_SVG, DEMO_SCHOOL_NAME } from '../foundation/sandbox/de
 
 import UpdatePrompt from './UpdatePrompt';
 import SponsoredAdSlot from './ads/SponsoredAdSlot';
+import NotificationBellMenu, { unregisterCurrentDeviceToken } from './notifications/NotificationBellMenu';
 
 export default function Layout({ children }: { children: React.ReactNode }) {
   const { profile, realProfile, isImpersonating, isPublicDemo, impersonateUser, activeRole, switchRole } = useAuth();
@@ -30,10 +31,9 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     ? DEMO_SCHOOL_LOGO_SVG
     : readiness?.existingData?.logoUrl || '/logo.png';
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    await unregisterCurrentDeviceToken();
     auth.signOut();
-
-
   };
 
   const getRoleLabel = (role: UserRole) => {
@@ -162,6 +162,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                   )}
                 </div>
               )}
+              <NotificationBellMenu />
               <div className="text-right">
                 <div className="text-sm font-semibold text-slate-800 flex items-center justify-end gap-1.5">
                   {isImpersonating && (
@@ -195,7 +196,8 @@ export default function Layout({ children }: { children: React.ReactNode }) {
               )}
             </div>
 
-            <div className="flex items-center sm:hidden">
+            <div className="flex items-center sm:hidden space-x-2">
+              <NotificationBellMenu />
               <button
                 onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
                 aria-label="Toggle Menu"

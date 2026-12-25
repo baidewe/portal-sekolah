@@ -14,8 +14,8 @@ android {
         applicationId = "id.eduos.portal"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 4
+        versionName = "1.1.0"
 
         resValue("string", "app_name", appDisplayNameProp)
         buildConfigField("String", "DEFAULT_SCHOOL_URL", "\"${defaultSchoolUrlProp.replace("\"", "\\\"")}\"")
@@ -72,4 +72,13 @@ dependencies {
     implementation("androidx.browser:browser:1.8.0")
     implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
     implementation("androidx.webkit:webkit:1.12.1")
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+    implementation("com.google.firebase:firebase-messaging-ktx")
+    testImplementation("junit:junit:4.13.2")
+}
+
+// Apply Google Services plugin conditionally so local/CI APK builds succeed even before
+// google-services.json is injected via GitHub Secret ANDROID_GOOGLE_SERVICES_JSON.
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
 }

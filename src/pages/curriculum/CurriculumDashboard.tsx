@@ -1,17 +1,29 @@
-import React, { useState, useEffect } from 'react';
-import { Calendar, Save, X, Clock, BookOpen, Settings, Plus, FileText, Trash2, CheckCircle2, AlertCircle, CalendarDays, RefreshCw, Edit, Edit2, UserCircle, Upload, Image as ImageIcon, FileDown, Sparkles, Search, Lock, ClipboardCheck } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { Calendar, Save, X, Clock, BookOpen, Settings, Plus, FileText, Trash2, CheckCircle2, AlertCircle, CalendarDays, RefreshCw, Edit, Edit2, UserCircle, Upload, Image as ImageIcon, FileDown, Sparkles, Search, Lock, ClipboardCheck, Moon, Users, Unlink, RotateCcw } from 'lucide-react';
 import { collection, addDoc, doc, getDoc, deleteDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { 
   getMasterCurriculumConfig, updateMasterCurriculumConfig,
   getAcademicCalendar, updateAcademicCalendar,
   replaceAllSchedules, getUsersByRoles, getStudents,
-  createUser, updateUser, updateUserClassName, getSchedules
+  createUser, updateUser, updateUserClassName, batchUpdateUsersClassName, getSchedules
 } from '../../domains/academic/services';
 import { useVirtualMode } from '../../contexts/VirtualModeContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { usePeriod } from '../../contexts/PeriodContext';
 import { getCurriculumConfig, updateCurriculumConfig } from '../../domains/academic/services';
+import { mergeCurriculumConfig } from '../../domains/academic/curriculumConfigUtils';
+import { useOnboarding } from '../../contexts/OnboardingContext';
+import {
+  reconcileRestAreaItems,
+  sanitizeRestAreaItems,
+  canShareTeacherSlot,
+  cleanupOrphanCombinedGroups,
+  attachCombinedMetadataToSchedules,
+  sortSchoolClassNames,
+  sortRestAreaItems,
+  ScheduleRestAreaItem,
+} from '../../domains/academic/scheduleBatchUtils';
 import { generateSchedule } from '../../lib/scheduleGenerator';
 import ExamManagementPanel from './ExamManagementPanel';
 import ScheduleRolloverPanel from './ScheduleRolloverPanel';
@@ -30,6 +42,14 @@ import {
   normalizeCalendarDateToIso,
   normalizeCalendarEvent,
 } from '../../lib/academicCalendarUtils';
+import {
+  SpecialTimeModeConfig,
+  createRamadhanPreset,
+  resolveEffectiveBellConfig,
+  buildDayBellTimeline,
+  getPeriodClockRange,
+  shouldInsertBreakAfterPeriod,
+} from '../../lib/bellScheduleUtils';
 
 interface Teacher {
   uid: string;
@@ -45,12 +65,15 @@ interface TeachingLoad {
   subject: string;
   teacherId: string;
   hours: number;
+  combinedGroupId?: string;
+  combinedNote?: string;
 }
 
 export default function CurriculumDashboard() {
   const { profile, activeRole } = useAuth();
   const { activeTenant } = useTenant();
   const { viewingYear, viewingSemester, isReadOnly } = usePeriod();
+  const { syncReadiness } = useOnboarding();
   const activeYearId = viewingYear?.id || 'master';
   const tenantId = activeTenant?.id || '';
   const { isVirtualMode: isTestingMode, vMaster, setVMaster, vUsers, setVUsers, vSchedules, setVSchedules } = useVirtualMode();
@@ -86,6 +109,7 @@ export default function CurriculumDashboard() {
   const [fridayBreakDuration, setFridayBreakDuration] = useState(15);
   const [fridayBreak1AfterPeriod, setFridayBreak1AfterPeriod] = useState(4);
   const [fridayBreak2AfterPeriod, setFridayBreak2AfterPeriod] = useState(6);
+  const [specialTimeMode, setSpecialTimeMode] = useState<SpecialTimeModeConfig | null>(null);
   const [isTimeOffSubmissionOpen, setIsTimeOffSubmissionOpen] = useState(false);
   
   // States Guru
@@ -94,6 +118,7 @@ export default function CurriculumDashboard() {
 
   // States Beban Mengajar
   const [teachingLoads, setTeachingLoads] = useState<TeachingLoad[]>([]);
+  const [scheduleRestArea, setScheduleRestArea] = useState<ScheduleRestAreaItem[]>([]);
   const [loadingData, setLoadingData] = useState(true);
 
   // Normalize legacy 1..6 piket dayIndex to canonical 0..5 (0=Senin .. 5=Sabtu)
@@ -148,18 +173,22 @@ export default function CurriculumDashboard() {
         let data: any = null;
         if (isTestingMode && vMaster) {
           data = vMaster;
+        } else if (activeYearId && activeYearId !== 'master') {
+          const [res, fallbackMaster] = await Promise.all([
+            getCurriculumConfig(activeYearId),
+            getCurriculumConfig('master'),
+          ]);
+          data = mergeCurriculumConfig(
+            res.isSuccess ? res.getValue() : null,
+            fallbackMaster.isSuccess ? fallbackMaster.getValue() : null,
+          );
         } else {
-          const res = await getCurriculumConfig(activeYearId);
-          if (res.isSuccess && res.getValue()) {
-            data = res.getValue();
+          const masterRes = await getMasterCurriculumConfig();
+          if (masterRes.isSuccess && masterRes.getValue()) {
+            data = masterRes.getValue();
           } else {
-            const masterRes = await getMasterCurriculumConfig();
-            if (masterRes.isSuccess && masterRes.getValue()) {
-              data = masterRes.getValue();
-            } else {
-              const fallbackMaster = await getCurriculumConfig('master');
-              if (fallbackMaster.isSuccess) data = fallbackMaster.getValue();
-            }
+            const fallbackMaster = await getCurriculumConfig('master');
+            if (fallbackMaster.isSuccess) data = fallbackMaster.getValue();
           }
         }
         
@@ -173,7 +202,7 @@ export default function CurriculumDashboard() {
           if (data.startTime) setStartTime(data.startTime);
           if (data.periodDuration) setPeriodDuration(data.periodDuration);
           if (data.breakCount !== undefined) setBreakCount(data.breakCount);
-          if (data.breakDuration) setBreakDuration(data.breakDuration);
+          if (data.breakDuration !== undefined) setBreakDuration(data.breakDuration);
           if (data.break1AfterPeriod) setBreak1AfterPeriod(data.break1AfterPeriod);
           if (data.break2AfterPeriod) setBreak2AfterPeriod(data.break2AfterPeriod);
           if (data.fridayStartTime) setFridayStartTime(data.fridayStartTime);
@@ -182,7 +211,11 @@ export default function CurriculumDashboard() {
           if (data.fridayBreakDuration !== undefined) setFridayBreakDuration(data.fridayBreakDuration);
           if (data.fridayBreak1AfterPeriod !== undefined) setFridayBreak1AfterPeriod(data.fridayBreak1AfterPeriod);
           if (data.fridayBreak2AfterPeriod !== undefined) setFridayBreak2AfterPeriod(data.fridayBreak2AfterPeriod);
+          if (data.specialTimeMode !== undefined) setSpecialTimeMode(data.specialTimeMode || null);
           if (data.isTimeOffSubmissionOpen !== undefined) setIsTimeOffSubmissionOpen(data.isTimeOffSubmissionOpen);
+          setScheduleRestArea(Array.isArray(data.scheduleRestArea) ? sanitizeRestAreaItems(data.scheduleRestArea) : []);
+        } else {
+          setScheduleRestArea([]);
         }
       } catch (error) {
         console.error("Error fetching master data", error);
@@ -249,7 +282,9 @@ export default function CurriculumDashboard() {
     if (updates.fridayBreakDuration !== undefined) setFridayBreakDuration(updates.fridayBreakDuration);
     if (updates.fridayBreak1AfterPeriod !== undefined) setFridayBreak1AfterPeriod(updates.fridayBreak1AfterPeriod);
     if (updates.fridayBreak2AfterPeriod !== undefined) setFridayBreak2AfterPeriod(updates.fridayBreak2AfterPeriod);
+    if (updates.specialTimeMode !== undefined) setSpecialTimeMode(updates.specialTimeMode || null);
     if (updates.isTimeOffSubmissionOpen !== undefined) setIsTimeOffSubmissionOpen(updates.isTimeOffSubmissionOpen);
+    if (updates.scheduleRestArea !== undefined) setScheduleRestArea(sanitizeRestAreaItems(updates.scheduleRestArea));
 
     if (isTestingMode) {
       if (setVMaster) {
@@ -265,6 +300,7 @@ export default function CurriculumDashboard() {
           ? await updateCurriculumConfig(activeYearId, payload)
           : await updateMasterCurriculumConfig(payload);
       if (res.isFailure) throw new Error(res.getError());
+      void syncReadiness();
     } catch (error) {
       console.error("Error updating master data", error);
     }
@@ -335,6 +371,7 @@ export default function CurriculumDashboard() {
               fridayStartTime={fridayStartTime} fridayPeriodDuration={fridayPeriodDuration}
               fridayBreakCount={fridayBreakCount} fridayBreakDuration={fridayBreakDuration}
               fridayBreak1AfterPeriod={fridayBreak1AfterPeriod} fridayBreak2AfterPeriod={fridayBreak2AfterPeriod}
+              specialTimeMode={specialTimeMode} periodsPerDay={periodsPerDay}
               piketTeachers={piketTeachers} teachers={teachers}
               updateMasterData={updateMasterData} loading={loadingData} isReadOnly={isReadOnly}
             />
@@ -379,6 +416,7 @@ export default function CurriculumDashboard() {
               fridayStartTime={fridayStartTime} fridayPeriodDuration={fridayPeriodDuration}
               fridayBreakCount={fridayBreakCount} fridayBreakDuration={fridayBreakDuration}
               fridayBreak1AfterPeriod={fridayBreak1AfterPeriod} fridayBreak2AfterPeriod={fridayBreak2AfterPeriod}
+              specialTimeMode={specialTimeMode}
               isTimeOffSubmissionOpen={isTimeOffSubmissionOpen}
               updateMasterData={updateMasterData}
             />
@@ -403,6 +441,10 @@ export default function CurriculumDashboard() {
               viewingYear={viewingYear}
               viewingSemester={viewingSemester}
               schoolProfile={schoolProfile}
+              loadingMasterData={loadingData}
+              savedRestArea={scheduleRestArea}
+              onScheduleRestAreaSaved={setScheduleRestArea}
+              updateMasterData={updateMasterData}
               break1AfterPeriod={break1AfterPeriod}
               break2AfterPeriod={break2AfterPeriod}
               breakCount={breakCount}
@@ -411,6 +453,7 @@ export default function CurriculumDashboard() {
               fridayBreakCount={fridayBreakCount}
               startTime={startTime} periodDuration={periodDuration} breakDuration={breakDuration}
               fridayStartTime={fridayStartTime} fridayPeriodDuration={fridayPeriodDuration} fridayBreakDuration={fridayBreakDuration}
+              specialTimeMode={specialTimeMode}
             />
           )}
           {activeTab === 'exam' && (
@@ -445,11 +488,23 @@ export default function CurriculumDashboard() {
 function StrukturWaktuPanel({ 
   startTime, periodDuration, breakCount, breakDuration, 
   break1AfterPeriod, break2AfterPeriod,
-  fridayStartTime, fridayPeriodDuration, fridayBreakCount, fridayBreakDuration, fridayBreak1AfterPeriod, fridayBreak2AfterPeriod, updateMasterData, loading, isReadOnly
+  fridayStartTime, fridayPeriodDuration, fridayBreakCount, fridayBreakDuration, fridayBreak1AfterPeriod, fridayBreak2AfterPeriod,
+  specialTimeMode, periodsPerDay, updateMasterData, loading, isReadOnly
 }: any) {
+  const buildDefaultSpecial = (): SpecialTimeModeConfig => ({
+    ...createRamadhanPreset({
+      startTime, periodDuration, breakCount, breakDuration, break1AfterPeriod, break2AfterPeriod,
+      fridayStartTime, fridayPeriodDuration, fridayBreakCount, fridayBreakDuration, fridayBreak1AfterPeriod, fridayBreak2AfterPeriod,
+    }),
+    mode: 'off',
+  });
+
   const [localState, setLocalState] = useState({
     startTime, periodDuration, breakCount, breakDuration, break1AfterPeriod, break2AfterPeriod, fridayStartTime, fridayPeriodDuration, fridayBreakCount, fridayBreakDuration, fridayBreak1AfterPeriod, fridayBreak2AfterPeriod
   });
+  const [localSpecial, setLocalSpecial] = useState<SpecialTimeModeConfig>(
+    specialTimeMode ? { ...buildDefaultSpecial(), ...specialTimeMode } : buildDefaultSpecial()
+  );
 
   const [saving, setSaving] = useState(false);
 
@@ -457,11 +512,51 @@ function StrukturWaktuPanel({
     setLocalState({ startTime, periodDuration, breakCount, breakDuration, break1AfterPeriod, break2AfterPeriod, fridayStartTime, fridayPeriodDuration, fridayBreakCount, fridayBreakDuration, fridayBreak1AfterPeriod, fridayBreak2AfterPeriod });
   }, [startTime, periodDuration, breakCount, breakDuration, break1AfterPeriod, break2AfterPeriod, fridayStartTime, fridayPeriodDuration, fridayBreakCount, fridayBreakDuration, fridayBreak1AfterPeriod, fridayBreak2AfterPeriod]);
 
+  useEffect(() => {
+    setLocalSpecial(
+      specialTimeMode ? { ...buildDefaultSpecial(), ...specialTimeMode } : buildDefaultSpecial()
+    );
+  }, [specialTimeMode]);
+
+  const handleApplyRamadhanPreset = () => {
+    const preset = createRamadhanPreset(localState);
+    setLocalSpecial((prev) => ({
+      ...preset,
+      mode: prev.mode === 'off' ? 'date_range' : prev.mode,
+      startDate: prev.startDate || '',
+      endDate: prev.endDate || '',
+    }));
+  };
+
   const handleSave = async () => {
+    if (localSpecial.mode === 'date_range') {
+      if (!localSpecial.startDate || !localSpecial.endDate) {
+        alert('Isi Tanggal Mulai dan Tanggal Selesai untuk aktivasi otomatis Mode Waktu Khusus.');
+        return;
+      }
+      if (localSpecial.startDate > localSpecial.endDate) {
+        alert('Tanggal Mulai tidak boleh lebih besar dari Tanggal Selesai.');
+        return;
+      }
+    }
     setSaving(true);
-    await updateMasterData(localState);
+    await updateMasterData({
+      ...localState,
+      specialTimeMode: localSpecial,
+    });
     setSaving(false);
   };
+
+  const effectivePreview = resolveEffectiveBellConfig({ ...localState, specialTimeMode: localSpecial });
+  const forcedSpecialPreview = resolveEffectiveBellConfig(
+    { ...localState, specialTimeMode: localSpecial },
+    { forceMode: 'special' }
+  );
+  const samplePeriods = Number(periodsPerDay) || 8;
+  const normalRegTimeline = buildDayBellTimeline(localState, { isFriday: false, periodsPerDay: samplePeriods });
+  const specialRegTimeline = buildDayBellTimeline(forcedSpecialPreview.bell, { isFriday: false, periodsPerDay: samplePeriods });
+  const normalFriTimeline = buildDayBellTimeline(localState, { isFriday: true, periodsPerDay: samplePeriods });
+  const specialFriTimeline = buildDayBellTimeline(forcedSpecialPreview.bell, { isFriday: true, periodsPerDay: samplePeriods });
 
   if (loading) {
     return <div className="text-center py-10"><div className="animate-spin w-8 h-8 border-4 border-blue-500 border-t-transparent rounded-full mx-auto"></div></div>;
@@ -613,6 +708,275 @@ function StrukturWaktuPanel({
           </div>
         </div>
       </div>
+
+      {/* Mode Waktu Khusus: Ramadhan / Pengurangan Durasi JP & Pergeseran Istirahat */}
+      <div className="bg-emerald-50/60 p-5 rounded-xl border border-emerald-200 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-emerald-200 pb-3">
+          <div className="flex items-start gap-2.5">
+            <div className="p-2 rounded-lg bg-emerald-100 text-emerald-700 shrink-0">
+              <Moon className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h4 className="font-semibold text-emerald-950">Mode Waktu Khusus (Ramadhan / Pengurangan Jam)</h4>
+                <span
+                  className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
+                    effectivePreview.isSpecialActive
+                      ? 'bg-emerald-600 text-white'
+                      : localSpecial.mode === 'date_range'
+                        ? 'bg-amber-100 text-amber-800 border border-amber-200'
+                        : 'bg-gray-200 text-gray-600'
+                  }`}
+                >
+                  {effectivePreview.isSpecialActive
+                    ? 'Aktif Hari Ini'
+                    : localSpecial.mode === 'date_range'
+                      ? 'Terjadwal Otomatis'
+                      : 'Nonaktif'}
+                </span>
+              </div>
+              <p className="text-xs text-emerald-800 mt-0.5">
+                Jumlah JP per hari &amp; susunan jadwal utama tetap aman. Hanya mengurangi durasi menit per JP serta mengatur jam masuk &amp; letak/durasi istirahat.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={isReadOnly}
+            onClick={handleApplyRamadhanPreset}
+            className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-100 transition-colors disabled:opacity-50"
+          >
+            Isi Preset Ramadhan
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div>
+            <label className="block text-xs font-semibold text-emerald-950 mb-1">Status Aktivasi</label>
+            <select
+              value={localSpecial.mode}
+              disabled={isReadOnly}
+              onChange={(e) => setLocalSpecial({ ...localSpecial, mode: e.target.value as any })}
+              className="w-full border border-emerald-300 rounded-lg px-3 py-2 text-sm bg-white outline-none focus:border-emerald-600"
+            >
+              <option value="off">Nonaktif (Gunakan Jam Normal)</option>
+              <option value="date_range">Otomatis Sesuai Rentang Tanggal</option>
+              <option value="manual">Aktifkan Manual Sekarang</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-emerald-950 mb-1">Nama Mode / Kejadian</label>
+            <input
+              type="text"
+              disabled={isReadOnly}
+              value={localSpecial.label}
+              onChange={(e) => setLocalSpecial({ ...localSpecial, label: e.target.value })}
+              placeholder="Contoh: Mode Ramadhan 1448 H"
+              className="w-full border border-emerald-300 rounded-lg px-3 py-2 text-sm bg-white outline-none focus:border-emerald-600"
+            />
+          </div>
+
+          {localSpecial.mode === 'date_range' ? (
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-semibold text-emerald-950 mb-1">Mulai Tanggal</label>
+                <input
+                  type="date"
+                  disabled={isReadOnly}
+                  value={localSpecial.startDate || ''}
+                  onChange={(e) => setLocalSpecial({ ...localSpecial, startDate: e.target.value })}
+                  className="w-full border border-emerald-300 rounded-lg px-2.5 py-2 text-xs bg-white outline-none focus:border-emerald-600"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-emerald-950 mb-1">Sampai Tanggal</label>
+                <input
+                  type="date"
+                  disabled={isReadOnly}
+                  value={localSpecial.endDate || ''}
+                  onChange={(e) => setLocalSpecial({ ...localSpecial, endDate: e.target.value })}
+                  className="w-full border border-emerald-300 rounded-lg px-2.5 py-2 text-xs bg-white outline-none focus:border-emerald-600"
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-end">
+              <div className="w-full text-xs text-emerald-900 bg-white/80 border border-emerald-200 rounded-lg px-3 py-2">
+                {localSpecial.mode === 'manual'
+                  ? 'Mode ini langsung aktif di PDF Jadwal, Dashboard Guru, dan Dashboard Siswa hingga dinonaktifkan.'
+                  : 'Pengaturan di bawah tetap tersimpan dan bisa dicetak lebih awal melalui Pratinjau Jadwal.'}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+          {/* Special Regular Days */}
+          <div className="bg-white p-4 rounded-xl border border-emerald-200 space-y-3">
+            <h5 className="text-sm font-bold text-gray-800 border-b border-gray-100 pb-1.5">
+              Hari Reguler Khusus (Senin - Kamis &amp; Sabtu)
+            </h5>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1">Jam Masuk</label>
+                <input
+                  type="time"
+                  disabled={isReadOnly}
+                  value={localSpecial.startTime || localState.startTime}
+                  onChange={(e) => setLocalSpecial({ ...localSpecial, startTime: e.target.value })}
+                  className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1">Durasi 1 JP (Menit)</label>
+                <input
+                  type="number" min="10" max="120"
+                  disabled={isReadOnly}
+                  value={localSpecial.periodDuration ?? 30}
+                  onChange={(e) => setLocalSpecial({ ...localSpecial, periodDuration: Number(e.target.value) })}
+                  className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1">Jumlah Istirahat</label>
+                <input
+                  type="number" min="0" max="2"
+                  disabled={isReadOnly}
+                  value={localSpecial.breakCount ?? 1}
+                  onChange={(e) => setLocalSpecial({ ...localSpecial, breakCount: Number(e.target.value) })}
+                  className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1">Durasi Istirahat (Menit)</label>
+                <input
+                  type="number" min="0" max="60"
+                  disabled={isReadOnly}
+                  value={localSpecial.breakDuration ?? 10}
+                  onChange={(e) => setLocalSpecial({ ...localSpecial, breakDuration: Number(e.target.value) })}
+                  className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white"
+                />
+              </div>
+              {(localSpecial.breakCount ?? 1) >= 1 && (
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">Istirahat 1 (Setelah JP Ke-)</label>
+                  <input
+                    type="number" min="1" max="12"
+                    disabled={isReadOnly}
+                    value={localSpecial.break1AfterPeriod ?? 4}
+                    onChange={(e) => setLocalSpecial({ ...localSpecial, break1AfterPeriod: Number(e.target.value) })}
+                    className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white"
+                  />
+                </div>
+              )}
+              {(localSpecial.breakCount ?? 1) >= 2 && (
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">Istirahat 2 (Setelah JP Ke-)</label>
+                  <input
+                    type="number" min="1" max="12"
+                    disabled={isReadOnly}
+                    value={localSpecial.break2AfterPeriod ?? 6}
+                    onChange={(e) => setLocalSpecial({ ...localSpecial, break2AfterPeriod: Number(e.target.value) })}
+                    className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white"
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Special Friday */}
+          <div className="bg-white p-4 rounded-xl border border-emerald-200 space-y-3">
+            <h5 className="text-sm font-bold text-blue-900 border-b border-gray-100 pb-1.5">
+              Hari Jumat Khusus
+            </h5>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1">Jam Masuk (Jumat)</label>
+                <input
+                  type="time"
+                  disabled={isReadOnly}
+                  value={localSpecial.fridayStartTime || localState.fridayStartTime}
+                  onChange={(e) => setLocalSpecial({ ...localSpecial, fridayStartTime: e.target.value })}
+                  className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1">Durasi 1 JP Jumat (Menit)</label>
+                <input
+                  type="number" min="10" max="120"
+                  disabled={isReadOnly}
+                  value={localSpecial.fridayPeriodDuration ?? 25}
+                  onChange={(e) => setLocalSpecial({ ...localSpecial, fridayPeriodDuration: Number(e.target.value) })}
+                  className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1">Jumlah Istirahat (Jumat)</label>
+                <input
+                  type="number" min="0" max="2"
+                  disabled={isReadOnly}
+                  value={localSpecial.fridayBreakCount ?? 1}
+                  onChange={(e) => setLocalSpecial({ ...localSpecial, fridayBreakCount: Number(e.target.value) })}
+                  className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1">Durasi Istirahat (Menit)</label>
+                <input
+                  type="number" min="0" max="60"
+                  disabled={isReadOnly}
+                  value={localSpecial.fridayBreakDuration ?? 10}
+                  onChange={(e) => setLocalSpecial({ ...localSpecial, fridayBreakDuration: Number(e.target.value) })}
+                  className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white"
+                />
+              </div>
+              {(localSpecial.fridayBreakCount ?? 1) >= 1 && (
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">Istirahat 1 (Setelah JP Ke-)</label>
+                  <input
+                    type="number" min="1" max="12"
+                    disabled={isReadOnly}
+                    value={localSpecial.fridayBreak1AfterPeriod ?? 4}
+                    onChange={(e) => setLocalSpecial({ ...localSpecial, fridayBreak1AfterPeriod: Number(e.target.value) })}
+                    className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white"
+                  />
+                </div>
+              )}
+              {(localSpecial.fridayBreakCount ?? 1) >= 2 && (
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">Istirahat 2 (Setelah JP Ke-)</label>
+                  <input
+                    type="number" min="1" max="12"
+                    disabled={isReadOnly}
+                    value={localSpecial.fridayBreak2AfterPeriod ?? 6}
+                    onChange={(e) => setLocalSpecial({ ...localSpecial, fridayBreak2AfterPeriod: Number(e.target.value) })}
+                    className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm bg-white"
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Live Dismissal Comparison Preview */}
+        <div className="bg-white/90 border border-emerald-200 rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-950">
+          <div className="font-semibold flex items-center gap-1.5">
+            <Clock className="w-4 h-4 text-emerald-600" />
+            <span>Estimasi Jam Pulang ({samplePeriods} JP):</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-4">
+            <span>
+              Reguler: <span className="text-gray-500 line-through">{normalRegTimeline.endTime}</span>{' '}
+              <strong className="text-emerald-700">{specialRegTimeline.endTime}</strong>
+            </span>
+            <span>
+              Jumat: <span className="text-gray-500 line-through">{normalFriTimeline.endTime}</span>{' '}
+              <strong className="text-emerald-700">{specialFriTimeline.endTime}</strong>
+            </span>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
@@ -691,7 +1055,9 @@ function ParameterMasterPanel({
       updates.homeroomTeachers = homeroomTeachers.filter((ht: any) => ht.className !== clsToRemove);
     }
     if (affectedLoads > 0 && Array.isArray(teachingLoads)) {
-      updates.teachingLoads = teachingLoads.filter((l: any) => l.className !== clsToRemove);
+      updates.teachingLoads = cleanupOrphanCombinedGroups(
+        teachingLoads.filter((l: any) => l.className !== clsToRemove)
+      );
     }
     updateMasterData(updates);
   };
@@ -771,9 +1137,11 @@ function ParameterMasterPanel({
               const affectedStudents = (studentsRes.getValue() || []).filter(
                 (s: any) => s.className === oldName && (s.uid || s.id)
               );
-              await Promise.all(
-                affectedStudents.map((s: any) => updateUserClassName(s.uid || s.id, trimmedName))
-              );
+              const affectedUids = affectedStudents.map((s: any) => s.uid || s.id);
+              const syncRes = await batchUpdateUsersClassName(affectedUids, trimmedName);
+              if (syncRes.isFailure) {
+                throw new Error(syncRes.getError());
+              }
             }
           } catch (err) {
             console.warn('Failed to sync renamed class to students:', err);
@@ -1016,7 +1384,7 @@ function KetersediaanGuruPanel({
   teachers, setTeachers, loading, daysPerWeek, periodsPerDay, isTestingMode, isReadOnly, tenantId, teachingLoads,
   startTime, periodDuration, breakCount, breakDuration, break1AfterPeriod, break2AfterPeriod, fridayStartTime, fridayPeriodDuration,
   fridayBreakCount, fridayBreakDuration, fridayBreak1AfterPeriod, fridayBreak2AfterPeriod,
-  isTimeOffSubmissionOpen, updateMasterData
+  specialTimeMode, isTimeOffSubmissionOpen, updateMasterData
 }: any) {
   const [editingTeacher, setEditingTeacher] = useState<Teacher | null>(null);
   const [tempMaxHours, setTempMaxHours] = useState(24);
@@ -1082,34 +1450,17 @@ function KetersediaanGuruPanel({
 
   const days = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'].slice(0, daysPerWeek);
 
-  const parseTime = (timeStr: string) => {
-    const [h, m] = (timeStr || '00:00').split(':').map(Number);
-    return (h || 0) * 60 + (m || 0);
-  };
+  const effectiveBell = resolveEffectiveBellConfig({
+    startTime, periodDuration, breakCount, breakDuration, break1AfterPeriod, break2AfterPeriod,
+    fridayStartTime, fridayPeriodDuration, fridayBreakCount, fridayBreakDuration, fridayBreak1AfterPeriod, fridayBreak2AfterPeriod,
+    specialTimeMode,
+  });
 
-  const formatTime = (totalMin: number) => {
-    const h = Math.floor((totalMin % 1440) / 60).toString().padStart(2, '0');
-    const m = (totalMin % 60).toString().padStart(2, '0');
-    return `${h}:${m}`;
-  };
-
-  const getTimeRange = (dayName: string, periodIdx: number) => {
-    const isFriday = dayName === 'Jumat';
-    let currentMinutes = isFriday ? parseTime(fridayStartTime || '07:00') : parseTime(startTime || '07:00');
-    const pDuration = isFriday ? (fridayPeriodDuration || 35) : (periodDuration || 45);
-    const bCount = isFriday ? (fridayBreakCount ?? breakCount ?? 0) : (breakCount || 0);
-    const bDuration = isFriday ? (fridayBreakDuration ?? breakDuration ?? 15) : (breakDuration || 15);
-
-    for (let i = 0; i < periodIdx; i++) {
-      currentMinutes += pDuration;
-      if (i === ((isFriday ? (fridayBreak1AfterPeriod ?? break1AfterPeriod) : break1AfterPeriod) - 1) && bCount >= 1) currentMinutes += bDuration;
-      if (i === ((isFriday ? (fridayBreak2AfterPeriod ?? break2AfterPeriod) : break2AfterPeriod) - 1) && bCount >= 2) currentMinutes += bDuration;
-    }
-    
-    const startStr = formatTime(currentMinutes);
-    const endStr = formatTime(currentMinutes + pDuration);
-    return `${startStr} - ${endStr}`;
-  };
+  const getTimeRange = (dayName: string, periodIdx: number) =>
+    getPeriodClockRange(effectiveBell.bell, {
+      isFriday: dayName === 'Jumat',
+      startPeriodIndex: periodIdx,
+    });
 
   const openEditor = (teacher: Teacher) => {
     setEditingTeacher(teacher);
@@ -1371,6 +1722,10 @@ function KetersediaanGuruPanel({
 // 3. PANEL BEBAN MENGAJAR (TEACHING LOAD)
 function BebanMengajarPanel({ classes, teachers, loads, updateMasterData, daysPerWeek = 6, periodsPerDay = 6, isReadOnly = false, loading }: any) {
   const [formData, setFormData] = useState({ className: '', subject: '', teacherId: '', hours: 2 });
+  const [isCombinedMode, setIsCombinedMode] = useState(false);
+  const [selectedClasses, setSelectedClasses] = useState<string[]>([]);
+  const [combinedNote, setCombinedNote] = useState('');
+  const [selectedLoadIds, setSelectedLoadIds] = useState<string[]>([]);
   const [filterClass, setFilterClass] = useState('');
   const [filterTeacher, setFilterTeacher] = useState('');
 
@@ -1378,45 +1733,87 @@ function BebanMengajarPanel({ classes, teachers, loads, updateMasterData, daysPe
 
   const teacherLoadTotals: Record<string, number> = {};
   const classLoadTotals: Record<string, number> = {};
+  const combinedGroupClasses: Record<string, string[]> = {};
   (loads || []).forEach((l: TeachingLoad) => {
     teacherLoadTotals[l.teacherId] = (teacherLoadTotals[l.teacherId] || 0) + Number(l.hours || 0);
     classLoadTotals[l.className] = (classLoadTotals[l.className] || 0) + Number(l.hours || 0);
+    if (l.combinedGroupId) {
+      if (!combinedGroupClasses[l.combinedGroupId]) combinedGroupClasses[l.combinedGroupId] = [];
+      if (!combinedGroupClasses[l.combinedGroupId].includes(l.className)) {
+        combinedGroupClasses[l.combinedGroupId].push(l.className);
+      }
+    }
   });
+
+  const toggleClassSelection = (cls: string) => {
+    setSelectedClasses((prev) =>
+      prev.includes(cls) ? prev.filter((c) => c !== cls) : [...prev, cls]
+    );
+  };
 
   const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();
     if (isReadOnly) return;
     const cleanSubj = formData.subject.trim();
-    if (!formData.className || !cleanSubj || !formData.teacherId || formData.hours <= 0) return;
+    if (!cleanSubj || !formData.teacherId || formData.hours <= 0) return;
 
-    const dup = loads.find(
-      (l: TeachingLoad) =>
-        l.className === formData.className &&
-        l.subject.trim().toLowerCase() === cleanSubj.toLowerCase() &&
-        l.teacherId === formData.teacherId
+    const targetClasses = isCombinedMode ? selectedClasses : (formData.className ? [formData.className] : []);
+    if (isCombinedMode && targetClasses.length < 2) {
+      alert('Untuk Kelas Gabungan, pilih minimal 2 kelas.');
+      return;
+    }
+    if (targetClasses.length === 0) return;
+
+    const dupClasses = targetClasses.filter((cls) =>
+      loads.some(
+        (l: TeachingLoad) =>
+          l.className === cls &&
+          l.subject.trim().toLowerCase() === cleanSubj.toLowerCase() &&
+          l.teacherId === formData.teacherId
+      )
     );
-    if (dup) {
-      alert(`Beban mengajar "${cleanSubj}" di kelas ${formData.className} untuk guru ini sudah ada. Anda bisa langsung mengubah angka Jam/Minggu pada barisnya.`);
+    if (dupClasses.length > 0) {
+      alert(`Beban mengajar "${cleanSubj}" di kelas ${dupClasses.join(', ')} untuk guru ini sudah ada. Anda bisa langsung mengubah jam atau menggabungkannya pada daftar di bawah.`);
       return;
     }
 
     const teacherObj = teachers.find((t: Teacher) => t.uid === formData.teacherId);
-    const nextTeacherHours = (teacherLoadTotals[formData.teacherId] || 0) + Number(formData.hours);
+    const nextTeacherHours = (teacherLoadTotals[formData.teacherId] || 0) + Number(formData.hours) * targetClasses.length;
     if (teacherObj && nextTeacherHours > (teacherObj.maxHours || 24)) {
       if (!window.confirm(`Peringatan: Total jam ${teacherObj.name} akan menjadi ${nextTeacherHours} JP (melebihi batas ${teacherObj.maxHours || 24} JP/minggu). Tetap tambahkan?`)) {
         return;
       }
     }
 
-    const nextClassHours = (classLoadTotals[formData.className] || 0) + Number(formData.hours);
-    if (nextClassHours > maxSlotsPerClass) {
-      if (!window.confirm(`Peringatan: Total jam kelas ${formData.className} akan menjadi ${nextClassHours} JP (melebihi kapasitas ${maxSlotsPerClass} slot/minggu). Tetap tambahkan?`)) {
+    const overCapClasses = targetClasses.filter(
+      (cls) => (classLoadTotals[cls] || 0) + Number(formData.hours) > maxSlotsPerClass
+    );
+    if (overCapClasses.length > 0) {
+      if (!window.confirm(`Peringatan: Total jam kelas ${overCapClasses.join(', ')} akan melebihi kapasitas ${maxSlotsPerClass} slot/minggu. Tetap tambahkan?`)) {
         return;
       }
     }
 
-    updateMasterData({ teachingLoads: [...loads, { id: Date.now().toString(), ...formData, subject: cleanSubj }] });
-    setFormData({ ...formData, subject: '', hours: 2 }); // reset partial
+    const nowBase = Date.now();
+    const cleanNote = combinedNote.trim();
+    const groupId = isCombinedMode ? `comb-${nowBase}-${Math.random().toString(36).slice(2, 6)}` : undefined;
+
+    const newEntries: TeachingLoad[] = targetClasses.map((cls, idx) => ({
+      id: `${nowBase}-${idx}`,
+      className: cls,
+      subject: cleanSubj,
+      teacherId: formData.teacherId,
+      hours: Number(formData.hours),
+      ...(groupId ? { combinedGroupId: groupId } : {}),
+      ...(groupId && cleanNote ? { combinedNote: cleanNote } : {}),
+    }));
+
+    updateMasterData({ teachingLoads: [...loads, ...newEntries] });
+    setFormData({ ...formData, subject: '', hours: 2 });
+    if (isCombinedMode) {
+      setSelectedClasses([]);
+      setCombinedNote('');
+    }
   };
 
   const handleInlineHoursChange = (loadId: string, newHours: number) => {
@@ -1424,6 +1821,82 @@ function BebanMengajarPanel({ classes, teachers, loads, updateMasterData, daysPe
     updateMasterData({
       teachingLoads: loads.map((l: TeachingLoad) => (l.id === loadId ? { ...l, hours: newHours } : l)),
     });
+  };
+
+  const handleDeleteLoad = (loadId: string) => {
+    if (isReadOnly) return;
+    const nextLoads = cleanupOrphanCombinedGroups(loads.filter((l: TeachingLoad) => l.id !== loadId));
+    setSelectedLoadIds((prev) => prev.filter((id) => id !== loadId));
+    updateMasterData({ teachingLoads: nextLoads });
+  };
+
+  const handleUngroupLoad = (loadId: string) => {
+    if (isReadOnly) return;
+    const nextLoads = cleanupOrphanCombinedGroups(
+      loads.map((l: TeachingLoad) => {
+        if (l.id !== loadId) return l;
+        const copy = { ...l };
+        delete copy.combinedGroupId;
+        delete copy.combinedNote;
+        return copy;
+      })
+    );
+    updateMasterData({ teachingLoads: nextLoads });
+  };
+
+  const handleEditGroupNote = (groupId: string, currentNote: string) => {
+    if (isReadOnly) return;
+    const nextNote = window.prompt('Keterangan Kelas Gabungan (opsional, mis. Gabung di Aula / Lab Seni):', currentNote || '');
+    if (nextNote === null) return;
+    const trimmed = nextNote.trim();
+    updateMasterData({
+      teachingLoads: loads.map((l: TeachingLoad) => {
+        if (l.combinedGroupId !== groupId) return l;
+        const copy = { ...l };
+        if (trimmed) copy.combinedNote = trimmed;
+        else delete copy.combinedNote;
+        return copy;
+      }),
+    });
+  };
+
+  const selectedLoads = (loads || []).filter((l: TeachingLoad) => selectedLoadIds.includes(l.id));
+  const canCombineSelected = (() => {
+    if (selectedLoads.length < 2) return false;
+    const first = selectedLoads[0];
+    const distinctClasses = new Set(selectedLoads.map((l: TeachingLoad) => l.className.trim().toLowerCase()));
+    if (distinctClasses.size < 2) return false;
+    return selectedLoads.every(
+      (l: TeachingLoad) =>
+        l.teacherId === first.teacherId &&
+        l.subject.trim().toLowerCase() === first.subject.trim().toLowerCase()
+    );
+  })();
+
+  const handleCombineSelected = () => {
+    if (isReadOnly || !canCombineSelected) return;
+    const existingGroupId = selectedLoads.find((l: TeachingLoad) => l.combinedGroupId)?.combinedGroupId;
+    const existingNote = selectedLoads.find((l: TeachingLoad) => l.combinedNote)?.combinedNote || '';
+    const noteInput = window.prompt(
+      `Tandai ${selectedLoads.map((l: TeachingLoad) => l.className).join(' + ')} (${selectedLoads[0].subject}) sebagai Kelas Gabungan.\n\nMasukkan keterangan opsional (mis. Ruang Aula / Keterbatasan Kelas):`,
+      existingNote
+    );
+    if (noteInput === null) return;
+    const cleanNote = noteInput.trim();
+    const targetGroupId = existingGroupId || `comb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const idSet = new Set(selectedLoadIds);
+
+    const nextLoads = cleanupOrphanCombinedGroups(
+      loads.map((l: TeachingLoad) => {
+        if (!idSet.has(l.id)) return l;
+        const copy: TeachingLoad = { ...l, combinedGroupId: targetGroupId };
+        if (cleanNote) copy.combinedNote = cleanNote;
+        else delete copy.combinedNote;
+        return copy;
+      })
+    );
+    updateMasterData({ teachingLoads: nextLoads });
+    setSelectedLoadIds([]);
   };
 
   const filteredLoads = (loads || []).filter((l: TeachingLoad) => {
@@ -1496,45 +1969,140 @@ function BebanMengajarPanel({ classes, teachers, loads, updateMasterData, daysPe
         </div>
       </div>
 
-      <div className="bg-blue-50/50 p-6 rounded-xl border border-blue-100">
-        <h3 className="text-lg font-bold text-gray-900 mb-4">Tambah Beban Mengajar (Teaching Load)</h3>
-        <form onSubmit={handleAdd} className="grid grid-cols-1 md:grid-cols-5 gap-4 items-end">
-          <div className="space-y-1 md:col-span-1">
-            <label className="text-sm font-medium text-gray-700">Kelas</label>
-            <select disabled={isReadOnly} required value={formData.className} onChange={e => setFormData({...formData, className: e.target.value})} className="w-full border border-gray-300 rounded-lg px-3 py-2 bg-white disabled:opacity-60">
-              <option value="">Pilih...</option>
-              {classes.map((c: string) => <option key={c} value={c}>{c}</option>)}
-            </select>
-          </div>
-          <div className="space-y-1 md:col-span-1">
-            <label className="text-sm font-medium text-gray-700">Mata Pelajaran</label>
-            <input disabled={isReadOnly} required type="text" value={formData.subject} onChange={e => setFormData({...formData, subject: e.target.value})} placeholder="Misal: Fisika" className="w-full border border-gray-300 rounded-lg px-3 py-2 bg-white disabled:opacity-60" />
-          </div>
-          <div className="space-y-1 md:col-span-2">
-            <label className="text-sm font-medium text-gray-700">Guru Pengampu</label>
-            <select disabled={isReadOnly} required value={formData.teacherId} onChange={e => setFormData({...formData, teacherId: e.target.value})} className="w-full border border-gray-300 rounded-lg px-3 py-2 bg-white disabled:opacity-60">
-              <option value="">Pilih Guru...</option>
-              {teachers.map((t: Teacher) => (
-                <option key={t.uid} value={t.uid}>
-                  {t.name} ({teacherLoadTotals[t.uid] || 0}/{t.maxHours || 24} JP)
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="space-y-1 md:col-span-1">
-            <label className="text-sm font-medium text-gray-700">Jam/Mgg</label>
-            <div className="flex space-x-2">
-              <input disabled={isReadOnly} required type="number" min="1" max="20" value={formData.hours} onChange={e => setFormData({...formData, hours: Number(e.target.value)})} className="w-full border border-gray-300 rounded-lg px-3 py-2 bg-white disabled:opacity-60" />
-              <button disabled={isReadOnly} type="submit" className="bg-green-600 text-white px-4 py-2 rounded-lg font-medium hover:bg-green-700 disabled:opacity-50">Add</button>
+      <div className="bg-blue-50/50 p-6 rounded-xl border border-blue-100 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <h3 className="text-lg font-bold text-gray-900">Tambah Beban Mengajar (Teaching Load)</h3>
+          <label className="inline-flex items-center gap-2 text-sm font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 px-3 py-1.5 rounded-lg cursor-pointer select-none">
+            <input
+              type="checkbox"
+              disabled={isReadOnly}
+              checked={isCombinedMode}
+              onChange={(e) => {
+                setIsCombinedMode(e.target.checked);
+                setSelectedClasses([]);
+                setCombinedNote('');
+              }}
+              className="rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500"
+            />
+            <Users className="w-4 h-4 text-indigo-600" />
+            <span>Mode Kelas Gabungan (Mapel Umum / Ruang Terbatas)</span>
+          </label>
+        </div>
+
+        <form onSubmit={handleAdd} className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-5 gap-4 items-end">
+            {!isCombinedMode && (
+              <div className="space-y-1 md:col-span-1">
+                <label className="text-sm font-medium text-gray-700">Kelas</label>
+                <select disabled={isReadOnly} required value={formData.className} onChange={e => setFormData({...formData, className: e.target.value})} className="w-full border border-gray-300 rounded-lg px-3 py-2 bg-white disabled:opacity-60">
+                  <option value="">Pilih...</option>
+                  {classes.map((c: string) => <option key={c} value={c}>{c}</option>)}
+                </select>
+              </div>
+            )}
+            <div className={`space-y-1 ${isCombinedMode ? 'md:col-span-2' : 'md:col-span-1'}`}>
+              <label className="text-sm font-medium text-gray-700">Mata Pelajaran</label>
+              <input disabled={isReadOnly} required type="text" value={formData.subject} onChange={e => setFormData({...formData, subject: e.target.value})} placeholder={isCombinedMode ? 'Misal: ASWAJA / Seni Budaya / PAI' : 'Misal: Fisika'} className="w-full border border-gray-300 rounded-lg px-3 py-2 bg-white disabled:opacity-60" />
+            </div>
+            <div className="space-y-1 md:col-span-2">
+              <label className="text-sm font-medium text-gray-700">Guru Pengampu</label>
+              <select disabled={isReadOnly} required value={formData.teacherId} onChange={e => setFormData({...formData, teacherId: e.target.value})} className="w-full border border-gray-300 rounded-lg px-3 py-2 bg-white disabled:opacity-60">
+                <option value="">Pilih Guru...</option>
+                {teachers.map((t: Teacher) => (
+                  <option key={t.uid} value={t.uid}>
+                    {t.name} ({teacherLoadTotals[t.uid] || 0}/{t.maxHours || 24} JP)
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-1 md:col-span-1">
+              <label className="text-sm font-medium text-gray-700">Jam/Mgg</label>
+              <div className="flex space-x-2">
+                <input disabled={isReadOnly} required type="number" min="1" max="20" value={formData.hours} onChange={e => setFormData({...formData, hours: Number(e.target.value)})} className="w-full border border-gray-300 rounded-lg px-3 py-2 bg-white disabled:opacity-60" />
+                <button disabled={isReadOnly} type="submit" className="bg-green-600 text-white px-4 py-2 rounded-lg font-medium hover:bg-green-700 disabled:opacity-50">Add</button>
+              </div>
             </div>
           </div>
+
+          {isCombinedMode && (
+            <div className="bg-indigo-50/70 border border-indigo-200 rounded-xl p-4 space-y-3">
+              <div>
+                <label className="text-xs font-bold text-indigo-900 uppercase tracking-wide block mb-2">
+                  Pilih Minimal 2 Kelas yang Digabung ({selectedClasses.length} dipilih)
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {classes.map((cls: string) => {
+                    const active = selectedClasses.includes(cls);
+                    return (
+                      <button
+                        key={cls}
+                        type="button"
+                        disabled={isReadOnly}
+                        onClick={() => toggleClassSelection(cls)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
+                          active
+                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                            : 'bg-white text-gray-700 border-gray-300 hover:border-indigo-400'
+                        }`}
+                      >
+                        {active ? '✓ ' : ''}{cls}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-center">
+                <div>
+                  <label className="text-xs font-semibold text-indigo-900 block mb-1">
+                    Keterangan Gabungan (Opsional)
+                  </label>
+                  <input
+                    type="text"
+                    disabled={isReadOnly}
+                    value={combinedNote}
+                    onChange={(e) => setCombinedNote(e.target.value)}
+                    placeholder="Misal: Gabung di Aula / Keterbatasan Ruang Kelas"
+                    className="w-full border border-indigo-200 rounded-lg px-3 py-1.5 text-sm bg-white disabled:opacity-60"
+                  />
+                </div>
+                <p className="text-xs text-indigo-800 leading-relaxed">
+                  Hitungan JP guru dan absensi tetap normal per rombel. Penanda <strong>Kelas Gabungan</strong> memberi tahu matriks jadwal &amp; generator otomatis bahwa guru ini diizinkan mengajar kelas-kelas tersebut pada hari &amp; jam yang sama.
+                </p>
+              </div>
+            </div>
+          )}
         </form>
       </div>
 
       <div>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
-          <h3 className="text-lg font-bold text-gray-900">Daftar Beban Mengajar ({filteredLoads.length})</h3>
-          <div className="flex flex-wrap gap-2">
+          <div>
+            <h3 className="text-lg font-bold text-gray-900">Daftar Beban Mengajar ({filteredLoads.length})</h3>
+            <p className="text-xs text-gray-500">Centang 2+ baris dengan Mapel &amp; Guru yang sama untuk menandainya sebagai Kelas Gabungan.</p>
+          </div>
+          <div className="flex flex-wrap gap-2 items-center">
+            {selectedLoadIds.length > 0 && !isReadOnly && (
+              <div className="flex items-center gap-2 bg-indigo-50 border border-indigo-200 px-3 py-1.5 rounded-lg">
+                <span className="text-xs font-semibold text-indigo-900">{selectedLoadIds.length} dipilih</span>
+                <button
+                  type="button"
+                  disabled={!canCombineSelected}
+                  onClick={handleCombineSelected}
+                  title={canCombineSelected ? 'Gabungkan baris terpilih' : 'Pilih minimal 2 kelas berbeda dengan Mata Pelajaran dan Guru yang sama'}
+                  className="bg-indigo-600 text-white px-2.5 py-1 rounded text-xs font-bold hover:bg-indigo-700 disabled:opacity-40 inline-flex items-center gap-1"
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  Gabungkan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedLoadIds([])}
+                  className="text-xs text-indigo-700 hover:text-indigo-900 font-medium"
+                >
+                  Batal
+                </button>
+              </div>
+            )}
             <select
               value={filterClass}
               onChange={(e) => setFilterClass(e.target.value)}
@@ -1558,6 +2126,7 @@ function BebanMengajarPanel({ classes, teachers, loads, updateMasterData, daysPe
             <table className="w-full text-left text-sm">
               <thead className="bg-gray-50 border-b border-gray-200">
                 <tr>
+                  {!isReadOnly && <th className="px-3 py-3 w-10 text-center font-semibold text-gray-500">Pilih</th>}
                   <th className="px-4 py-3 font-semibold text-gray-600">Kelas</th>
                   <th className="px-4 py-3 font-semibold text-gray-600">Mata Pelajaran</th>
                   <th className="px-4 py-3 font-semibold text-gray-600">Guru</th>
@@ -1566,10 +2135,42 @@ function BebanMengajarPanel({ classes, teachers, loads, updateMasterData, daysPe
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {filteredLoads.map((load: TeachingLoad) => (
-                  <tr key={load.id} className="hover:bg-gray-50">
-                    <td className="px-4 py-3 font-bold text-gray-900">{load.className}</td>
-                    <td className="px-4 py-3 text-gray-700">{load.subject}</td>
+                {filteredLoads.map((load: TeachingLoad) => {
+                  const isChecked = selectedLoadIds.includes(load.id);
+                  const partners = load.combinedGroupId
+                    ? (combinedGroupClasses[load.combinedGroupId] || []).filter((c) => c !== load.className)
+                    : [];
+                  return (
+                  <tr key={load.id} className={`hover:bg-gray-50 ${load.combinedGroupId ? 'bg-indigo-50/20' : ''}`}>
+                    {!isReadOnly && (
+                      <td className="px-3 py-3 text-center">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() =>
+                            setSelectedLoadIds((prev) =>
+                              prev.includes(load.id) ? prev.filter((id) => id !== load.id) : [...prev, load.id]
+                            )
+                          }
+                          className="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                        />
+                      </td>
+                    )}
+                    <td className="px-4 py-3 font-bold text-gray-900">
+                      <div>{load.className}</div>
+                      {load.combinedGroupId && partners.length > 0 && (
+                        <div className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 border border-indigo-200">
+                          <Users className="w-3 h-3" />
+                          <span>Gabung + {partners.join(', ')}</span>
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-gray-700">
+                      <div className="font-medium">{load.subject}</div>
+                      {load.combinedGroupId && load.combinedNote && (
+                        <div className="text-xs text-indigo-700 italic mt-0.5">Ket: {load.combinedNote}</div>
+                      )}
+                    </td>
                     <td className="px-4 py-3 font-medium text-blue-700">{teachers.find((t: Teacher) => t.uid === load.teacherId)?.name || 'Unknown'}</td>
                     <td className="px-4 py-3 text-center">
                       <input
@@ -1582,15 +2183,38 @@ function BebanMengajarPanel({ classes, teachers, loads, updateMasterData, daysPe
                         className="w-16 text-center font-bold text-gray-700 border border-gray-200 rounded px-2 py-1 bg-white disabled:opacity-60"
                       />
                     </td>
-                    <td className="px-4 py-3 text-right">
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
                       {!isReadOnly && (
-                        <button onClick={() => updateMasterData({ teachingLoads: loads.filter((l: TeachingLoad) => l.id !== load.id) })} className="text-red-500 hover:text-red-700 p-1">
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        <div className="inline-flex items-center gap-1">
+                          {load.combinedGroupId && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleEditGroupNote(load.combinedGroupId!, load.combinedNote || '')}
+                                title="Ubah Keterangan Gabungan"
+                                className="text-indigo-600 hover:text-indigo-800 p-1"
+                              >
+                                <Edit2 className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleUngroupLoad(load.id)}
+                                title="Lepas dari Kelas Gabungan"
+                                className="text-amber-600 hover:text-amber-800 p-1"
+                              >
+                                <Unlink className="w-4 h-4" />
+                              </button>
+                            </>
+                          )}
+                          <button onClick={() => handleDeleteLoad(load.id)} title="Hapus Beban Mengajar" className="text-red-500 hover:text-red-700 p-1">
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1605,46 +2229,117 @@ function BebanMengajarPanel({ classes, teachers, loads, updateMasterData, daysPe
 }
 
 // 4. PANEL OTOMATISASI JADWAL
-function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay, isTestingMode, isReadOnly, tenantId, activeYearId, viewingYear, viewingSemester, schoolProfile, break1AfterPeriod, break2AfterPeriod, breakCount, fridayBreak1AfterPeriod, fridayBreak2AfterPeriod, fridayBreakCount, startTime, periodDuration, breakDuration, fridayStartTime, fridayPeriodDuration, fridayBreakDuration }: any) {
+function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay, isTestingMode, isReadOnly, tenantId, activeYearId, viewingYear, viewingSemester, schoolProfile, loadingMasterData, savedRestArea, onScheduleRestAreaSaved, updateMasterData, break1AfterPeriod, break2AfterPeriod, breakCount, fridayBreak1AfterPeriod, fridayBreak2AfterPeriod, fridayBreakCount, startTime, periodDuration, breakDuration, fridayStartTime, fridayPeriodDuration, fridayBreakDuration, specialTimeMode }: any) {
   const { vSchedules, setVSchedules } = useVirtualMode();
   const [status, setStatus] = useState<'idle' | 'loading' | 'success'>('idle');
   const [schedule, setSchedule] = useState<any[]>([]);
+  const [scheduleLoaded, setScheduleLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [restAreaItems, setRestAreaItems] = useState<any[]>([]);
   const [draggedItem, setDraggedItem] = useState<any>(null);
-  const [unplacedCount, setUnplacedCount] = useState(0);
   const [dragWarning, setDragWarning] = useState<string>('');
+  const [dragInfo, setDragInfo] = useState<string>('');
+  const [restAreaClassFilter, setRestAreaClassFilter] = useState<string>('ALL');
+  const [printTimeMode, setPrintTimeMode] = useState<'auto' | 'normal' | 'special'>('auto');
+  const hasUserEditedRef = useRef(false);
+  const rawLoadedScheduleRef = useRef<any[]>([]);
+  const unplacedCount = restAreaItems.length;
+  const sortedClasses = sortSchoolClassNames(classes);
+  const isReady = sortedClasses.length > 0 && teachers.length > 0 && loads.length > 0;
+  const isManualEmptyTemplate = schedule.length === 0 && restAreaItems.length > 0;
+
+  const combinedGroupClassesMap: Record<string, string[]> = {};
+  (loads || []).forEach((l: TeachingLoad) => {
+    if (l?.combinedGroupId && l.className) {
+      if (!combinedGroupClassesMap[l.combinedGroupId]) combinedGroupClassesMap[l.combinedGroupId] = [];
+      if (!combinedGroupClassesMap[l.combinedGroupId].includes(l.className)) {
+        combinedGroupClassesMap[l.combinedGroupId].push(l.className);
+      }
+    }
+  });
+
+  const resolvedPrintSchedule = resolveEffectiveBellConfig(
+    {
+      startTime, periodDuration, breakCount, breakDuration, break1AfterPeriod, break2AfterPeriod,
+      fridayStartTime, fridayPeriodDuration, fridayBreakCount, fridayBreakDuration, fridayBreak1AfterPeriod, fridayBreak2AfterPeriod,
+      specialTimeMode,
+    },
+    { forceMode: printTimeMode === 'auto' ? undefined : printTimeMode }
+  );
+  const printBell = resolvedPrintSchedule.bell;
+  const regularPrintTimeline = buildDayBellTimeline(printBell, { isFriday: false, periodsPerDay, separator: '.' });
+  const fridayPrintTimeline = buildDayBellTimeline(printBell, { isFriday: true, periodsPerDay, separator: '.' });
 
   useEffect(() => {
+    let cancelled = false;
+    hasUserEditedRef.current = false;
+    rawLoadedScheduleRef.current = [];
+    setScheduleLoaded(false);
+
     const fetchInitialData = async () => {
       if (isTestingMode) {
-        if (vSchedules && vSchedules.length > 0) {
-          setSchedule(vSchedules);
-          setStatus('success');
-        } else {
-          setSchedule([]);
-          setStatus('idle');
+        if (!cancelled) {
+          const loaded = Array.isArray(vSchedules) ? vSchedules : [];
+          rawLoadedScheduleRef.current = loaded;
+          setSchedule(loaded);
+          setScheduleLoaded(true);
         }
-      } else {
-        try {
-          const res = await getSchedules(tenantId || undefined, activeYearId && activeYearId !== 'master' ? activeYearId : undefined);
-          if (res.isSuccess) {
-            const data = res.getValue();
-            if (data && data.length > 0) {
-              setSchedule(data);
-              setStatus('success');
-            } else {
-              setSchedule([]);
-              setStatus('idle');
-            }
-          }
-        } catch (error) {
-          console.error("Error loading schedules", error);
+        return;
+      }
+      try {
+        const res = await getSchedules(tenantId || undefined, activeYearId && activeYearId !== 'master' ? activeYearId : undefined);
+        if (!cancelled) {
+          const loaded = res.isSuccess && Array.isArray(res.getValue()) ? res.getValue() : [];
+          rawLoadedScheduleRef.current = loaded;
+          setSchedule(loaded);
+          setScheduleLoaded(true);
+        }
+      } catch (error) {
+        console.error("Error loading schedules", error);
+        if (!cancelled) {
+          rawLoadedScheduleRef.current = [];
+          setSchedule([]);
+          setScheduleLoaded(true);
         }
       }
     };
     fetchInitialData();
+    return () => {
+      cancelled = true;
+    };
   }, [isTestingMode, tenantId, activeYearId]);
+
+  useEffect(() => {
+    if (!scheduleLoaded || loadingMasterData || hasUserEditedRef.current) return;
+    const rawLoaded = rawLoadedScheduleRef.current;
+    const enrichedSchedule = attachCombinedMetadataToSchedules(rawLoaded, loads);
+    const cleanSaved = sanitizeRestAreaItems(savedRestArea);
+
+    if (enrichedSchedule.length > 0 || cleanSaved.length > 0) {
+      const reconciled = reconcileRestAreaItems({
+        loads,
+        schedule: enrichedSchedule,
+        savedRestArea: cleanSaved,
+      });
+      setSchedule(enrichedSchedule);
+      setRestAreaItems(reconciled);
+      setStatus('success');
+    } else if (isReady) {
+      // Mode Manual Template Awal: matriks kosong langsung tampil dengan seluruh beban mengajar siap di Rest Area
+      const allInRestArea = reconcileRestAreaItems({
+        loads,
+        schedule: [],
+        savedRestArea: [],
+      });
+      setSchedule([]);
+      setRestAreaItems(allInRestArea);
+      setStatus('success');
+    } else {
+      setSchedule([]);
+      setRestAreaItems([]);
+      setStatus('idle');
+    }
+  }, [scheduleLoaded, loadingMasterData, loads, savedRestArea, isReady]);
 
   const handleDragStart = (e: any, item: any, source: string) => {
     setDraggedItem({ ...item, source });
@@ -1652,10 +2347,15 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
 
   const handleDropToRestArea = (e: any) => {
     e.preventDefault();
+    if (isReadOnly) return;
     if (draggedItem && draggedItem.source !== 'restArea') {
+      hasUserEditedRef.current = true;
+      setDragWarning('');
+      setDragInfo('');
       setSchedule(schedule.filter((s: any) => s.id !== draggedItem.id));
       if (!restAreaItems.find(r => r.id === draggedItem.id)) {
-        setRestAreaItems([...restAreaItems, draggedItem]);
+        const { source: _ignoredSource, dayIndex: _ignoredDay, periodIndex: _ignoredPeriod, ...cleanDragged } = draggedItem;
+        setRestAreaItems([...restAreaItems, cleanDragged]);
       }
       setDraggedItem(null);
     }
@@ -1665,12 +2365,15 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
     e.preventDefault();
     if (!draggedItem || isReadOnly) return;
     setDragWarning('');
+    setDragInfo('');
 
     const dayLabels = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
     const existingItem = schedule.find((s: any) => s.className === cls && s.dayIndex === d && s.periodIndex === p);
+    const candidateDragged = { ...draggedItem, className: cls };
 
     // 1. Check teacher double-booking conflict at target slot (d, p)
-    const doubleBooked = schedule.find(
+    // Combined-class peers sharing identical combinedGroupId + teacherId + subject are explicitly permitted.
+    const sameTeacherAtTarget = schedule.filter(
       (s: any) =>
         s.id !== draggedItem.id &&
         (!existingItem || s.id !== existingItem.id) &&
@@ -1678,10 +2381,17 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
         s.dayIndex === d &&
         s.periodIndex === p
     );
+    const doubleBooked = sameTeacherAtTarget.find((s: any) => !canShareTeacherSlot(candidateDragged, s));
+    const sharedCombinedPeers = sameTeacherAtTarget.filter((s: any) => canShareTeacherSlot(candidateDragged, s));
+
     if (doubleBooked) {
       const tName = teachers.find((t: any) => t.uid === draggedItem.teacherId)?.name || 'Guru';
+      const sameSubjectHint =
+        String(doubleBooked.subject || '').trim().toLowerCase() === String(draggedItem.subject || '').trim().toLowerCase()
+          ? ' (Jika kelas ini memang digabung, tandai sebagai Kelas Gabungan di tab Beban Mengajar.)'
+          : '';
       setDragWarning(
-        `BENTROK DICEGAH: ${tName} sudah mengajar ${doubleBooked.subject} di kelas ${doubleBooked.className} pada ${dayLabels[d] || 'Hari ' + (d + 1)} Jam ke-${p + 1}.`
+        `BENTROK DICEGAH: ${tName} sudah mengajar ${doubleBooked.subject} di kelas ${doubleBooked.className} pada ${dayLabels[d] || 'Hari ' + (d + 1)} Jam ke-${p + 1}.${sameSubjectHint}`
       );
       setDraggedItem(null);
       return;
@@ -1689,13 +2399,15 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
 
     // 2. If swapping with existingItem, also verify existingItem's teacher doesn't double-book at draggedItem's old slot
     if (existingItem && draggedItem.source !== 'restArea') {
+      const candidateExisting = { ...existingItem, className: draggedItem.className };
       const swapDoubleBooked = schedule.find(
         (s: any) =>
           s.id !== existingItem.id &&
           s.id !== draggedItem.id &&
           s.teacherId === existingItem.teacherId &&
           s.dayIndex === draggedItem.dayIndex &&
-          s.periodIndex === draggedItem.periodIndex
+          s.periodIndex === draggedItem.periodIndex &&
+          !canShareTeacherSlot(candidateExisting, s)
       );
       if (swapDoubleBooked) {
         const tName = teachers.find((t: any) => t.uid === existingItem.teacherId)?.name || 'Guru';
@@ -1720,14 +2432,25 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
       setDragWarning(`Catatan: ${draggedTeacher.name} ditempatkan di slot Time-Off (${dayLabels[d]} Jam ${p + 1}).`);
     }
 
+    if (sharedCombinedPeers.length > 0) {
+      const peerList = Array.from(new Set([...sharedCombinedPeers.map((x: any) => x.className), cls])).join(' + ');
+      const noteText = draggedItem.combinedNote ? ` — ${draggedItem.combinedNote}` : '';
+      setDragInfo(
+        `Kelas Gabungan dikenali: ${draggedItem.subject} (${peerList}) pada ${dayLabels[d] || 'Hari ' + (d + 1)} Jam ke-${p + 1}${noteText}.`
+      );
+    }
+
+    hasUserEditedRef.current = true;
     if (draggedItem.source === 'restArea') {
       let newSchedule = [...schedule];
       let newRestArea = restAreaItems.filter(r => r.id !== draggedItem.id);
       if (existingItem) {
         newSchedule = newSchedule.filter(s => s.id !== existingItem.id);
-        newRestArea.push(existingItem);
+        const { source: _es, dayIndex: _ed, periodIndex: _ep, ...cleanExisting } = existingItem;
+        newRestArea.push(cleanExisting);
       }
-      newSchedule.push({ ...draggedItem, dayIndex: d, periodIndex: p, className: cls });
+      const { source: _ds, ...cleanDragged } = draggedItem;
+      newSchedule.push({ ...cleanDragged, dayIndex: d, periodIndex: p, className: cls });
       setSchedule(newSchedule);
       setRestAreaItems(newRestArea);
     } else {
@@ -1749,8 +2472,6 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
     setDraggedItem(null);
   };
 
-
-  const isReady = classes.length > 0 && teachers.length > 0 && loads.length > 0;
   const totalHours = loads.reduce((acc: number, curr: any) => acc + curr.hours, 0);
 
   
@@ -1777,9 +2498,42 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
      teacherCodes[t.uid] = getTeacherCode(index);
   });
 
+  const sortedRestAreaItems = sortRestAreaItems(restAreaItems, teacherCodes, subjectCodes);
+  const restAreaGroupsByClass: Array<{ className: string; items: any[] }> = [];
+  const restAreaGroupMap = new Map<string, any[]>();
+  sortedRestAreaItems.forEach((item) => {
+    const cls = String(item.className || 'Lainnya');
+    if (!restAreaGroupMap.has(cls)) {
+      const bucket: any[] = [];
+      restAreaGroupMap.set(cls, bucket);
+      restAreaGroupsByClass.push({ className: cls, items: bucket });
+    }
+    restAreaGroupMap.get(cls)!.push(item);
+  });
+  const effectiveRestAreaFilter =
+    restAreaClassFilter !== 'ALL' && restAreaGroupMap.has(restAreaClassFilter)
+      ? restAreaClassFilter
+      : 'ALL';
+  const visibleRestAreaGroups =
+    effectiveRestAreaFilter === 'ALL'
+      ? restAreaGroupsByClass
+      : restAreaGroupsByClass.filter((g) => g.className === effectiveRestAreaFilter);
+
   const handleGenerate = () => {
+    if (isReadOnly) {
+      alert('Mode Read-Only / Arsip: jadwal tidak dapat diubah.');
+      return;
+    }
+    if (schedule.length > 0) {
+      const ok = window.confirm(
+        'Jadwal pada matriks saat ini akan disusun ulang secara otomatis oleh AI/algoritma. Lanjutkan?'
+      );
+      if (!ok) return;
+    }
+    hasUserEditedRef.current = true;
+    setDragWarning('');
+    setDragInfo('');
     setStatus('loading');
-    setUnplacedCount(0);
     setTimeout(() => {
       try {
         const generated = generateSchedule(loads, teachers, daysPerWeek, periodsPerDay);
@@ -1791,30 +2545,12 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
         console.log("Output Schedule Length:", generated.length);
         console.log("Output Schedule:", generated);
 
-        
-        const unplaced: any[] = [];
-        loads.forEach((load: any) => {
-          const placedCount = generated.filter((s: any) => s.subject === load.subject && s.teacherId === load.teacherId && s.className === load.className).length;
-          const missingCount = load.hours - placedCount;
-          for (let i = 0; i < missingCount; i++) {
-            unplaced.push({
-              id: `unplaced-${load.id}-${i}-${Date.now()}`,
-              subject: load.subject,
-              teacherId: load.teacherId,
-              className: load.className,
-              source: 'restArea'
-            });
-          }
+        const unplaced = reconcileRestAreaItems({
+          loads,
+          schedule: generated,
+          savedRestArea: [],
         });
-        
-        if (unplaced.length > 0) {
-          setUnplacedCount(unplaced.length);
-          setRestAreaItems(unplaced);
-        } else {
-          setUnplacedCount(0);
-          setRestAreaItems([]);
-        }
-        
+        setRestAreaItems(unplaced);
         setStatus('success');
       } catch (err: any) {
         console.error(err);
@@ -1824,14 +2560,30 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
     }, 1500); // Simulate some thought time
   };
 
+  const handleResetToManualTemplate = () => {
+    if (isReadOnly) return;
+    if (schedule.length > 0 && !window.confirm('Kosongkan semua slot pada matriks dan kembalikan seluruh mata pelajaran ke Rest Area (belum mengubah database sampai Anda klik Simpan)?')) {
+      return;
+    }
+    hasUserEditedRef.current = true;
+    setDragWarning('');
+    setDragInfo('');
+    setSchedule([]);
+    setRestAreaItems(reconcileRestAreaItems({ loads, schedule: [], savedRestArea: [] }));
+    setStatus('success');
+  };
+
   const handleSave = async () => {
     if (isReadOnly) {
       alert('Mode Read-Only / Arsip: jadwal tidak dapat diubah.');
       return;
     }
+    const cleanRestArea = sanitizeRestAreaItems(restAreaItems);
     if (isTestingMode) {
       if (setVSchedules) setVSchedules(schedule);
-      alert('Jadwal disimpan di Mode Virtual (Database Live tetap aman).');
+      if (updateMasterData) await updateMasterData({ scheduleRestArea: cleanRestArea });
+      else if (onScheduleRestAreaSaved) onScheduleRestAreaSaved(cleanRestArea);
+      alert('Jadwal & Rest Area disimpan di Mode Virtual (Database Live tetap aman).');
       return;
     }
     setSaving(true);
@@ -1840,15 +2592,46 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
         tenantId: tenantId || undefined,
         academicYearId: activeYearId && activeYearId !== 'master' ? activeYearId : undefined,
         semesterId: viewingSemester?.id || undefined,
+        restAreaItems: cleanRestArea,
       });
       if (res.isFailure) throw new Error(res.getError());
-      alert("Jadwal berhasil disimpan & dipublikasikan ke Role Guru!");
+      if (onScheduleRestAreaSaved) onScheduleRestAreaSaved(cleanRestArea);
+      // Broadcast schedule publication notification to teachers (non-blocking)
+      if (!isTestingMode && schedule.length > 0) {
+        void fetch('/api/notifications/schedule-published', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            tenantId: tenantId || 'default',
+            kind: 'kbm',
+            summary:
+              cleanRestArea.length === 0
+                ? `Jadwal KBM terbaru (${schedule.length} slot pelajaran) telah dipublikasikan oleh Waka Kurikulum.`
+                : `Jadwal KBM diperbarui (${schedule.length} slot tersusun). Silakan cek jadwal mengajar Anda.`,
+          }),
+        }).catch(() => null);
+      }
+      alert(
+        cleanRestArea.length > 0
+          ? `Jadwal berhasil disimpan! (${cleanRestArea.length} mata pelajaran belum terdistribusi di Rest Area juga tersimpan dan dapat dilanjutkan kapan saja.)`
+          : "Jadwal berhasil disimpan & dipublikasikan ke Role Guru!"
+      );
     } catch (e: any) {
       console.error(e);
       alert("Gagal menyimpan jadwal: " + (e?.message || ''));
     } finally {
       setSaving(false);
     }
+  };
+
+  const buildItemTooltip = (item: any) => {
+    const teacherName = teachers.find((t: any) => t.uid === item.teacherId)?.name || 'Guru';
+    const base = `${item.className} — ${item.subject} (${teacherName})`;
+    if (!item.combinedGroupId) return base;
+    const peers = (combinedGroupClassesMap[item.combinedGroupId] || []).join(' + ');
+    const note = item.combinedNote ? ` • Ket: ${item.combinedNote}` : '';
+    return `${base} | Kelas Gabungan${peers ? `: ${peers}` : ''}${note}`;
   };
 
   return (
@@ -1869,92 +2652,128 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
         </div>
       </div>
 
-      {!isReady && status === 'idle' && (
+      {(!scheduleLoaded || loadingMasterData) && status === 'idle' && (
+        <div className="bg-gray-50 p-10 rounded-xl border border-gray-200 text-center">
+          <div className="animate-spin w-10 h-10 border-4 border-blue-500 border-t-transparent rounded-full mx-auto mb-3"></div>
+          <p className="text-gray-500 font-medium text-sm">Memuat jadwal dan data Rest Area dari database...</p>
+        </div>
+      )}
+
+      {scheduleLoaded && !loadingMasterData && !isReady && status === 'idle' && (
         <div className="bg-red-50 p-4 rounded-xl border border-red-200 flex items-start space-x-3 text-red-700">
           <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
           <div>
             <h4 className="font-bold">Data Parameter Belum Lengkap!</h4>
-            <p className="text-sm mt-1">Anda harus mengisi setidaknya 1 Kelas, 1 Guru, dan 1 Beban Mengajar sebelum algoritma dapat dijalankan.</p>
+            <p className="text-sm mt-1">Anda harus mengisi setidaknya 1 Kelas, 1 Guru, dan 1 Beban Mengajar sebelum menyusun atau meng-generate jadwal.</p>
           </div>
-        </div>
-      )}
-
-      {status === 'idle' && isReady && (
-        <div className="bg-blue-50 p-8 rounded-xl border border-blue-200 text-center">
-          <Settings className="w-12 h-12 text-blue-500 mx-auto mb-3 animate-spin-slow" />
-          <h4 className="text-blue-900 font-bold mb-2">Engine Penjadwalan Siap Dijalankan</h4>
-          <p className="text-blue-700 font-medium mb-6 text-sm max-w-xl mx-auto">
-            Sistem akan mulai mengeksekusi algoritma *Genetic* untuk mencocokkan beban mengajar ({loads.length} entri) ke dalam slot waktu tanpa melanggar batasan *Time-Off* guru dan kapasitas maksimal jam mereka.
-          </p>
-          <button 
-            onClick={handleGenerate}
-            className="bg-blue-600 text-white px-8 py-3 rounded-xl font-bold text-lg hover:bg-blue-700 transition-colors shadow-md"
-          >
-            Eksekusi Algoritma (Generate)
-          </button>
         </div>
       )}
 
       {status === 'loading' && (
         <div className="bg-gray-50 p-10 rounded-xl border border-gray-200 text-center">
           <div className="animate-spin w-12 h-12 border-4 border-blue-500 border-t-transparent rounded-full mx-auto mb-4"></div>
-          <h4 className="text-gray-900 font-bold text-lg mb-2">Mengeksekusi Algoritma Genetik...</h4>
-          <p className="text-gray-500 font-medium text-sm">Sedang mengevaluasi generasi populasi, crossover, dan mutasi rute jadwal. Mohon tunggu.</p>
+          <h4 className="text-gray-900 font-bold text-lg mb-2">Mengeksekusi Algoritma Penjadwalan Otomatis...</h4>
+          <p className="text-gray-500 font-medium text-sm">Sedang mengevaluasi slot terbaik, batasan Time-Off guru, dan penyelarasan Kelas Gabungan. Mohon tunggu.</p>
         </div>
       )}
 
       {status === 'success' && (
-        <div className="bg-green-50 p-10 rounded-xl border border-green-200 text-center">
-          <div className="w-16 h-16 bg-green-500 text-white rounded-full flex items-center justify-center mx-auto mb-4 shadow-sm">
-            <CheckCircle2 className="w-8 h-8" />
+        <div className={`${isManualEmptyTemplate ? 'bg-blue-50/70 border-blue-200' : 'bg-green-50 border-green-200'} p-6 sm:p-8 rounded-xl border text-center`}>
+          <div className={`w-14 h-14 ${isManualEmptyTemplate ? 'bg-blue-600' : 'bg-green-500'} text-white rounded-full flex items-center justify-center mx-auto mb-3 shadow-sm`}>
+            {isManualEmptyTemplate ? <Settings className="w-7 h-7" /> : <CheckCircle2 className="w-7 h-7" />}
           </div>
-          <h4 className="text-green-900 font-bold text-xl mb-2">Jadwal Ditampilkan</h4>
-          {unplacedCount > 0 ? (
-            <div className="bg-red-100 text-red-800 p-3 rounded-lg mb-6 max-w-2xl mx-auto border border-red-200">
-              <span className="font-bold">Peringatan:</span> Terdapat {unplacedCount} jam pelajaran yang gagal dijadwalkan karena bentrok jadwal guru (Time-Off / Jam Mengajar Penuh). Jadwal di bawah ini mungkin tidak lengkap. Silakan edit manual dengan menggeser blok ke kolom yang kosong, atau longgarkan *Time-Off* guru.
+          <h4 className={`${isManualEmptyTemplate ? 'text-blue-900' : 'text-green-900'} font-bold text-xl mb-2`}>
+            {isManualEmptyTemplate ? 'Mode Manual — Matriks Template Siap Susun' : 'Jadwal Ditampilkan'}
+          </h4>
+          {isManualEmptyTemplate ? (
+            <p className="text-blue-800 font-medium mb-6 text-sm max-w-2xl mx-auto">
+              Seluruh beban mengajar ({restAreaItems.length} JP) sudah disiapkan di <strong>Rest Area</strong>. Anda dapat langsung menyusun jadwal secara <strong>Manual</strong> (drag &amp; drop ke matriks lalu simpan), atau klik <strong>Generate Otomatis (AI)</strong> untuk membiarkan sistem menyusunnya secara otomatis.
+            </p>
+          ) : unplacedCount > 0 ? (
+            <div className="bg-red-100 text-red-800 p-3 rounded-lg mb-6 max-w-2xl mx-auto border border-red-200 text-sm">
+              <span className="font-bold">Peringatan:</span> Terdapat {unplacedCount} jam pelajaran yang belum terdistribusi di Rest Area (gagal dijadwalkan otomatis atau belum dipasang manual). Silakan geser blok dari Rest Area ke kolom yang kosong, lalu klik <strong>Simpan ke Database</strong>.
             </div>
           ) : (
-            <p className="text-green-700 font-medium mb-8 text-sm">Berikut adalah hasil jadwal yang ada. Semua batasan Time-Off telah dipenuhi.</p>
+            <p className="text-green-700 font-medium mb-6 text-sm">Semua beban mengajar sudah terdistribusi pada matriks jadwal. Anda tetap dapat menggeser blok atau mencetak hasilnya.</p>
           )}
-          <div className="flex flex-wrap justify-center gap-4">
+          <div className="flex flex-wrap justify-center gap-3">
+            <button
+              onClick={handleGenerate}
+              disabled={saving || isReadOnly || !isReady}
+              className="bg-blue-600 text-white px-5 py-2.5 rounded-lg font-bold hover:bg-blue-700 transition-colors shadow-sm flex items-center disabled:opacity-50"
+            >
+              <Sparkles className="w-4 h-4 mr-2" />
+              Generate Otomatis (AI)
+            </button>
+            <button onClick={handleSave} disabled={saving || isReadOnly} className="bg-white border-2 border-green-600 text-green-700 px-5 py-2.5 rounded-lg font-bold hover:bg-green-50 transition-colors disabled:opacity-50">
+              {saving ? "Menyimpan..." : isTestingMode ? "Simpan (Mode Virtual)" : "Simpan ke Database"}
+            </button>
             <button 
               onClick={() => {
                 const days = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'].slice(0, daysPerWeek);
                 const csvData = schedule.map(s => {
                   const teacher = teachers.find((t: any) => t.uid === s.teacherId);
+                  const groupPeers = s.combinedGroupId ? (combinedGroupClassesMap[s.combinedGroupId] || []).join(' + ') : '';
+                  const noteLabel = s.combinedGroupId
+                    ? `Kelas Gabungan${groupPeers ? ` (${groupPeers})` : ''}${s.combinedNote ? ` - ${s.combinedNote}` : ''}`
+                    : '';
                   return {
                     'Kelas': s.className,
                     'Hari': days[s.dayIndex] || `Hari ${s.dayIndex + 1}`,
                     'Jam ke-': s.periodIndex + 1,
                     'Mata Pelajaran': s.subject,
-                    'Guru': teacher ? teacher.name : 'Unknown'
+                    'Guru': teacher ? teacher.name : 'Unknown',
+                    'Keterangan': noteLabel,
                   };
                 });
                 exportToCSV(csvData, 'Jadwal_Pelajaran_Lengkap');
               }}
-              className="bg-emerald-600 text-white px-6 py-2.5 rounded-lg font-bold hover:bg-emerald-700 transition-colors shadow-sm flex items-center"
+              className="bg-emerald-600 text-white px-5 py-2.5 rounded-lg font-bold hover:bg-emerald-700 transition-colors shadow-sm flex items-center"
             >
-              <FileDown className="w-5 h-5 mr-2" />
+              <FileDown className="w-4 h-4 mr-2" />
               Ekspor CSV
             </button>
-            <button onClick={handleSave} disabled={saving || isReadOnly} className="bg-white border-2 border-green-600 text-green-700 px-6 py-2.5 rounded-lg font-bold hover:bg-green-50 transition-colors disabled:opacity-50">
-              {saving ? "Menyimpan..." : isTestingMode ? "Simpan (Mode Virtual)" : "Simpan ke Database"}
-            </button>
+            {specialTimeMode && (
+              <select
+                value={printTimeMode}
+                onChange={(e) => setPrintTimeMode(e.target.value as any)}
+                title="Pilih struktur waktu untuk Cetak PDF"
+                className="bg-emerald-50 border-2 border-emerald-300 text-emerald-900 px-3 py-2.5 rounded-lg text-sm font-semibold outline-none"
+              >
+                <option value="auto">
+                  PDF: Otomatis ({resolvedPrintSchedule.isSpecialActive ? resolvedPrintSchedule.activeLabel : 'Jam Normal'})
+                </option>
+                <option value="normal">PDF: Jam Normal</option>
+                <option value="special">PDF: {specialTimeMode.label || 'Mode Ramadhan'}</option>
+              </select>
+            )}
             <button 
               onClick={() => window.print()}
-              className="bg-white border-2 border-blue-600 text-blue-700 px-6 py-2.5 rounded-lg font-bold hover:bg-blue-50 transition-colors"
+              className="bg-white border-2 border-blue-600 text-blue-700 px-5 py-2.5 rounded-lg font-bold hover:bg-blue-50 transition-colors"
             >
               Cetak PDF
+            </button>
+            <button 
+              onClick={handleResetToManualTemplate}
+              disabled={saving || isReadOnly || schedule.length === 0}
+              className="bg-gray-100 text-gray-700 border-2 border-gray-200 px-4 py-2.5 rounded-lg font-bold hover:bg-gray-200 transition-colors disabled:opacity-50 inline-flex items-center"
+            >
+              <RotateCcw className="w-4 h-4 mr-1.5" />
+              Kosongkan Grid ke Rest Area
             </button>
             <button 
               disabled={saving || isReadOnly}
               onClick={async () => {
                 if (window.confirm("Apakah Anda yakin ingin menghapus jadwal periode ini dari database?")) {
+                  hasUserEditedRef.current = true;
+                  const resetRestArea = isReady ? reconcileRestAreaItems({ loads, schedule: [], savedRestArea: [] }) : [];
                   if (isTestingMode) {
                     setSchedule([]);
-                    setRestAreaItems([]);
-                    setStatus('idle');
+                    setRestAreaItems(resetRestArea);
+                    setStatus(isReady ? 'success' : 'idle');
                     if (setVSchedules) setVSchedules([]);
+                    if (updateMasterData) await updateMasterData({ scheduleRestArea: [] });
+                    else if (onScheduleRestAreaSaved) onScheduleRestAreaSaved([]);
                     alert("Jadwal Mode Virtual berhasil dihapus!");
                     return;
                   }
@@ -1964,12 +2783,14 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                       tenantId: tenantId || undefined,
                       academicYearId: activeYearId && activeYearId !== 'master' ? activeYearId : undefined,
                       semesterId: viewingSemester?.id || undefined,
+                      restAreaItems: [],
                     });
                     if (res.isFailure) throw new Error(res.getError());
+                    if (onScheduleRestAreaSaved) onScheduleRestAreaSaved([]);
                     
                     setSchedule([]);
-                    setRestAreaItems([]);
-                    setStatus('idle');
+                    setRestAreaItems(resetRestArea);
+                    setStatus(isReady ? 'success' : 'idle');
                     alert("Jadwal berhasil dihapus dari database!");
                   } catch (e) {
                     console.error(e);
@@ -1979,15 +2800,9 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                   }
                 }
               }}
-              className="bg-red-50 text-red-600 border-2 border-red-200 px-6 py-2.5 rounded-lg font-bold hover:bg-red-100 hover:border-red-300 transition-colors disabled:opacity-50"
+              className="bg-red-50 text-red-600 border-2 border-red-200 px-5 py-2.5 rounded-lg font-bold hover:bg-red-100 hover:border-red-300 transition-colors disabled:opacity-50"
             >
               Hapus Jadwal
-            </button>
-            <button 
-              onClick={() => { setStatus('idle'); setSchedule([]); setRestAreaItems([]); }}
-              className="bg-gray-100 text-gray-700 border-2 border-gray-200 px-6 py-2.5 rounded-lg font-bold hover:bg-gray-200 transition-colors"
-            >
-              Generate Ulang (Tanpa Simpan)
             </button>
           </div>
           
@@ -2006,27 +2821,105 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
               </div>
             )}
 
-            
+            {dragInfo && (
+              <div className="mb-4 p-3.5 rounded-xl bg-indigo-50 border border-indigo-300 text-indigo-900 text-sm font-medium flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Users className="w-5 h-5 text-indigo-600 shrink-0" />
+                  <span>{dragInfo}</span>
+                </div>
+                <button type="button" onClick={() => setDragInfo('')} className="text-indigo-700 hover:text-indigo-900">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
 
-            
             <div className="bg-blue-50 p-4 border-2 border-dashed border-blue-300 rounded-xl mb-8">
-              <h6 className="font-bold text-blue-900 mb-2 flex items-center"><Settings className="w-4 h-4 mr-2" /> Rest Area (Drag jadwal ke sini untuk mengosongkan slot sementara)</h6>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+                <h6 className="font-bold text-blue-900 flex items-center flex-wrap gap-2">
+                  <span className="inline-flex items-center">
+                    <Settings className="w-4 h-4 mr-2" /> Rest Area (Terurut otomatis: Kelas → Kode Guru → Kode Mapel)
+                  </span>
+                  {restAreaItems.length > 0 && (
+                    <span className="px-2.5 py-0.5 text-xs rounded-full bg-amber-100 text-amber-800 border border-amber-300 font-bold">
+                      {restAreaItems.length} JP belum terdistribusi
+                    </span>
+                  )}
+                </h6>
+                {restAreaGroupsByClass.length > 1 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setRestAreaClassFilter('ALL')}
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
+                        effectiveRestAreaFilter === 'ALL'
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-white text-blue-800 border-blue-200 hover:bg-blue-100'
+                      }`}
+                    >
+                      Semua ({restAreaItems.length})
+                    </button>
+                    {restAreaGroupsByClass.map((group) => (
+                      <button
+                        key={group.className}
+                        type="button"
+                        onClick={() => setRestAreaClassFilter(group.className)}
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
+                          effectiveRestAreaFilter === group.className
+                            ? 'bg-blue-600 text-white border-blue-600'
+                            : 'bg-white text-blue-800 border-blue-200 hover:bg-blue-100'
+                        }`}
+                      >
+                        {group.className} ({group.items.length})
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
               <div 
-                className="flex flex-wrap items-start content-start gap-2 min-h-[120px] max-h-[300px] overflow-y-auto bg-white p-3 rounded-lg border border-blue-100"
+                className="min-h-[120px] max-h-[340px] overflow-y-auto bg-white p-3 rounded-lg border border-blue-100 space-y-2.5"
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={handleDropToRestArea}
               >
-                {restAreaItems.map(item => (
-                   <div 
-                     key={item.id} 
-                     draggable 
-                     onDragStart={(e) => handleDragStart(e, item, 'restArea')} 
-                     className="bg-white border-2 border-blue-500 text-blue-800 px-3 py-1.5 rounded cursor-move text-xs font-bold shadow-sm"
-                   >
-                     {item.className} | {teacherCodes[item.teacherId]}{subjectCodes[item.subject]}
-                   </div>
+                {visibleRestAreaGroups.map((group) => (
+                  <div key={group.className} className="flex flex-col sm:flex-row sm:items-start gap-2 pb-2.5 last:pb-0 border-b last:border-b-0 border-slate-100">
+                    <div className="sm:w-24 shrink-0 pt-0.5">
+                      <span className="inline-flex items-center px-2.5 py-1 rounded-md text-xs font-extrabold bg-slate-100 text-slate-800 border border-slate-200">
+                        {group.className}
+                        <span className="ml-1 text-[10px] font-semibold text-slate-500">({group.items.length})</span>
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-start content-start gap-2 flex-1">
+                      {group.items.map(item => {
+                        const isCombined = Boolean(item.combinedGroupId);
+                        return (
+                        <div 
+                          key={item.id} 
+                          draggable={!isReadOnly}
+                          title={buildItemTooltip(item)}
+                          onDragStart={(e) => handleDragStart(e, item, 'restArea')} 
+                          className={`px-3 py-1.5 rounded cursor-move text-xs font-bold shadow-sm inline-flex items-center gap-1.5 ${
+                            isCombined
+                              ? 'bg-indigo-50 border-2 border-indigo-500 text-indigo-800'
+                              : 'bg-white border-2 border-blue-500 text-blue-800'
+                          }`}
+                        >
+                          <span>{item.className} | {teacherCodes[item.teacherId] || '?'}{subjectCodes[item.subject] || '?'}</span>
+                          {isCombined && (
+                            <span className="px-1 py-0.5 text-[10px] leading-none rounded bg-indigo-600 text-white font-bold">
+                              Gab
+                            </span>
+                          )}
+                        </div>
+                        );
+                      })}
+                    </div>
+                  </div>
                 ))}
-                {restAreaItems.length === 0 && <span className="text-gray-400 text-sm italic w-full flex items-center justify-center">Kosong. Tarik blok jadwal ke area ini...</span>}
+                {restAreaItems.length === 0 && (
+                  <div className="min-h-[96px] flex items-center justify-center text-gray-400 text-sm italic">
+                    Kosong. Tarik blok jadwal ke area ini...
+                  </div>
+                )}
               </div>
             </div>
 
@@ -2059,7 +2952,7 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                       <thead>
                         <tr className="bg-green-100 text-green-900">
                           <th className="border border-gray-300 p-2 w-12">JAM</th>
-                          {classes.map((cls: string) => (
+                          {sortedClasses.map((cls: string) => (
                             <th key={cls} className="border border-gray-300 p-2">{cls}</th>
                           ))}
                         </tr>
@@ -2067,21 +2960,19 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                       <tbody>
                         {Array.from({length: periodsPerDay}).map((_, p) => {
                           const pIndex = p + 1;
-                          let isBreak = false;
-                          let isBreak2 = false;
-                          if (d === 4) { // Jumat
-                             if (fridayBreakCount > 0 && pIndex === fridayBreak1AfterPeriod) isBreak = true;
-                             if (fridayBreakCount > 1 && pIndex === fridayBreak2AfterPeriod) isBreak2 = true;
-                          } else {
-                             if (breakCount > 0 && pIndex === break1AfterPeriod) isBreak = true;
-                             if (breakCount > 1 && pIndex === break2AfterPeriod) isBreak2 = true;
-                          }
+                          const isBreak = shouldInsertBreakAfterPeriod(printBell, {
+                            isFriday: d === 4,
+                            periodNumber: pIndex,
+                            periodsPerDay,
+                          });
+                          const isBreak2 = false;
                           return (
                             <React.Fragment key={p}>
                               <tr>
                                 <td className="border border-gray-300 p-2 font-bold bg-gray-50">{p + 1}</td>
-                                {classes.map((cls: string) => { 
+                                {sortedClasses.map((cls: string) => { 
                                   const item = schedule.find((s: any) => s.className === cls && s.dayIndex === d && s.periodIndex === p);
+                                  const isCombined = Boolean(item?.combinedGroupId);
                                   return (
                                     <td 
                                       key={cls} 
@@ -2091,11 +2982,19 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                                     >
                                       {item ? (
                                         <div 
-                                          draggable
+                                          draggable={!isReadOnly}
+                                          title={buildItemTooltip(item)}
                                           onDragStart={(e) => handleDragStart(e, item, 'cell')}
-                                          className="bg-white border border-blue-200 text-blue-700 py-1 px-1 sm:px-2 rounded cursor-move font-bold shadow-sm whitespace-nowrap"
+                                          className={`py-1 px-1 sm:px-2 rounded cursor-move font-bold shadow-sm whitespace-nowrap inline-flex items-center justify-center gap-1 ${
+                                            isCombined
+                                              ? 'bg-indigo-50 border border-indigo-300 text-indigo-800'
+                                              : 'bg-white border border-blue-200 text-blue-700'
+                                          }`}
                                         >
-                                          {teacherCodes[item.teacherId] || '?'}{subjectCodes[item.subject] || '?'}
+                                          <span>{teacherCodes[item.teacherId] || '?'}{subjectCodes[item.subject] || '?'}</span>
+                                          {isCombined && (
+                                            <span className="text-[9px] leading-none px-1 py-0.5 rounded bg-indigo-600 text-white">Gab</span>
+                                          )}
                                         </div>
                                       ) : (
                                         <div className="h-6 w-full flex items-center justify-center text-gray-300 text-xs">
@@ -2108,7 +3007,7 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                               </tr>
                               {(isBreak || isBreak2) && (
                                 <tr>
-                                  <td colSpan={classes.length + 1} className="bg-orange-100 text-orange-800 font-bold py-1 border border-gray-300 tracking-widest text-center">
+                                  <td colSpan={sortedClasses.length + 1} className="bg-orange-100 text-orange-800 font-bold py-1 border border-gray-300 tracking-widest text-center">
                                     ISTIRAHAT
                                   </td>
                                 </tr>
@@ -2175,13 +3074,14 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
           <div id="print-section" className="hidden print:block font-serif text-black bg-white min-h-screen text-[10px]">
             <div className="text-center mb-4">
               <h1 className="font-bold text-xl uppercase tracking-wider leading-tight">
-                Jadwal Pelajaran {viewingSemester?.name ? `Semester ${viewingSemester.name}` : 'Semester Aktif'}
+                Jadwal Pelajaran {(viewingSemester?.type || (viewingSemester as any)?.name) ? `Semester ${viewingSemester?.type || (viewingSemester as any)?.name}` : 'Semester Aktif'}
               </h1>
               <h2 className="font-bold text-xl uppercase tracking-wider leading-tight">
                 {(schoolProfile?.schoolName || 'PORTAL SEKOLAH').toUpperCase()}
               </h2>
               <h3 className="font-bold text-lg uppercase tracking-wider leading-tight">
                 Tahun Pelajaran {viewingYear?.name || new Date().getFullYear()}
+                {resolvedPrintSchedule.isSpecialActive ? ` • ${resolvedPrintSchedule.activeLabel.toUpperCase()}` : ''}
               </h3>
             </div>
             
@@ -2190,9 +3090,6 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                 <div className="grid grid-cols-3 gap-2">
                   {['Senin', 'Selasa', 'Rabu', 'Kamis', "Jum'at", 'Sabtu'].slice(0, daysPerWeek).map((dayName, d) => {
                     const isJumat = d === 4;
-                    const bCount = isJumat ? fridayBreakCount : breakCount;
-                    const b1 = isJumat ? fridayBreak1AfterPeriod : break1AfterPeriod;
-                    const b2 = isJumat ? fridayBreak2AfterPeriod : break2AfterPeriod;
                     
                     return (
                       <div key={d} className="border-2 border-black p-0.5">
@@ -2201,7 +3098,7 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                           <thead>
                             <tr className="bg-green-100 border-b border-black">
                               <th className="border-r border-black p-0.5 w-5">JAM</th>
-                              {classes.map((cls) => (
+                              {sortedClasses.map((cls) => (
                                 <th key={cls} className="border-r border-black p-0.5 last:border-r-0">{cls}</th>
                               ))}
                             </tr>
@@ -2209,16 +3106,18 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                           <tbody>
                             {Array.from({length: periodsPerDay}).map((_, p) => {
                               const pIndex = p + 1;
-                              let isBreak = false;
-                              let isBreak2 = false;
-                              if (bCount > 0 && pIndex === b1) isBreak = true;
-                              if (bCount > 1 && pIndex === b2) isBreak2 = true;
+                              const isBreak = shouldInsertBreakAfterPeriod(printBell, {
+                                isFriday: isJumat,
+                                periodNumber: pIndex,
+                                periodsPerDay,
+                              });
+                              const isBreak2 = false;
                               
                               return (
                                 <React.Fragment key={p}>
                                   <tr>
                                     <td className="border border-black p-0.5 font-bold">{p + 1}</td>
-                                    {classes.map((cls) => { 
+                                    {sortedClasses.map((cls) => { 
                                       const item = schedule.find((s) => s.className === cls && s.dayIndex === d && s.periodIndex === p);
                                       return (
                                         <td key={cls} className="border border-black p-0.5 font-bold">
@@ -2233,7 +3132,7 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                                   </tr>
                                   {(isBreak || isBreak2) && (
                                     <tr>
-                                      <td colSpan={classes.length + 1} className="bg-yellow-100 font-bold py-0.5 border border-black text-center text-[9px] tracking-widest italic">
+                                      <td colSpan={sortedClasses.length + 1} className="bg-yellow-100 font-bold py-0.5 border border-black text-center text-[9px] tracking-widest italic">
                                         ISTIRAHAT
                                       </td>
                                     </tr>
@@ -2305,90 +3204,52 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
                   <div className="flex-1">
                     <table className="w-full text-[9px] border-collapse border-2 border-black">
                       <thead>
-                        <tr><th colSpan={2} className="border-b border-black bg-green-200 py-0.5">WAKTU (SENIN-KAMIS)</th></tr>
+                        <tr>
+                          <th colSpan={2} className="border-b border-black bg-green-200 py-0.5">
+                            WAKTU (SENIN-KAMIS){resolvedPrintSchedule.isSpecialActive ? ` • ${printBell.periodDuration}M` : ''}
+                          </th>
+                        </tr>
                       </thead>
                       <tbody>
-                        {(() => {
-                          let time = 7 * 60;
-                          if (startTime) {
-                            const [h, m] = startTime.split(':').map(Number);
-                            time = h * 60 + m;
-                          }
-                          const ft = (t) => {
-                            const hh = Math.floor(t/60).toString().padStart(2, '0');
-                            const mm = (t%60).toString().padStart(2, '0');
-                            return hh + '.' + mm;
-                          };
-                          const rows = [];
-                          for(let p = 1; p <= periodsPerDay; p++) {
-                            const st = ft(time);
-                            time += periodDuration || 45;
-                            const en = ft(time);
-                            rows.push(
-                              <tr key={p}>
-                                <td className="border border-black text-center font-bold w-6">{p}</td>
-                                <td className="border border-black text-center">{st} - {en}</td>
-                              </tr>
-                            );
-                            if ((breakCount > 0 && p === break1AfterPeriod) || (breakCount > 1 && p === break2AfterPeriod)) {
-                              const bst = ft(time);
-                              time += breakDuration || 15;
-                              const ben = ft(time);
-                              rows.push(
-                                <tr key={"b"+p} className="bg-yellow-100">
-                                  <td className="border border-black text-center font-bold">IST</td>
-                                  <td className="border border-black text-center">{bst} - {ben}</td>
-                                </tr>
-                              );
-                            }
-                          }
-                          return rows;
-                        })()}
+                        {regularPrintTimeline.rows.map((row, idx) =>
+                          row.type === 'period' ? (
+                            <tr key={`reg-p-${row.periodNumber}`}>
+                              <td className="border border-black text-center font-bold w-6">{row.periodNumber}</td>
+                              <td className="border border-black text-center">{row.startTime} - {row.endTime}</td>
+                            </tr>
+                          ) : (
+                            <tr key={`reg-b-${idx}`} className="bg-yellow-100">
+                              <td className="border border-black text-center font-bold">IST</td>
+                              <td className="border border-black text-center">{row.startTime} - {row.endTime}</td>
+                            </tr>
+                          )
+                        )}
                       </tbody>
                     </table>
                   </div>
                   <div className="flex-1">
                     <table className="w-full text-[9px] border-collapse border-2 border-black">
                       <thead>
-                        <tr><th colSpan={2} className="border-b border-black bg-green-200 py-0.5">WAKTU (JUM'AT)</th></tr>
+                        <tr>
+                          <th colSpan={2} className="border-b border-black bg-green-200 py-0.5">
+                            WAKTU (JUM'AT){resolvedPrintSchedule.isSpecialActive ? ` • ${printBell.fridayPeriodDuration}M` : ''}
+                          </th>
+                        </tr>
                       </thead>
                       <tbody>
-                        {(() => {
-                          let time = 7 * 60;
-                          if (fridayStartTime) {
-                            const [h, m] = fridayStartTime.split(':').map(Number);
-                            time = h * 60 + m;
-                          }
-                          const ft = (t) => {
-                            const hh = Math.floor(t/60).toString().padStart(2, '0');
-                            const mm = (t%60).toString().padStart(2, '0');
-                            return hh + '.' + mm;
-                          };
-                          const rows = [];
-                          for(let p = 1; p <= periodsPerDay; p++) {
-                            const st = ft(time);
-                            time += fridayPeriodDuration || 35;
-                            const en = ft(time);
-                            rows.push(
-                              <tr key={p}>
-                                <td className="border border-black text-center font-bold w-6">{p}</td>
-                                <td className="border border-black text-center">{st} - {en}</td>
-                              </tr>
-                            );
-                            if ((fridayBreakCount > 0 && p === fridayBreak1AfterPeriod) || (fridayBreakCount > 1 && p === fridayBreak2AfterPeriod)) {
-                              const bst = ft(time);
-                              time += fridayBreakDuration || 15;
-                              const ben = ft(time);
-                              rows.push(
-                                <tr key={"b"+p} className="bg-yellow-100">
-                                  <td className="border border-black text-center font-bold">IST</td>
-                                  <td className="border border-black text-center">{bst} - {ben}</td>
-                                </tr>
-                              );
-                            }
-                          }
-                          return rows;
-                        })()}
+                        {fridayPrintTimeline.rows.map((row, idx) =>
+                          row.type === 'period' ? (
+                            <tr key={`fri-p-${row.periodNumber}`}>
+                              <td className="border border-black text-center font-bold w-6">{row.periodNumber}</td>
+                              <td className="border border-black text-center">{row.startTime} - {row.endTime}</td>
+                            </tr>
+                          ) : (
+                            <tr key={`fri-b-${idx}`} className="bg-yellow-100">
+                              <td className="border border-black text-center font-bold">IST</td>
+                              <td className="border border-black text-center">{row.startTime} - {row.endTime}</td>
+                            </tr>
+                          )
+                        )}
                       </tbody>
                     </table>
                   </div>
@@ -2494,10 +3355,13 @@ function ManajemenSiswaPanel({ classes, isTestingMode, isReadOnly, tenantId, act
       if (isTestingMode) {
         setStudents(students.map(s => s.className === promotionSourceClass ? { ...s, className: promotionTargetClass === 'LULUS' ? undefined : promotionTargetClass } : s));
       } else {
-        const promises = studentsToPromote.map(s => {
-           return updateUserClassName(s.uid, promotionTargetClass === 'LULUS' ? null : promotionTargetClass);
-        });
-        await Promise.all(promises);
+        const promoteRes = await batchUpdateUsersClassName(
+          studentsToPromote.map((s) => s.uid),
+          promotionTargetClass === 'LULUS' ? null : promotionTargetClass
+        );
+        if (promoteRes.isFailure) {
+          throw new Error(promoteRes.getError());
+        }
         // Record promotion audit trail for corporate RBAC traceability
         try {
           const now = Date.now();

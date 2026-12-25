@@ -1,164 +1,138 @@
-import { getAllUserPermissions } from '../../../lib/rbac';
-import { applicantService } from './ApplicantService';
-import { admissionAuditService } from './AdmissionAuditService';
-import { enqueueNotification } from '../../notification/services';
 import { Result, ok, fail } from '../../../foundation/core/Result';
-import { ErrorCodes } from '../../../foundation/shared/ErrorCatalog';
-import { ApplicantStatus } from '../entities/Applicant';
-import { upsertAcademicProfile } from '../../student/services';
-import { usersService } from '../../academic/services';
-import { ParentService } from '../../parent/services/ParentService';
+import { applicantService } from './ApplicantService';
+
+export interface BulkConvertResult {
+  convertedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  studentUid?: string;
+  results: Array<{
+    applicantId: string;
+    fullName?: string;
+    ok: boolean;
+    studentUid?: string;
+    skipped?: boolean;
+    error?: string;
+  }>;
+}
 
 class AdmissionConversionService {
-  async convertApplicantToStudent(applicantId: string, actorId: string): Promise<Result<string>> {
-    // 1. Authorization Validation
-    const permissions = await getAllUserPermissions(actorId);
-    if (!permissions.includes('admission:enroll') && actorId !== 'super_admin') {
-      // Fallback check if user is super admin in users collection
-      const actorUserRes = await usersService.getByIdResult(actorId);
-      if (actorUserRes.isFailure || actorUserRes.getValue()?.role !== 'super_admin') {
-         return fail('Akses ditolak: Anda tidak memiliki izin untuk mengkonversi siswa.');
-      }
-    }
-
-    const appRes = await applicantService.getById(applicantId);
-    if (!appRes) return fail(ErrorCodes.NOT_FOUND);
-
-    // 2. Conversion Eligibility
-    if (appRes.status !== ApplicantStatus.ENROLLED && appRes.status !== ApplicantStatus.SELECTED) {
-      return fail('Hanya pendaftar dengan status SELECTED atau ENROLLED yang dapat dikonversi.');
-    }
-    if (appRes.reRegistrationStatus !== 'COMPLETED') {
-      return fail('Pendaftar belum menyelesaikan daftar ulang.');
-    }
-
-    const studentUserId = appRes.createdBy;
-    if (!studentUserId) return fail('Pendaftar tidak memiliki akun (createdBy tidak valid).');
-
-    // Fetch existing user
-    const userRes = await usersService.getByIdResult(studentUserId);
-    if (userRes.isFailure) return fail('Akun pengguna pendaftar tidak ditemukan.');
-    const userData = userRes.getValue()!;
-
-    // 3. Duplication Protection
-    if (userData.conversionCompleted) {
-       return fail('Pendaftar ini sudah dikonversi menjadi siswa aktif sebelumnya.');
-    }
-
-    await admissionAuditService.log(
-      applicantId, 
-      'CONVERSION_STARTED', 
-      actorId, 
-      `Memulai proses konversi untuk calon siswa ${appRes.fullName}`
-    );
-
-    // 4. Update user profile to student (idempotent, we do NOT set conversionCompleted yet)
-    const nis = appRes.registrationNumber || '';
-    const nisn = appRes.nationalId || '';
-
-    const roleUpdateRes = await usersService.updateResult(studentUserId, {
-      role: 'student',
-      nisn: nisn,
-      updatedAt: Date.now()
-    });
-    
-    if (roleUpdateRes.isFailure) {
-       await admissionAuditService.log(applicantId, 'CONVERSION_FAILED', actorId, `Gagal mengupdate role user`);
-       return fail('Gagal memperbarui profil pengguna.');
-    }
-
-    // 5. Create/Upsert Academic Profile (idempotent)
-    const academicRes = await upsertAcademicProfile(studentUserId, {
-      fullName: appRes.fullName,
-      nis,
-      nisn,
-      status: 'active',
-      entryYear: appRes.academicYear,
-    });
-    
-    if (academicRes.isFailure) {
-       await admissionAuditService.log(applicantId, 'CONVERSION_FAILED', actorId, `Gagal membuat profil akademik siswa`);
-       return fail('Gagal membuat profil akademik siswa.');
-    }
-
-    // 6 & 7. Parent Relationship (Idempotent)
-    let parentLinked = false;
-    let parentId: string | null = null; // ID of the parent profile
-    
-    // Check if waParentNumber is provided in user profile
-    if (userData.waParentNumber) {
-      const parentProfileRes = await ParentService.getParentProfileByPhoneNumber(userData.waParentNumber);
-      if (parentProfileRes.isSuccess) {
-        parentId = parentProfileRes.getValue()!.id!;
-      }
-    }
-
-    if (parentId) {
-      const linkRes = await ParentService.linkStudent({
-        parentId: parentId,
-        studentId: studentUserId,
-        relationRole: 'Guardian', // Changed from 'parent' to a valid RelationRole
-        isPrimary: true,
+  async confirmReRegistration(tenantId: string, applicantId: string): Promise<Result<void>> {
+    try {
+      const resp = await fetch('/api/ppdb/confirm-reregistration', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ tenantId, applicantId }),
       });
-      if (linkRes.isSuccess) {
-        parentLinked = true;
-      } else if (linkRes.isFailure && linkRes.getError() !== ErrorCodes.VALIDATION_ERROR) {
-        // If it's a validation error, it means the link already exists (from duplicate protection)
-        // If it's a real error, fail the conversion.
-        await admissionAuditService.log(applicantId, 'CONVERSION_FAILED', actorId, `Gagal menghubungkan data orang tua`);
-        return fail('Gagal menghubungkan data orang tua.');
-      } else {
-        parentLinked = true; // Was already linked
+      const json = await resp.json().catch(() => null);
+      if (!resp.ok || !json?.success) {
+        return fail(json?.error || 'Gagal mengonfirmasi daftar ulang.');
       }
+      return ok(undefined);
+    } catch (err: any) {
+      return fail(err?.message || 'Gagal menghubungi server untuk konfirmasi daftar ulang.');
+    }
+  }
+
+  async convertApplicantToStudent(
+    applicantId: string,
+    _actorId: string,
+    options?: { tenantId?: string; className?: string; autoCompleteReRegistration?: boolean }
+  ): Promise<Result<string>> {
+    let tenantId = String(options?.tenantId || '').trim();
+    if (!tenantId) {
+      const appRes = await applicantService.getById(applicantId);
+      tenantId = String(appRes?.tenantId || '').trim();
+    }
+    if (!tenantId) {
+      return fail('Identitas sekolah (tenantId) tidak ditemukan untuk pendaftar ini.');
     }
 
-    // Now that everything succeeded, we can safely mark it as completed
-    const finalRes = await usersService.updateResult(studentUserId, {
-      conversionCompleted: true,
+    const bulkRes = await this.convertApplicantsToStudents(tenantId, [applicantId], {
+      className: options?.className,
+      autoCompleteReRegistration: options?.autoCompleteReRegistration,
     });
+    if (bulkRes.isFailure) return fail(bulkRes.getError()!);
+    const val = bulkRes.getValue()!;
+    return ok(val.studentUid || val.results[0]?.studentUid || applicantId);
+  }
 
-    if (finalRes.isFailure) {
-       await admissionAuditService.log(applicantId, 'CONVERSION_FAILED', actorId, `Gagal meresmikan konversi`);
-       return fail('Gagal meresmikan konversi. Silakan coba lagi.');
-    }
-
-    // 8. Audit Trail
-    await admissionAuditService.log(
-      applicantId, 
-      'CONVERSION_COMPLETED', 
-      actorId, 
-      `Calon siswa berhasil dikonversi menjadi siswa. Parent linked: ${parentLinked}`
-    );
-
-    // 9. Notification
-    await enqueueNotification({
-      userId: studentUserId,
-      category: 'system',
-      channels: ['in_app'],
-      priority: 'high',
-      payload: {
-        title: 'Selamat Datang di EduOS',
-        body: 'Proses konversi data Anda telah selesai. Anda sekarang resmi menjadi Siswa Aktif.',
+  async convertApplicantsToStudents(
+    tenantId: string,
+    applicantIds: string[],
+    options?: { className?: string; autoCompleteReRegistration?: boolean }
+  ): Promise<Result<BulkConvertResult>> {
+    try {
+      const resp = await fetch('/api/ppdb/convert-to-student', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          tenantId,
+          applicantIds,
+          className: options?.className || '',
+          autoCompleteReRegistration: Boolean(options?.autoCompleteReRegistration),
+        }),
+      });
+      const json = await resp.json().catch(() => null);
+      if (!resp.ok || !json?.success) {
+        return fail(json?.error || 'Gagal mengonversi pendaftar menjadi siswa.');
       }
-    });
-
-    if (parentId && parentLinked) {
-      const parentProf = (await ParentService.getParentProfileByPhoneNumber(userData.waParentNumber!)).getValue();
-      if (parentProf && parentProf.userId) {
-        await enqueueNotification({
-          userId: parentProf.userId, // notification needs the users.uid
-          category: 'system',
-          channels: ['in_app'],
-          priority: 'high',
-          payload: {
-            title: 'Akses Orang Tua EduOS',
-            body: `Data anak Anda (${appRes.fullName}) telah terhubung dengan akun Anda.`,
-          }
-        });
-      }
+      return ok({
+        convertedCount: Number(json.convertedCount || 0),
+        skippedCount: Number(json.skippedCount || 0),
+        failedCount: Number(json.failedCount || 0),
+        studentUid: json.studentUid,
+        results: Array.isArray(json.results) ? json.results : [],
+      });
+    } catch (err: any) {
+      return fail(err?.message || 'Gagal menghubungi server untuk konversi siswa.');
     }
+  }
 
-    return ok(studentUserId);
+  async withdrawApplicant(params: {
+    tenantId: string;
+    applicantId: string;
+    reason: string;
+    studentDataAction: 'delete' | 'deactivate';
+  }): Promise<Result<{ studentAction: string; voidedVoucher: boolean }>> {
+    try {
+      const resp = await fetch('/api/ppdb/withdraw', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(params),
+      });
+      const json = await resp.json().catch(() => null);
+      if (!resp.ok || !json?.success) {
+        return fail(json?.error || 'Gagal memproses pembatalan / pengunduran diri.');
+      }
+      return ok({
+        studentAction: String(json.studentAction || 'none'),
+        voidedVoucher: Boolean(json.voidedVoucher),
+      });
+    } catch (err: any) {
+      return fail(err?.message || 'Gagal menghubungi server untuk pembatalan pendaftar.');
+    }
+  }
+
+  async deleteApplicant(tenantId: string, applicantId: string): Promise<Result<void>> {
+    try {
+      const resp = await fetch('/api/ppdb/delete-applicant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ tenantId, applicantId }),
+      });
+      const json = await resp.json().catch(() => null);
+      if (!resp.ok || !json?.success) {
+        return fail(json?.error || 'Gagal menghapus data pendaftar.');
+      }
+      return ok(undefined);
+    } catch (err: any) {
+      return fail(err?.message || 'Gagal menghubungi server untuk penghapusan pendaftar.');
+    }
   }
 }
 

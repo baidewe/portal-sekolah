@@ -16,7 +16,12 @@ export type VerifyApplicantDTO = {
 export type SelectApplicantDTO = {
   status: ApplicantStatus.SELECTED | ApplicantStatus.NOT_SELECTED | ApplicantStatus.WAITLISTED;
   selectedBy: string;
+  adminNotes?: string;
   internalNotes?: string;
+  acceptanceMessage?: string;
+  voucherCode?: string;
+  voucherTitle?: string;
+  voucherExpiresAt?: number | null;
 };
 
 export type PublishResultDTO = {

@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import { RowDataPacket, PoolConnection } from 'mysql2/promise';
 import { getDbPool } from './db';
 import { getSessionUser, SessionUser } from './auth';
+import { handleDocumentWriteNotificationTrigger } from './pushService';
 
 // Collections that unauthenticated visitors may read (public website, PPDB landing, domain lookup)
 const PUBLIC_READ_COLLECTIONS = new Set([
@@ -410,7 +411,8 @@ async function enforceCollectionWriteRBAC(
   collectionPath: string,
   docId: string | null,
   incomingData: Record<string, any> | null,
-  existingObj: Record<string, any> | null
+  existingObj: Record<string, any> | null,
+  precomputedRoles?: EffectiveUserRoles
 ): Promise<{ allowed: boolean; status?: number; error?: string }> {
   if (!user) {
     if (action === 'create' && PUBLIC_CREATE_COLLECTIONS.has(collectionPath)) {
@@ -419,7 +421,7 @@ async function enforceCollectionWriteRBAC(
     return { allowed: false, status: 401, error: 'Autentikasi diperlukan untuk mengubah data.' };
   }
 
-  const eff = await getUserEffectiveRoles(poolOrConn, user);
+  const eff = precomputedRoles || (await getUserEffectiveRoles(poolOrConn, user));
 
   // 1. Curriculum & Academic Core Collections: strictly curriculum / admin / super_admin / platform
   if (CURRICULUM_ADMIN_WRITE_COLLECTIONS.has(collectionPath)) {
@@ -737,6 +739,70 @@ async function enforceCollectionWriteRBAC(
     };
   }
 
+  // 2e. PPDB Tenant Settings Governance (ppdb_settings)
+  // Strictly scoped to active PPDB/Admin/TU staff of the matching tenantId (docId) or Platform Staff.
+  if (collectionPath === 'ppdb_settings') {
+    if (eff.isPlatformStaff) {
+      return { allowed: true };
+    }
+    const targetTenantId = String(docId || incomingData?.tenantId || existingObj?.tenantId || '').trim();
+    if (!targetTenantId) {
+      return { allowed: false, status: 400, error: 'Identitas sekolah (tenantId) wajib disertakan untuk pengaturan PPDB.' };
+    }
+    const allowedPpdbRoles = new Set(['super_admin', 'school_admin', 'admin', 'tu', 'admission_staff']);
+    let authorizedForTenant = false;
+
+    const [uRows] = await poolOrConn.query(
+      `SELECT data FROM app_documents WHERE collection_path = 'users' AND doc_id = ? LIMIT 1`,
+      [user.uid]
+    );
+    if (Array.isArray(uRows) && uRows.length > 0) {
+      try {
+        const u = JSON.parse(uRows[0].data);
+        const uStatus = String(u?.status || 'ACTIVE').toUpperCase();
+        if (String(u?.tenantId || '') === targetTenantId && uStatus !== 'SUSPENDED' && uStatus !== 'BLOCKED') {
+          const uRoles = [u.role, ...(Array.isArray(u.additionalRoles) ? u.additionalRoles : [])].map((r) => String(r || ''));
+          if (uRoles.some((r) => allowedPpdbRoles.has(r))) {
+            authorizedForTenant = true;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    if (!authorizedForTenant) {
+      const [mRows] = await poolOrConn.query(
+        `SELECT data FROM app_documents WHERE collection_path = 'tenant_memberships' AND tenant_id = ?`,
+        [targetTenantId]
+      );
+      for (const row of Array.isArray(mRows) ? mRows : []) {
+        try {
+          const m = JSON.parse(row.data);
+          const isMatch = m.userId === user.uid || String(m.email || '').toLowerCase() === user.email.toLowerCase();
+          if (isMatch && String(m.status || '').toUpperCase() === 'ACTIVE') {
+            const mRoles = [m.role, ...(Array.isArray(m.roles) ? m.roles : [])].map((r) => String(r || ''));
+            if (mRoles.some((r) => allowedPpdbRoles.has(r))) {
+              authorizedForTenant = true;
+              break;
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    if (!authorizedForTenant) {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'Akses ditolak (RBAC): Hanya Panitia PPDB / TU / Admin sekolah terkait yang dapat mengubah pengaturan PPDB.',
+      };
+    }
+    return { allowed: true };
+  }
+
   // 3. Users collection anti-privilege-escalation guard
   if (collectionPath === 'users') {
     const patch = incomingData || {};
@@ -1041,6 +1107,17 @@ export function createFirestoreRouter(): Router {
         [collectionPath, docId, tenantId, JSON.stringify(finalData), now, now]
       );
 
+      if (user) {
+        void handleDocumentWriteNotificationTrigger({
+          collectionPath,
+          docId,
+          action: existingObj ? 'write' : 'create',
+          finalData,
+          previousData: existingObj,
+          actorUid: user.uid,
+        }).catch((e) => console.warn('[push] set-doc trigger warning:', e?.message || e));
+      }
+
       res.json({ success: true, id: docId });
     } catch (error) {
       console.error('[db/set-doc] Error:', error);
@@ -1078,6 +1155,17 @@ export function createFirestoreRouter(): Router {
          VALUES (?, ?, ?, ?, ?, ?)`,
         [collectionPath, docId, tenantId, JSON.stringify(finalData), now, now]
       );
+
+      if (user) {
+        void handleDocumentWriteNotificationTrigger({
+          collectionPath,
+          docId,
+          action: 'create',
+          finalData,
+          previousData: null,
+          actorUid: user.uid,
+        }).catch((e) => console.warn('[push] add-doc trigger warning:', e?.message || e));
+      }
 
       res.json({ success: true, id: docId });
     } catch (error) {
@@ -1132,6 +1220,17 @@ export function createFirestoreRouter(): Router {
         [tenantId, JSON.stringify(finalData), now, collectionPath, docId]
       );
 
+      if (user) {
+        void handleDocumentWriteNotificationTrigger({
+          collectionPath,
+          docId,
+          action: 'write',
+          finalData,
+          previousData: existingObj,
+          actorUid: user.uid,
+        }).catch((e) => console.warn('[push] update-doc trigger warning:', e?.message || e));
+      }
+
       res.json({ success: true, id: docId });
     } catch (error) {
       console.error('[db/update-doc] Error:', error);
@@ -1182,10 +1281,16 @@ export function createFirestoreRouter(): Router {
     if (!Array.isArray(operations)) {
       return res.status(400).json({ success: false, error: 'Invalid operations array' });
     }
+    if (operations.length > 5000) {
+      return res.status(400).json({ success: false, error: 'Jumlah operasi batch melebihi batas maksimum (5000).' });
+    }
 
     const user = getSessionUser(req);
     if (!user) {
       return res.status(401).json({ success: false, error: 'Autentikasi diperlukan untuk batch write.' });
+    }
+    if (operations.length === 0) {
+      return res.json({ success: true, count: 0 });
     }
 
     const pool = getDbPool();
@@ -1195,23 +1300,40 @@ export function createFirestoreRouter(): Router {
       conn = await pool.getConnection();
       await conn.beginTransaction();
       const now = Date.now();
+      // Cache caller roles across ops in the same atomic batch, invalidating if a role-bearing doc is mutated
+      let cachedRoles: EffectiveUserRoles | null = null;
 
       for (const op of operations) {
         const { type, collectionPath, docId, data, merge = false } = op || {};
         if (!isValidCollectionPath(collectionPath) || !isValidDocId(docId)) {
-          throw new Error('Invalid batch operation target');
+          const err: any = new Error('Invalid batch operation target');
+          err.httpStatus = 400;
+          throw err;
         }
         const actionType = type === 'delete' ? 'delete' : 'write';
         const access = checkAccess(actionType, collectionPath, user);
         if (!access.allowed) {
-          throw new Error(access.error || 'Akses ditolak');
+          const err: any = new Error(access.error || 'Akses ditolak');
+          err.httpStatus = 403;
+          throw err;
         }
 
-        const [existingCheck] = await conn.query<RowDataPacket[]>(
-          'SELECT data FROM app_documents WHERE collection_path = ? AND doc_id = ? LIMIT 1',
-          [collectionPath, docId]
-        );
-        const existingForRbac = existingCheck.length > 0 ? JSON.parse(existingCheck[0].data) : null;
+        if (!cachedRoles) {
+          cachedRoles = await getUserEffectiveRoles(conn, user);
+        }
+
+        let existingForRbac: Record<string, any> | null = null;
+        let fetchedExisting = false;
+        // Skip redundant existing-row SELECT for pure curriculum-role collections (schedules, exam_schedules, etc.)
+        if (!CURRICULUM_ADMIN_WRITE_COLLECTIONS.has(collectionPath)) {
+          const [existingCheck] = await conn.query<RowDataPacket[]>(
+            'SELECT data FROM app_documents WHERE collection_path = ? AND doc_id = ? LIMIT 1',
+            [collectionPath, docId]
+          );
+          existingForRbac = existingCheck.length > 0 ? JSON.parse(existingCheck[0].data) : null;
+          fetchedExisting = true;
+        }
+
         const rbac = await enforceCollectionWriteRBAC(
           conn,
           user,
@@ -1219,20 +1341,26 @@ export function createFirestoreRouter(): Router {
           collectionPath,
           docId,
           data || null,
-          existingForRbac
+          existingForRbac,
+          cachedRoles
         );
         if (!rbac.allowed) {
-          throw new Error(rbac.error || 'Akses ditolak (RBAC)');
+          const err: any = new Error(rbac.error || 'Akses ditolak (RBAC)');
+          err.httpStatus = rbac.status || 403;
+          throw err;
         }
 
         if (type === 'set') {
           let finalData: Record<string, any>;
           if (merge) {
-            const [existing] = await conn.query<RowDataPacket[]>(
-              'SELECT data FROM app_documents WHERE collection_path = ? AND doc_id = ? LIMIT 1',
-              [collectionPath, docId]
-            );
-            const existingObj = existing.length > 0 ? JSON.parse(existing[0].data) : {};
+            let existingObj = existingForRbac || {};
+            if (!fetchedExisting) {
+              const [existing] = await conn.query<RowDataPacket[]>(
+                'SELECT data FROM app_documents WHERE collection_path = ? AND doc_id = ? LIMIT 1',
+                [collectionPath, docId]
+              );
+              existingObj = existing.length > 0 ? JSON.parse(existing[0].data) : {};
+            }
             finalData = applyMergeOrUpdate(existingObj, data || {}, false);
           } else {
             finalData = resolveSentinelsForCreate(data || {});
@@ -1248,11 +1376,14 @@ export function createFirestoreRouter(): Router {
             [collectionPath, docId, tenantId, JSON.stringify(finalData), now, now]
           );
         } else if (type === 'update') {
-          const [existing] = await conn.query<RowDataPacket[]>(
-            'SELECT data FROM app_documents WHERE collection_path = ? AND doc_id = ? LIMIT 1',
-            [collectionPath, docId]
-          );
-          const existingObj = existing.length > 0 ? JSON.parse(existing[0].data) : {};
+          let existingObj = existingForRbac || {};
+          if (!fetchedExisting) {
+            const [existing] = await conn.query<RowDataPacket[]>(
+              'SELECT data FROM app_documents WHERE collection_path = ? AND doc_id = ? LIMIT 1',
+              [collectionPath, docId]
+            );
+            existingObj = existing.length > 0 ? JSON.parse(existing[0].data) : {};
+          }
           const finalData = applyMergeOrUpdate(existingObj, data || {}, true);
           const tenantId = extractTenantId(finalData);
           await conn.query(
@@ -1270,6 +1401,10 @@ export function createFirestoreRouter(): Router {
             [collectionPath, docId]
           );
         }
+
+        if (collectionPath === 'tenant_memberships' || (collectionPath === 'users' && docId === user.uid)) {
+          cachedRoles = null;
+        }
       }
 
       await conn.commit();
@@ -1283,7 +1418,8 @@ export function createFirestoreRouter(): Router {
         }
       }
       console.error('[db/batch] Error:', error);
-      res.status(500).json({ success: false, error: error?.message || 'Gagal menjalankan batch write' });
+      const status = typeof error?.httpStatus === 'number' ? error.httpStatus : 500;
+      res.status(status).json({ success: false, error: error?.message || 'Gagal menjalankan batch write' });
     } finally {
       if (conn) conn.release();
     }

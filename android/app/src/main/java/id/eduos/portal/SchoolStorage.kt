@@ -1,7 +1,7 @@
 package id.eduos.portal
 
 import android.content.Context
-import android.net.Uri
+import java.net.URI
 
 class SchoolStorage(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -41,12 +41,23 @@ class SchoolStorage(context: Context) {
         return parsed
     }
 
+    fun getFcmToken(): String {
+        return prefs.getString(KEY_FCM_TOKEN, "")?.trim().orEmpty()
+    }
+
+    fun saveFcmToken(token: String) {
+        val cleaned = token.trim()
+        if (cleaned.isEmpty()) return
+        prefs.edit().putString(KEY_FCM_TOKEN, cleaned).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "eduos_portal_prefs"
         private const val KEY_ACTIVE_URL = "active_school_url"
         private const val KEY_RECENT_URLS = "recent_school_urls"
+        private const val KEY_FCM_TOKEN = "fcm_device_token"
 
-        fun normalizeSchoolUrl(rawInput: String): String? {
+        fun normalizeSchoolUrl(rawInput: String, preserveQuery: Boolean = false): String? {
             val cleaned = rawInput.trim().replace(" ", "")
             if (cleaned.isEmpty()) return null
 
@@ -57,7 +68,7 @@ class SchoolStorage(context: Context) {
             }
 
             val uri = try {
-                Uri.parse(withScheme)
+                URI(withScheme)
             } catch (_: Exception) {
                 return null
             }
@@ -71,14 +82,15 @@ class SchoolStorage(context: Context) {
                 return null
             }
 
-            val normalizedPath = uri.encodedPath?.trimEnd('/').orEmpty()
+            val normalizedPath = uri.rawPath?.trimEnd('/').orEmpty()
             val portSuffix = if (uri.port != -1) ":${uri.port}" else ""
-            return "$scheme://$host$portSuffix$normalizedPath"
+            val querySuffix = if (preserveQuery && !uri.rawQuery.isNullOrEmpty()) "?${uri.rawQuery}" else ""
+            return "$scheme://$host$portSuffix$normalizedPath$querySuffix"
         }
 
         fun extractOrigin(url: String): String? {
             val uri = try {
-                Uri.parse(url)
+                URI(url)
             } catch (_: Exception) {
                 return null
             }

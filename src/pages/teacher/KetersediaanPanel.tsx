@@ -1,7 +1,12 @@
 import { getCurriculumMasterResult, getTeacherProfileDataResult, updateTeacherProfileResult } from "../../domains/teacher/services";
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
-import { Clock, CheckCircle } from 'lucide-react';
+import { Clock, CheckCircle, Moon } from 'lucide-react';
+import {
+  resolveEffectiveBellConfig,
+  getPeriodClockRange,
+  type MasterBellConfigInput,
+} from '../../lib/bellScheduleUtils';
 
 export default function KetersediaanPanel() {
   const { profile } = useAuth();
@@ -12,52 +17,20 @@ export default function KetersediaanPanel() {
   const [isOpen, setIsOpen] = useState(false);
   const [daysPerWeek, setDaysPerWeek] = useState(5);
   const [periodsPerDay, setPeriodsPerDay] = useState(8);
-  const [startTime, setStartTime] = useState('07:00');
-  const [periodDuration, setPeriodDuration] = useState(45);
-  const [breakCount, setBreakCount] = useState(2);
-  const [breakDuration, setBreakDuration] = useState(15);
-  const [break1AfterPeriod, setBreak1AfterPeriod] = useState(4);
-  const [break2AfterPeriod, setBreak2AfterPeriod] = useState(6);
-  const [fridayStartTime, setFridayStartTime] = useState('07:00');
-  const [fridayPeriodDuration, setFridayPeriodDuration] = useState(35);
-  const [fridayBreakCount, setFridayBreakCount] = useState(2);
-  const [fridayBreakDuration, setFridayBreakDuration] = useState(15);
-  const [fridayBreak1AfterPeriod, setFridayBreak1AfterPeriod] = useState(4);
-  const [fridayBreak2AfterPeriod, setFridayBreak2AfterPeriod] = useState(6);
+  const [masterBellConfig, setMasterBellConfig] = useState<MasterBellConfigInput | null>(null);
   
   // Teacher data
   const [timeOff, setTimeOff] = useState<string[]>([]);
   
   const days = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'].slice(0, daysPerWeek);
 
-  const parseTime = (timeStr: string) => {
-    const [h, m] = (timeStr || '00:00').split(':').map(Number);
-    return (h || 0) * 60 + (m || 0);
-  };
+  const effectiveBell = resolveEffectiveBellConfig(masterBellConfig);
 
-  const formatTime = (totalMin: number) => {
-    const h = Math.floor((totalMin % 1440) / 60).toString().padStart(2, '0');
-    const m = (totalMin % 60).toString().padStart(2, '0');
-    return `${h}:${m}`;
-  };
-
-  const getTimeRange = (dayName: string, periodIdx: number) => {
-    const isFriday = dayName === 'Jumat';
-    let currentMinutes = isFriday ? parseTime(fridayStartTime || '07:00') : parseTime(startTime || '07:00');
-    const pDuration = isFriday ? (fridayPeriodDuration || 35) : (periodDuration || 45);
-    const bCount = isFriday ? (fridayBreakCount ?? breakCount ?? 0) : (breakCount || 0);
-    const bDuration = isFriday ? (fridayBreakDuration ?? breakDuration ?? 15) : (breakDuration || 15);
-
-    for (let i = 0; i < periodIdx; i++) {
-      currentMinutes += pDuration;
-      if (i === ((isFriday ? (fridayBreak1AfterPeriod ?? break1AfterPeriod) : break1AfterPeriod) - 1) && bCount >= 1) currentMinutes += bDuration;
-      if (i === ((isFriday ? (fridayBreak2AfterPeriod ?? break2AfterPeriod) : break2AfterPeriod) - 1) && bCount >= 2) currentMinutes += bDuration;
-    }
-    
-    const startStr = formatTime(currentMinutes);
-    const endStr = formatTime(currentMinutes + pDuration);
-    return `${startStr} - ${endStr}`;
-  };
+  const getTimeRange = (dayName: string, periodIdx: number) =>
+    getPeriodClockRange(effectiveBell.bell, {
+      isFriday: dayName === 'Jumat',
+      startPeriodIndex: periodIdx,
+    });
 
   useEffect(() => {
     const fetchData = async () => {
@@ -70,21 +43,12 @@ export default function KetersediaanPanel() {
 
         if (currRes.isSuccess) {
           const m = currRes.getValue();
-          setIsOpen(!!m.isTimeOffSubmissionOpen);
-          if (m.daysPerWeek) setDaysPerWeek(m.daysPerWeek);
-          if (m.periodsPerDay) setPeriodsPerDay(m.periodsPerDay);
-          if (m.startTime) setStartTime(m.startTime);
-          if (m.periodDuration) setPeriodDuration(m.periodDuration);
-          if (m.breakCount !== undefined) setBreakCount(m.breakCount);
-          if (m.breakDuration) setBreakDuration(m.breakDuration);
-          if (m.break1AfterPeriod) setBreak1AfterPeriod(m.break1AfterPeriod);
-          if (m.break2AfterPeriod) setBreak2AfterPeriod(m.break2AfterPeriod);
-          if (m.fridayStartTime) setFridayStartTime(m.fridayStartTime);
-          if (m.fridayPeriodDuration) setFridayPeriodDuration(m.fridayPeriodDuration);
-          if (m.fridayBreakCount !== undefined) setFridayBreakCount(m.fridayBreakCount);
-          if (m.fridayBreakDuration !== undefined) setFridayBreakDuration(m.fridayBreakDuration);
-          if (m.fridayBreak1AfterPeriod !== undefined) setFridayBreak1AfterPeriod(m.fridayBreak1AfterPeriod);
-          if (m.fridayBreak2AfterPeriod !== undefined) setFridayBreak2AfterPeriod(m.fridayBreak2AfterPeriod);
+          if (m) {
+            setIsOpen(!!m.isTimeOffSubmissionOpen);
+            if (m.daysPerWeek) setDaysPerWeek(m.daysPerWeek);
+            if (m.periodsPerDay) setPeriodsPerDay(m.periodsPerDay);
+            setMasterBellConfig(m);
+          }
         }
         
         if (userRes.isSuccess) {
@@ -138,6 +102,14 @@ export default function KetersediaanPanel() {
           <p className="text-gray-600 text-sm mt-1">
             Klik kotak pada grid di bawah ini untuk menandai waktu di mana Anda <strong>TIDAK BISA</strong> mengajar (Warna Merah = Diblokir).
           </p>
+          {effectiveBell.isSpecialActive && (
+            <div className="mt-2 inline-flex items-center gap-1.5 bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs px-3 py-1 rounded-lg font-semibold">
+              <Moon className="w-3.5 h-3.5 text-emerald-700" />
+              <span>
+                {effectiveBell.activeLabel} Aktif (Reguler {effectiveBell.bell.periodDuration} mnt/JP • Jumat {effectiveBell.bell.fridayPeriodDuration} mnt/JP)
+              </span>
+            </div>
+          )}
           {!isOpen && (
             <div className="mt-3 inline-block bg-yellow-100 border border-yellow-300 text-yellow-800 text-xs px-3 py-1.5 rounded-lg font-medium">
               Sesi pengisian saat ini ditutup. Anda hanya dapat melihat ketersediaan Anda.

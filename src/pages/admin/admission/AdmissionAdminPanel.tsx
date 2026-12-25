@@ -4,14 +4,16 @@ import ApplicantListTab from './ApplicantListTab';
 import SelectionConfigTab from './SelectionConfigTab';
 import AdminDashboardTab from './AdminDashboardTab';
 
-export default function AdmissionAdminPanel() {
+export default function AdmissionAdminPanel({ hideHeader = false }: { hideHeader?: boolean } = {}) {
   const [activeTab, setActiveTab] = useState<'dashboard' | 'list' | 'selection'>('dashboard');
 
   return (
     <div className="space-y-6">
-      <div className="flex justify-between items-center">
-        <h2 className="text-xl sm:text-2xl font-bold text-slate-800 tracking-tight">Dashboard PPDB (Panitia)</h2>
-      </div>
+      {!hideHeader && (
+        <div className="flex justify-between items-center">
+          <h2 className="text-xl sm:text-2xl font-bold text-slate-800 tracking-tight">Dashboard PPDB (Panitia)</h2>
+        </div>
+      )}
 
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
         <nav className="flex overflow-x-auto no-scrollbar border-b border-slate-200">

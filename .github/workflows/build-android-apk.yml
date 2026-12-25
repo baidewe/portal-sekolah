@@ -49,6 +49,21 @@ jobs:
             echo "No release keystore secret configured; signing with standard debug key for direct sideload testing."
           fi
 
+      - name: Decode optional Firebase google-services.json (for FCM Push Notifications)
+        env:
+          GOOGLE_SERVICES_SECRET: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_SECRET" ]; then
+            if echo "$GOOGLE_SERVICES_SECRET" | grep -q '"project_info"'; then
+              printf '%s' "$GOOGLE_SERVICES_SECRET" > android/app/google-services.json
+            else
+              printf '%s' "$GOOGLE_SERVICES_SECRET" | base64 --decode > android/app/google-services.json
+            fi
+            echo "Firebase google-services.json configured for FCM Push Notifications."
+          else
+            echo "ANDROID_GOOGLE_SERVICES_JSON secret not set; building APK with in-app notification fallback."
+          fi
+
       - name: Build Android APK
         working-directory: android
         env:
@@ -59,6 +74,8 @@ jobs:
           DEFAULT_URL="${{ github.event.inputs.default_school_url }}"
           APP_NAME="${{ github.event.inputs.app_display_name }}"
           if [ -z "$APP_NAME" ]; then APP_NAME="EduOS Sekolah"; fi
+
+          gradle testDebugUnitTest --no-daemon
 
           gradle assembleRelease \
             -PdefaultSchoolUrl="$DEFAULT_URL" \

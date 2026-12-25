@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { applicantService } from '../../domains/admission/services/ApplicantService';
+import { computeNextPpdbAcademicYear } from '../../domains/admission/ppdbUtils';
 import { Applicant } from '../../domains/admission/entities/Applicant';
 import { UpdateApplicantDTO } from '../../domains/admission/dto';
 import { AlertCircle, Save, Send, ChevronRight, ChevronLeft, CheckCircle } from 'lucide-react';
@@ -15,7 +16,7 @@ export default function RegistrationForm({ existingApplicant, onCancel, onSucces
   const { user } = useAuth();
   
   const [formData, setFormData] = useState<Partial<Applicant>>({
-    academicYear: existingApplicant?.academicYear || '2026/2027',
+    academicYear: existingApplicant?.academicYear || computeNextPpdbAcademicYear(),
     waveId: existingApplicant?.waveId || 'WAVE-1',
     applicantType: existingApplicant?.applicantType || 'REGULER',
     fullName: existingApplicant?.fullName || user?.displayName || '',

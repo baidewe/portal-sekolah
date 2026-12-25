@@ -98,6 +98,14 @@ export default function CurriculumKbPanel({ knownSubjects = [], isReadOnly = fal
   });
 
   const [nationalCatalog, setNationalCatalog] = useState<NationalCpEntry[]>([]);
+  const [activeRegulation, setActiveRegulation] = useState<{
+    regulationCode: string;
+    regulationTitle: string;
+    effectiveYear: string;
+    updatedAt?: number;
+    updatedBy?: string;
+    isBuiltin?: boolean;
+  } | null>(null);
   const [mandatoryModulRules, setMandatoryModulRules] = useState<string[]>([]);
   const [mandatoryRaportRules, setMandatoryRaportRules] = useState<string[]>([]);
 
@@ -134,6 +142,7 @@ export default function CurriculumKbPanel({ knownSubjects = [], isReadOnly = fal
             subjectAtpOverrides: Array.isArray(incoming.subjectAtpOverrides) ? incoming.subjectAtpOverrides : [],
           }));
           setNationalCatalog(Array.isArray(json.nationalCatalog) ? json.nationalCatalog : []);
+          if (json.activeRegulation) setActiveRegulation(json.activeRegulation);
           setMandatoryModulRules(Array.isArray(json.mandatoryModulAjarRules) ? json.mandatoryModulAjarRules : []);
           setMandatoryRaportRules(Array.isArray(json.mandatoryRaportRules) ? json.mandatoryRaportRules : []);
         } else {
@@ -527,7 +536,7 @@ export default function CurriculumKbPanel({ knownSubjects = [], isReadOnly = fal
         {/* List of saved overrides */}
         {kb.subjectAtpOverrides.length === 0 ? (
           <p className="text-sm text-gray-500 italic bg-gray-50/60 border border-dashed border-gray-200 rounded-xl p-4 text-center">
-            Belum ada ATP/CP khusus per mapel. AI tetap menggunakan Referensi CP Nasional BSKAP 046/H/KR/2025 (Tier-1) secara otomatis.
+            Belum ada ATP/CP khusus per mapel. AI tetap menggunakan Referensi CP Nasional aktif ({activeRegulation?.regulationCode || 'BSKAP 046/H/KR/2025'}) dari Platform secara otomatis.
           </p>
         ) : (
           <div className="divide-y divide-gray-100 border border-gray-200 rounded-xl overflow-hidden">
@@ -579,10 +588,10 @@ export default function CurriculumKbPanel({ knownSubjects = [], isReadOnly = fal
             <ShieldCheck className="w-5 h-5 text-indigo-600" />
             <div>
               <h3 className="font-bold text-gray-900">
-                3. Referensi CP Nasional Bawaan — BSKAP 046/H/KR/2025 &amp; Permendikdasmen 13/2025 (Tier-1, Read-Only)
+                3. Referensi CP Nasional Aktif — {activeRegulation?.regulationCode || 'BSKAP 046/H/KR/2025'} (Tier-1, Dikelola Platform)
               </h3>
               <p className="text-xs text-gray-500">
-                Menampilkan {filteredCatalog.length} mata pelajaran resmi jenjang <strong>{kb.schoolLevel}</strong> ({allowedPhases.map((p) => `Fase ${p}`).join(' & ')}) verbatim dari KepKa BSKAP 046/H/KR/2025.
+                Menampilkan {filteredCatalog.length} mata pelajaran resmi jenjang <strong>{kb.schoolLevel}</strong> ({allowedPhases.map((p) => `Fase ${p}`).join(' & ')}) dari {activeRegulation?.regulationTitle || 'KepKa BSKAP 046/H/KR/2025'}.
               </p>
             </div>
           </div>

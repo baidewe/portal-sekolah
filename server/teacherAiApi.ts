@@ -3,10 +3,13 @@ import { RowDataPacket } from 'mysql2';
 import { getDbPool } from './db';
 import { callTenantAI, resolveAuthenticatedTenant } from './aiGateway';
 import {
-  MANDATORY_MODUL_AJAR_RULES,
-  MANDATORY_RAPORT_ASSESSMENT_RULES,
+  ensureActiveRegulationLoaded,
   findNationalCpReference,
 } from './curriculumKnowledgeBase';
+import {
+  evaluateCpElementCoverage,
+  computeProportionalProtaGuidance,
+} from '../src/domains/curriculum/cpCoverageUtils';
 import {
   buildCurriculumGroundingBlock,
   aggregateRealStudentEvidence,
@@ -15,12 +18,21 @@ import {
 } from './curriculumRuleEngine';
 import {
   RppFormatMode,
+  PedagogicalStyleId,
   PedagogicalModelId,
   ClassroomFacilityMode,
   DifferentiationMode,
+  StructuredRppDocument,
+  INDONESIAN_EYD_GRAMMAR_RULE,
+  buildScienceNotationRule,
   buildRppSkillPrompt,
   validateAndNormalizeStructuredRpp,
 } from './rppSkillEngine';
+import {
+  buildSyncedLkpdPrompt,
+  validateAndNormalizeStructuredLkpd,
+} from './lkpdSkillEngine';
+import { sanitizeScienceText } from './scienceTextSanitizer';
 
 /**
  * Structured Pure-BYOK Teacher AI Endpoints (/api/ai/teacher/*)
@@ -154,6 +166,21 @@ export function createTeacherAiRouter(): Router {
         const ganjilTargetJp = Math.max(ganjilTargetM, Math.round(Number(ganjilJP || ganjilTargetM * 2)));
         const genapTargetJp = Math.max(genapTargetM, Math.round(Number(genapJP || genapTargetM * 2)));
 
+        const officialElements = grounding.nationalCp.matched ? grounding.nationalCp.elements : [];
+        const proportionalPlan = computeProportionalProtaGuidance({
+          ganjilJP: ganjilTargetJp,
+          genapJP: genapTargetJp,
+          ganjilMeetings: ganjilTargetM,
+          genapMeetings: genapTargetM,
+          officialElementsCount: officialElements.length,
+        });
+        const mandatoryElementsRule =
+          officialElements.length > 0
+            ? `2. WAJIB CAKUPAN 100% ELEMEN CP RESMI: Gabungan Bab Semester Ganjil + Semester Genap HARUS mencakup SEMUA ${officialElements.length} elemen resmi berikut tanpa terkecuali (${officialElements.map((el, i) => `${i + 1}. "${el}"`).join(', ')}). Setiap elemen WAJIB terwakili minimal 1 Bab dan field "cpElement" WAJIB menggunakan nama persis dari daftar tersebut.
+3. KEPATUHAN KETAT TEKS VERBATIM CP: Seluruh judul Bab dan Tujuan Pembelajaran (TP) HARUS diturunkan langsung dari Teks Verbatim CP Resmi di atas (dan/atau ATP Sekolah). DILARANG KERAS menyelipkan materi dari kurikulum lama (BSKAP 033/2022 atau K13) yang TIDAK tertulis pada Teks Verbatim CP Fase ${grounding.phaseInfo.phase} di atas, kecuali diminta secara eksplisit pada ATP Sekolah atau Catatan Guru.`
+            : `2. Seluruh judul Bab dan Tujuan Pembelajaran (TP) WAJIB selaras dengan CP Fase ${grounding.phaseInfo.phase} & ATP Sekolah.
+3. Hindari materi di luar lingkup Fase ${grounding.phaseInfo.phase} kecuali diminta pada ATP Sekolah atau Catatan Guru.`;
+
         const prompt = `Anda adalah ahli perancangan kurikulum pendidikan Indonesia yang ketat mengikuti regulasi resmi.
 
 ${grounding.groundingPromptText}
@@ -164,23 +191,24 @@ Buatkan ROADMAP PROTA (Program Tahunan — 1 Tahun Ajaran Penuh: Semester Ganjil
 - Kelas: ${String(className || '-').slice(0, 50)} (Fase ${grounding.phaseInfo.phase})
 - Tahun Ajaran: ${String(academicYearName || 'Aktif').slice(0, 40)}
 - Pola Jadwal Riil di Sekolah: ${String(schedulePatternLabel || 'Sesuai jadwal').slice(0, 100)}
-- KUOTA PERTEMUAN RIIL SEMESTER GANJIL (setelah dipotong libur & ujian kalender): TEPAT ${ganjilTargetM} Pertemuan (total ${ganjilTargetJp} JP)
-- KUOTA PERTEMUAN RIIL SEMESTER GENAP (setelah dipotong libur & ujian kalender): TEPAT ${genapTargetM} Pertemuan (total ${genapTargetJp} JP)
+- KUOTA PERTEMUAN RIIL SEMESTER GANJIL (setelah dipotong libur & ujian kalender): TEPAT ${ganjilTargetM} Pertemuan (total ${ganjilTargetJp} JP — ${proportionalPlan.ganjilSharePercent}% dari beban tahunan)
+- KUOTA PERTEMUAN RIIL SEMESTER GENAP (setelah dipotong libur & ujian kalender): TEPAT ${genapTargetM} Pertemuan (total ${genapTargetJp} JP — ${proportionalPlan.genapSharePercent}% dari beban tahunan)
 ${notes ? `- Catatan/Fokus Tambahan Guru: ${String(notes).slice(0, 300)}` : ''}
 
 ATURAN KETAT (WAJIB DIPATUHI):
-1. Bagi seluruh lingkup materi resmi kelas ${String(className || '-')} (BSKAP 046/H/KR/2025 & ATP Sekolah) ke dalam Semester Ganjil (3–5 Bab) dan Semester Genap (3–5 Bab) secara berurutan dari konsep dasar ke lanjutan. DILARANG mengulang Bab yang sama antara Ganjil dan Genap!
-2. Setiap Bab WAJIB dipecah menjadi 1 sampai 3 Tujuan Pembelajaran (TP) operasional yang mendukung Pembelajaran Mendalam (Memahami, Mengaplikasi, Merefleksi).
-3. Setiap TP WAJIB memiliki alokasi "meetings" berupa BILANGAN BULAT jumlah pertemuan tatap muka (minimal 1 pertemuan, misal 2 atau 3 pertemuan) — BUKAN angka JP pecahan.
-4. Sertakan ruang/TP untuk Asesmen Sumatif Lingkup Materi atau Proyek Kokurikuler bila relevan.
-5. JUMLAH total seluruh "meetings" pada array "ganjil" HARUS TEPAT ${ganjilTargetM}, dan total seluruh "meetings" pada array "genap" HARUS TEPAT ${genapTargetM}.
-6. Kembalikan HANYA JSON object murni tanpa teks pembuka/penutup dan tanpa markdown \`\`\`json.
+1. ${proportionalPlan.promptDirective} DILARANG mengulang Bab yang sama antara Ganjil dan Genap!
+${mandatoryElementsRule}
+4. Setiap Bab WAJIB dipecah menjadi 1 sampai 3 Tujuan Pembelajaran (TP) operasional yang mendukung Pembelajaran Mendalam (Memahami, Mengaplikasi, Merefleksi).
+5. Setiap TP WAJIB memiliki alokasi "meetings" berupa BILANGAN BULAT jumlah pertemuan tatap muka (minimal 1 pertemuan, misal 2 atau 3 pertemuan) — BUKAN angka JP pecahan.
+6. Sertakan ruang/TP untuk Asesmen Sumatif Lingkup Materi atau Proyek Kokurikuler bila relevan.
+7. JUMLAH total seluruh "meetings" pada array "ganjil" HARUS TEPAT ${ganjilTargetM}, dan total seluruh "meetings" pada array "genap" HARUS TEPAT ${genapTargetM}.
+8. Kembalikan HANYA JSON object murni tanpa teks pembuka/penutup dan tanpa markdown \`\`\`json.
 Format wajib:
 {
   "ganjil": [
     {
       "title": "Bab 1: ...",
-      "cpElement": "${standardTerm} terkait",
+      "cpElement": "${officialElements[0] || `${standardTerm} terkait`}",
       "tps": [
         { "code": "TP 1.1", "description": "Peserta didik mampu ...", "meetings": 2 },
         { "code": "TP 1.2", "description": "Peserta didik mampu ...", "meetings": 3 }
@@ -189,10 +217,10 @@ Format wajib:
   ],
   "genap": [
     {
-      "title": "Bab 5: ...",
-      "cpElement": "${standardTerm} terkait",
+      "title": "Bab 4: ...",
+      "cpElement": "${officialElements[officialElements.length - 1] || `${standardTerm} terkait`}",
       "tps": [
-        { "code": "TP 5.1", "description": "Peserta didik mampu ...", "meetings": 3 }
+        { "code": "TP 4.1", "description": "Peserta didik mampu ...", "meetings": 3 }
       ]
     }
   ]
@@ -233,6 +261,11 @@ Format wajib:
           return res.status(500).json({ success: false, error: 'AI tidak menghasilkan daftar Bab & TP. Coba ulangi.' });
         }
 
+        const cpCoverage = evaluateCpElementCoverage(
+          grounding.nationalCp.matched ? grounding.nationalCp.elements : [],
+          [...ganjilChapters, ...genapChapters]
+        );
+
         return res.json({
           success: true,
           scope: 'annual',
@@ -242,6 +275,14 @@ Format wajib:
           keySource: aiRes.keySource,
           grounding: grounding.groundingMeta,
           cpElements: grounding.nationalCp.elements,
+          cpCoverage,
+          proportionalPlan: {
+            ganjilSharePercent: proportionalPlan.ganjilSharePercent,
+            genapSharePercent: proportionalPlan.genapSharePercent,
+            balanceMode: proportionalPlan.balanceMode,
+            ganjilBabRange: `${proportionalPlan.ganjilBabMin}-${proportionalPlan.ganjilBabMax}`,
+            genapBabRange: `${proportionalPlan.genapBabMin}-${proportionalPlan.genapBabMax}`,
+          },
         });
       }
 
@@ -392,7 +433,8 @@ Format:
 3. Contoh Penerapan Nyata di Kehidupan Sehari-hari
 4. 3 Pertanyaan Pemantik Diskusi Kelas & Latihan Refleksi Singkat.`;
       } else {
-        const wajibRules = MANDATORY_MODUL_AJAR_RULES.map((r, i) => `${i + 1}. ${r}`).join('\n');
+        const activeRegForModul = await ensureActiveRegulationLoaded();
+        const wajibRules = activeRegForModul.mandatoryModulAjarRules.map((r, i) => `${i + 1}. ${r}`).join('\n');
         specificInstructions = isK13
           ? `Susun RPP (Rencana Pelaksanaan Pembelajaran) Kurikulum 2013 yang lengkap dan praktis, memuat:
 1. Identitas RPP (Mapel, Kelas ${className || '-'}, Pertemuan ke-${pertemuan || 1}, Alokasi ${defaultDuration} menit)
@@ -419,7 +461,9 @@ ${promesContext}
 INSTRUKSI STRUKTUR WAJIB:
 ${specificInstructions}
 
-Gunakan Bahasa Indonesia yang rapi, terstruktur, akurat sesuai jenjang ${grounding.schoolKb.schoolLevel}, dan langsung siap dipakai guru di kelas.`;
+${INDONESIAN_EYD_GRAMMAR_RULE}${buildScienceNotationRule(String(subject))}
+
+Gunakan Bahasa Indonesia baku sesuai EYD V yang rapi, terstruktur, akurat secara ilmiah sesuai jenjang ${grounding.schoolKb.schoolLevel}, dan langsung siap dipakai guru di kelas.`;
 
       const aiRes = await callTenantAI(req, {
         tenantId: tenantCtx.tenantId,
@@ -435,7 +479,7 @@ Gunakan Bahasa Indonesia yang rapi, terstruktur, akurat sesuai jenjang ${groundi
 
       return res.json({
         success: true,
-        draft: String(aiRes.response?.text || '').trim(),
+        draft: sanitizeScienceText(String(aiRes.response?.text || '').trim()),
         model: aiRes.model,
         keySource: aiRes.keySource,
         grounding: grounding.groundingMeta,
@@ -462,6 +506,7 @@ Gunakan Bahasa Indonesia yang rapi, terstruktur, akurat sesuai jenjang ${groundi
         semester,
         academicYear,
         format,
+        pedagogicalStyle,
         pedagogicalModel,
         classroomMode,
         differentiationMode,
@@ -532,7 +577,18 @@ Gunakan Bahasa Indonesia yang rapi, terstruktur, akurat sesuai jenjang ${groundi
       }
 
       const safeFormat: RppFormatMode = format === 'rpp_ringkas' ? 'rpp_ringkas' : 'rpm_deep_learning';
-      const validModels: PedagogicalModelId[] = ['pbl', 'pjbl', 'discovery', 'praktikum', 'kolaboratif'];
+      const safeStyle: PedagogicalStyleId =
+        pedagogicalStyle === 'ppa_standard' ? 'ppa_standard' : 'gasing_bbl_dl';
+      const validModels: PedagogicalModelId[] = [
+        'pbl',
+        'pjbl',
+        'discovery',
+        'praktikum',
+        'kolaboratif',
+        'ctl_stem',
+        'game_based',
+        'genre_based',
+      ];
       const safeModel: PedagogicalModelId = validModels.includes(pedagogicalModel) ? pedagogicalModel : 'pbl';
       const validFacilities: ClassroomFacilityMode[] = ['offline_papan', 'proyektor_digital', 'lab_praktik'];
       const safeFacility: ClassroomFacilityMode = validFacilities.includes(classroomMode)
@@ -561,6 +617,7 @@ Gunakan Bahasa Indonesia yang rapi, terstruktur, akurat sesuai jenjang ${groundi
         jpMinutes: grounding.phaseInfo.jpMinutes,
         kktp: grounding.groundingMeta.kktp,
         format: safeFormat,
+        pedagogicalStyle: safeStyle,
         pedagogicalModel: safeModel,
         classroomMode: safeFacility,
         differentiationMode: safeDiff,
@@ -625,6 +682,93 @@ Gunakan Bahasa Indonesia yang rapi, terstruktur, akurat sesuai jenjang ${groundi
       return res.status(500).json({
         success: false,
         error: 'Terjadi kesalahan saat menyusun Perencanaan Pembelajaran Mendalam.',
+      });
+    }
+  });
+
+  /**
+   * 2c. Synced LKPD Specialist Skill Engine (1-to-1 Paired with Structured RPP via STAGE_1..STAGE_5)
+   *     Generates student-ready LKPD (without answer key) + Teacher Answer Key & 4-Level Rubric,
+   *     enforcing EYD V Indonesian grammar and zero-error Math/Physics/Chemistry/Biology equations.
+   */
+  router.post('/generate-lkpd-synced', async (req: Request, res: Response) => {
+    try {
+      const { tenantId, rpp, teacherNotes } = req.body || {};
+
+      if (!rpp || typeof rpp !== 'object' || !rpp.identitas?.mataPelajaran) {
+        return res.status(400).json({
+          success: false,
+          error: 'Data RPP terstruktur wajib tersedia untuk menyusun LKPD tersinkron.',
+        });
+      }
+
+      const tenantCtx = await resolveAuthenticatedTenant(req, tenantId);
+      if (!tenantCtx.ok || !tenantCtx.tenantId) {
+        return res.status(tenantCtx.status || 401).json({
+          success: false,
+          code: tenantCtx.code,
+          error: tenantCtx.error,
+        });
+      }
+
+      const typedRpp = rpp as StructuredRppDocument;
+      const prompt = buildSyncedLkpdPrompt(
+        typedRpp,
+        teacherNotes ? String(teacherNotes).trim().slice(0, 500) : undefined
+      );
+
+      const aiRes = await callTenantAI(req, {
+        tenantId: tenantCtx.tenantId,
+        feature: 'teacher_lkpd_synced',
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        config: {
+          responseMimeType: 'application/json',
+          temperature: 0.3,
+        },
+        fallbackErrorMessage: 'Gagal menyusun LKPD tersinkron dengan AI.',
+      });
+
+      if (!aiRes.ok) {
+        return res.status(aiRes.status || 500).json({
+          success: false,
+          code: aiRes.code,
+          error: aiRes.error,
+        });
+      }
+
+      const rawText = String(aiRes.response?.text || '').trim();
+      let parsed: any = {};
+      try {
+        const cleanedJson = rawText
+          .replace(/^```json\s*/i, '')
+          .replace(/^```\s*/i, '')
+          .replace(/\s*```$/i, '')
+          .trim();
+        parsed = JSON.parse(cleanedJson);
+      } catch {
+        const match = rawText.match(/\{[\s\S]*\}/);
+        if (match) {
+          try {
+            parsed = JSON.parse(match[0]);
+          } catch {
+            parsed = {};
+          }
+        }
+      }
+
+      const lkpd = validateAndNormalizeStructuredLkpd(parsed, typedRpp);
+
+      return res.json({
+        success: true,
+        lkpd,
+        model: aiRes.model,
+        keySource: aiRes.keySource,
+      });
+    } catch (err) {
+      console.error('[ai/teacher/generate-lkpd-synced] Error:', err);
+      return res.status(500).json({
+        success: false,
+        error: 'Terjadi kesalahan saat menyusun LKPD tersinkron.',
       });
     }
   });
@@ -721,7 +865,8 @@ Gunakan Bahasa Indonesia yang rapi, terstruktur, akurat sesuai jenjang ${groundi
               .join(' | ')
           : 'Tidak ada catatan kasus sebelumnya';
 
-      const assessmentRulesBlock = MANDATORY_RAPORT_ASSESSMENT_RULES.map((r, i) => `${i + 1}. ${r}`).join('\n');
+      const activeRegForRaport = await ensureActiveRegulationLoaded();
+      const assessmentRulesBlock = activeRegForRaport.mandatoryRaportRules.map((r, i) => `${i + 1}. ${r}`).join('\n');
       const isRaportMode = mode === 'raport';
 
       const prompt = isRaportMode

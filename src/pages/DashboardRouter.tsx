@@ -7,6 +7,7 @@ import StudentDashboard from './student/StudentDashboard';
 import TeacherDashboard from './teacher/TeacherDashboard';
 import CurriculumDashboard from './curriculum/CurriculumDashboard';
 import AdminDashboard from './admin/AdminDashboard';
+import AdmissionStaffDashboard from './admin/admission/AdmissionStaffDashboard';
 import SuperAdminDashboard from './superadmin/SuperAdminDashboard';
 import TUDashboard from './tu/TUDashboard';
 import BendaharaDashboard from './bendahara/BendaharaDashboard';
@@ -82,7 +83,7 @@ export default function DashboardRouter() {
       case 'admission_staff':
         return (
           <PermissionGuard key={dashboardIdentityKey} permission="dashboard:access" fallback={<div>Akses Ditolak</div>}>
-            <ModuleGuard moduleCode="admission"><AdminDashboard /></ModuleGuard>
+            <ModuleGuard moduleCode="admission"><AdmissionStaffDashboard /></ModuleGuard>
           </PermissionGuard>
         );
       case 'tu': 

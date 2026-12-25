@@ -63,4 +63,24 @@ export interface Applicant {
   reRegistrationStatus?: 'PENDING' | 'COMPLETED' | 'EXPIRED';
   reRegistrationDeadline?: number;
   reRegistrationPaymentStatus?: string; // e.g. 'paid', 'pending', 'waived'
+
+  // Acceptance custom message & single-use benefit voucher (1 coupon per accepted student)
+  acceptanceMessage?: string;
+  voucherCode?: string;
+  voucherTitle?: string;
+  voucherExpiresAt?: number | null;
+  voucherRedeemedAt?: number | null;
+  voucherRedeemedBy?: string;
+  voucherVoidedAt?: number | null;
+
+  // Conversion to active student tracking (supports both public & portal applicants)
+  convertedStudentUid?: string;
+  convertedAt?: number;
+  convertedBy?: string;
+  assignedClassName?: string;
+
+  // Withdrawal / cancellation audit metadata
+  withdrawnAt?: number;
+  withdrawnBy?: string;
+  withdrawnReason?: string;
 }

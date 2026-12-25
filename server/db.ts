@@ -381,4 +381,53 @@ export async function initDatabase(): Promise<void> {
       INDEX idx_lms_entitlements_book (tenant_id, book_id, status)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+
+  // Android Push + In-App Notification Center Tables (FCM HTTP v1 + Quiet Hours + Badge Counter)
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS user_device_tokens (
+      id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      user_uid VARCHAR(191) NOT NULL,
+      tenant_id VARCHAR(191) NOT NULL DEFAULT 'default',
+      fcm_token VARCHAR(512) NOT NULL,
+      platform VARCHAR(32) NOT NULL DEFAULT 'android',
+      app_version VARCHAR(40) NULL,
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL,
+      UNIQUE KEY uq_device_fcm_token (fcm_token(191)),
+      INDEX idx_device_user (user_uid),
+      INDEX idx_device_tenant_user (tenant_id, user_uid)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS user_notifications (
+      id VARCHAR(120) NOT NULL PRIMARY KEY,
+      tenant_id VARCHAR(191) NOT NULL DEFAULT 'default',
+      user_uid VARCHAR(191) NOT NULL,
+      category VARCHAR(48) NOT NULL DEFAULT 'system',
+      channel_tier VARCHAR(24) NOT NULL DEFAULT 'soft',
+      title VARCHAR(255) NOT NULL,
+      body TEXT NOT NULL,
+      deep_link VARCHAR(255) NULL,
+      data_json LONGTEXT NULL,
+      is_read TINYINT(1) NOT NULL DEFAULT 0,
+      read_at BIGINT NULL,
+      created_at BIGINT NOT NULL,
+      INDEX idx_user_notif_inbox (user_uid, is_read, created_at),
+      INDEX idx_user_notif_tenant (tenant_id, user_uid, created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS user_notification_prefs (
+      user_uid VARCHAR(191) NOT NULL PRIMARY KEY,
+      tenant_id VARCHAR(191) NOT NULL DEFAULT 'default',
+      quiet_enabled TINYINT(1) NOT NULL DEFAULT 1,
+      quiet_start VARCHAR(5) NOT NULL DEFAULT '21:00',
+      quiet_end VARCHAR(5) NOT NULL DEFAULT '06:00',
+      sound_enabled TINYINT(1) NOT NULL DEFAULT 1,
+      tz_offset_minutes INT NOT NULL DEFAULT 420,
+      updated_at BIGINT NOT NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
 }
