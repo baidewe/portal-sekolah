@@ -6,7 +6,10 @@ import {
   ensureActiveRegulationLoaded,
   findNationalCpReference,
 } from './curriculumKnowledgeBase';
-import { evaluateCpElementCoverage } from '../src/domains/curriculum/cpCoverageUtils';
+import {
+  evaluateCpElementCoverage,
+  computeProportionalProtaGuidance,
+} from '../src/domains/curriculum/cpCoverageUtils';
 import {
   buildCurriculumGroundingBlock,
   aggregateRealStudentEvidence,
@@ -155,6 +158,13 @@ export function createTeacherAiRouter(): Router {
         const genapTargetJp = Math.max(genapTargetM, Math.round(Number(genapJP || genapTargetM * 2)));
 
         const officialElements = grounding.nationalCp.matched ? grounding.nationalCp.elements : [];
+        const proportionalPlan = computeProportionalProtaGuidance({
+          ganjilJP: ganjilTargetJp,
+          genapJP: genapTargetJp,
+          ganjilMeetings: ganjilTargetM,
+          genapMeetings: genapTargetM,
+          officialElementsCount: officialElements.length,
+        });
         const mandatoryElementsRule =
           officialElements.length > 0
             ? `2. WAJIB CAKUPAN 100% ELEMEN CP RESMI: Gabungan Bab Semester Ganjil + Semester Genap HARUS mencakup SEMUA ${officialElements.length} elemen resmi berikut tanpa terkecuali (${officialElements.map((el, i) => `${i + 1}. "${el}"`).join(', ')}). Setiap elemen WAJIB terwakili minimal 1 Bab dan field "cpElement" WAJIB menggunakan nama persis dari daftar tersebut.
@@ -172,12 +182,12 @@ Buatkan ROADMAP PROTA (Program Tahunan — 1 Tahun Ajaran Penuh: Semester Ganjil
 - Kelas: ${String(className || '-').slice(0, 50)} (Fase ${grounding.phaseInfo.phase})
 - Tahun Ajaran: ${String(academicYearName || 'Aktif').slice(0, 40)}
 - Pola Jadwal Riil di Sekolah: ${String(schedulePatternLabel || 'Sesuai jadwal').slice(0, 100)}
-- KUOTA PERTEMUAN RIIL SEMESTER GANJIL (setelah dipotong libur & ujian kalender): TEPAT ${ganjilTargetM} Pertemuan (total ${ganjilTargetJp} JP)
-- KUOTA PERTEMUAN RIIL SEMESTER GENAP (setelah dipotong libur & ujian kalender): TEPAT ${genapTargetM} Pertemuan (total ${genapTargetJp} JP)
+- KUOTA PERTEMUAN RIIL SEMESTER GANJIL (setelah dipotong libur & ujian kalender): TEPAT ${ganjilTargetM} Pertemuan (total ${ganjilTargetJp} JP — ${proportionalPlan.ganjilSharePercent}% dari beban tahunan)
+- KUOTA PERTEMUAN RIIL SEMESTER GENAP (setelah dipotong libur & ujian kalender): TEPAT ${genapTargetM} Pertemuan (total ${genapTargetJp} JP — ${proportionalPlan.genapSharePercent}% dari beban tahunan)
 ${notes ? `- Catatan/Fokus Tambahan Guru: ${String(notes).slice(0, 300)}` : ''}
 
 ATURAN KETAT (WAJIB DIPATUHI):
-1. Bagi seluruh lingkup materi resmi kelas ${String(className || '-')} (sesuai Teks Verbatim CP di atas & ATP Sekolah) ke dalam Semester Ganjil (2–5 Bab) dan Semester Genap (2–5 Bab) secara berurutan dari konsep dasar ke lanjutan. DILARANG mengulang Bab yang sama antara Ganjil dan Genap!
+1. ${proportionalPlan.promptDirective} DILARANG mengulang Bab yang sama antara Ganjil dan Genap!
 ${mandatoryElementsRule}
 4. Setiap Bab WAJIB dipecah menjadi 1 sampai 3 Tujuan Pembelajaran (TP) operasional yang mendukung Pembelajaran Mendalam (Memahami, Mengaplikasi, Merefleksi).
 5. Setiap TP WAJIB memiliki alokasi "meetings" berupa BILANGAN BULAT jumlah pertemuan tatap muka (minimal 1 pertemuan, misal 2 atau 3 pertemuan) — BUKAN angka JP pecahan.
@@ -257,6 +267,13 @@ Format wajib:
           grounding: grounding.groundingMeta,
           cpElements: grounding.nationalCp.elements,
           cpCoverage,
+          proportionalPlan: {
+            ganjilSharePercent: proportionalPlan.ganjilSharePercent,
+            genapSharePercent: proportionalPlan.genapSharePercent,
+            balanceMode: proportionalPlan.balanceMode,
+            ganjilBabRange: `${proportionalPlan.ganjilBabMin}-${proportionalPlan.ganjilBabMax}`,
+            genapBabRange: `${proportionalPlan.genapBabMin}-${proportionalPlan.genapBabMax}`,
+          },
         });
       }
 

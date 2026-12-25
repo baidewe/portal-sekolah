@@ -4,7 +4,10 @@ import {
   findNationalCpReference,
   normalizeSubjectNameForMatch,
 } from './curriculumKnowledgeBase';
-import { evaluateCpElementCoverage } from '../src/domains/curriculum/cpCoverageUtils';
+import {
+  evaluateCpElementCoverage,
+  computeProportionalProtaGuidance,
+} from '../src/domains/curriculum/cpCoverageUtils';
 
 test('normalizeSubjectNameForMatch normalizes dots, slashes, and extra spaces', () => {
   assert.equal(normalizeSubjectNameForMatch('MAT. WAJIB'), 'mat wajib');
@@ -65,4 +68,43 @@ test('evaluateCpElementCoverage detects missing Analisis Data dan Peluang and co
   assert.equal(complete.coveredElements.length, 4);
   assert.deepEqual(complete.missingElements, []);
   assert.equal(complete.coveragePercent, 100);
+});
+
+test('computeProportionalProtaGuidance allocates more chapters to heavier semester when gap >= 10%', () => {
+  // Ganjil 62% (42 JP / 21 meetings) vs Genap 38% (26 JP / 13 meetings)
+  const ganjilHeavy = computeProportionalProtaGuidance({
+    ganjilJP: 42,
+    genapJP: 26,
+    ganjilMeetings: 21,
+    genapMeetings: 13,
+    officialElementsCount: 4,
+  });
+  assert.equal(ganjilHeavy.balanceMode, 'ganjil_heavier');
+  assert.equal(ganjilHeavy.ganjilSharePercent, 62);
+  assert.equal(ganjilHeavy.genapSharePercent, 38);
+  assert.ok(ganjilHeavy.ganjilBabMax > ganjilHeavy.genapBabMax);
+  assert.match(ganjilHeavy.promptDirective, /Semester Ganjil memiliki porsi waktu LEBIH BESAR/i);
+
+  // Genap 60% vs Ganjil 40%
+  const genapHeavy = computeProportionalProtaGuidance({
+    ganjilJP: 24,
+    genapJP: 36,
+    ganjilMeetings: 12,
+    genapMeetings: 18,
+    officialElementsCount: 4,
+  });
+  assert.equal(genapHeavy.balanceMode, 'genap_heavier');
+  assert.ok(genapHeavy.genapBabMax > genapHeavy.ganjilBabMax);
+  assert.match(genapHeavy.promptDirective, /Semester Genap memiliki porsi waktu LEBIH BESAR/i);
+
+  // Balanced 52% vs 48%
+  const balanced = computeProportionalProtaGuidance({
+    ganjilJP: 34,
+    genapJP: 32,
+    ganjilMeetings: 17,
+    genapMeetings: 16,
+    officialElementsCount: 4,
+  });
+  assert.equal(balanced.balanceMode, 'balanced');
+  assert.match(balanced.promptDirective, /relatif berimbang/i);
 });
