@@ -32,7 +32,11 @@ import {
   buildSyncedLkpdPrompt,
   validateAndNormalizeStructuredLkpd,
 } from './lkpdSkillEngine';
-import { sanitizeScienceText } from './scienceTextSanitizer';
+import { buildPpa2025ProtaPromesRuleBlock } from './ppa2025RuleBase';
+import {
+  deepSanitizeScienceObject,
+  sanitizeScienceText,
+} from './scienceTextSanitizer';
 
 /**
  * Structured Pure-BYOK Teacher AI Endpoints (/api/ai/teacher/*)
@@ -97,6 +101,10 @@ export function createTeacherAiRouter(): Router {
 
       const isK13 = grounding.schoolKb.curriculumFramework === 'K13';
       const standardTerm = isK13 ? 'Kompetensi Dasar (KD)' : 'Elemen Capaian Pembelajaran (CP)';
+      const protaPpaRulesBlock = buildPpa2025ProtaPromesRuleBlock(
+        String(subject),
+        grounding.phaseInfo.phase
+      );
 
       // Helper to normalize & deterministically balance chapters+TPs to exact integer targetMeetings
       const normalizeSemesterChapters = (
@@ -202,6 +210,9 @@ ${mandatoryElementsRule}
 5. Setiap TP WAJIB memiliki alokasi "meetings" berupa BILANGAN BULAT jumlah pertemuan tatap muka (minimal 1 pertemuan, misal 2 atau 3 pertemuan) — BUKAN angka JP pecahan.
 6. Sertakan ruang/TP untuk Asesmen Sumatif Lingkup Materi atau Proyek Kokurikuler bila relevan.
 7. JUMLAH total seluruh "meetings" pada array "ganjil" HARUS TEPAT ${ganjilTargetM}, dan total seluruh "meetings" pada array "genap" HARUS TEPAT ${genapTargetM}.
+
+${protaPpaRulesBlock}
+
 8. Kembalikan HANYA JSON object murni tanpa teks pembuka/penutup dan tanpa markdown \`\`\`json.
 Format wajib:
 {
@@ -249,12 +260,16 @@ Format wajib:
           return res.status(500).json({ success: false, error: 'Format jawaban AI tidak valid. Silakan coba lagi.' });
         }
 
-        const ganjilChapters = normalizeSemesterChapters(parsed?.ganjil || [], ganjilTargetM, 'ganjil', 1);
-        const genapChapters = normalizeSemesterChapters(
-          parsed?.genap || [],
-          genapTargetM,
-          'genap',
-          ganjilChapters.length + 1
+        const ganjilChapters = deepSanitizeScienceObject(
+          normalizeSemesterChapters(parsed?.ganjil || [], ganjilTargetM, 'ganjil', 1)
+        );
+        const genapChapters = deepSanitizeScienceObject(
+          normalizeSemesterChapters(
+            parsed?.genap || [],
+            genapTargetM,
+            'genap',
+            ganjilChapters.length + 1
+          )
         );
 
         if (ganjilChapters.length === 0 && genapChapters.length === 0) {
@@ -305,6 +320,9 @@ ATURAN KETAT:
 1. Buat 4 sampai 6 bab/materi sesuai CP BSKAP 046/H/KR/2025 / ATP Sekolah.
 2. JUMLAH total seluruh "targetJP" HARUS SAMA PERSIS dengan ${totalJP}.
 3. Sertakan field "cpElement" dan "tp" (Tujuan Pembelajaran operasional).
+
+${protaPpaRulesBlock}
+
 4. Kembalikan HANYA JSON array murni tanpa markdown.
 Format:
 [{"title": "Bab 1: ...", "targetJP": 8, "cpElement": "...", "tp": "Peserta didik mampu ..."}]`;
@@ -333,15 +351,17 @@ Format:
       }
 
       const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.materials) ? parsed.materials : [];
-      const cleaned = list
-        .filter((m: any) => m && m.title && Number(m.targetJP) > 0)
-        .map((m: any, idx: number) => ({
-          id: `ai_mat_${Date.now()}_${idx}`,
-          title: String(m.title).trim().slice(0, 180),
-          targetJP: Math.max(1, Math.round(Number(m.targetJP))),
-          cpElement: m.cpElement ? String(m.cpElement).trim().slice(0, 120) : undefined,
-          tp: m.tp ? String(m.tp).trim().slice(0, 420) : undefined,
-        }));
+      const cleaned = deepSanitizeScienceObject(
+        list
+          .filter((m: any) => m && m.title && Number(m.targetJP) > 0)
+          .map((m: any, idx: number) => ({
+            id: `ai_mat_${Date.now()}_${idx}`,
+            title: String(m.title).trim().slice(0, 180),
+            targetJP: Math.max(1, Math.round(Number(m.targetJP))),
+            cpElement: m.cpElement ? String(m.cpElement).trim().slice(0, 120) : undefined,
+            tp: m.tp ? String(m.tp).trim().slice(0, 420) : undefined,
+          }))
+      );
 
       if (cleaned.length === 0) {
         return res.status(500).json({ success: false, error: 'AI tidak menghasilkan daftar materi. Coba ulangi.' });

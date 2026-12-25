@@ -19,6 +19,7 @@ import {
   CANONICAL_SYNC_STAGES,
   BuildRppPromptInput,
 } from './rppSkillEngine';
+import { buildPpa2025ProtaPromesRuleBlock } from './ppa2025RuleBase';
 import {
   buildSyncedLkpdPrompt,
   validateAndNormalizeStructuredLkpd,
@@ -389,4 +390,24 @@ test('STEM Formatting v2.0-mipa: auto-fixes Unicode in LaTeX, Indonesian decimal
   assert.equal(cleaned.includes("`5'-AUG-CGA-UAA-3'`"), true);
   // Compiles with 0 KaTeX errors!
   assert.deepEqual(detectBrokenFormulaIssues(cleaned), []);
+});
+
+test('Prota/Promes PPA 2025 Hal. 21-24 rule block embeds TP components, Table 3.3 ATP sequencing, Phase Calibration, Discipline hint, and EYD V', () => {
+  const matBlock = buildPpa2025ProtaPromesRuleBlock('MAT WAJIB', 'E');
+  assert.equal(matBlock.includes('PPA 2025 Hal. 21'), true);
+  assert.equal(matBlock.includes('Tabel 3.3 PPA 2025 Hal. 23'), true);
+  assert.equal(matBlock.includes('Konkret ke Abstrak'), true);
+  assert.equal(matBlock.includes('Hierarki'), true);
+  assert.equal(matBlock.includes('Fase E (SMA/MA/SMK)'), true);
+  assert.equal(matBlock.includes('Khusus Matematika'), true);
+  assert.equal(matBlock.includes('EYD V'), true);
+  // Macro Prota/Promes block must NOT bloat with micro RPP/LKPD stages
+  assert.equal(matBlock.includes('Tantangan 60 Detik'), false);
+
+  const bioBlock = buildPpa2025ProtaPromesRuleBlock('Biologi', 'F');
+  assert.equal(bioBlock.includes('struktur–fungsi'), true);
+  assert.equal(bioBlock.includes('*Genus spesies*'), true);
+
+  const langBlock = buildPpa2025ProtaPromesRuleBlock('BHS. INDONESIA', 'E');
+  assert.equal(langBlock.includes('tanpa memaksakan istilah rumus'), true);
 });
