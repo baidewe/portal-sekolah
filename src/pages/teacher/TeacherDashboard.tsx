@@ -38,8 +38,20 @@ import { isAcademicFrozen } from '../../domains/academic/freezeService';
 import { extractProtaTpOptions, computeStudentSubjectRaport } from '../../domains/academic/raportUtils';
 import {
   resolveSemesterKeyFromMaster,
+  formatSemesterDisplayName,
   extractProtaChapterOptions,
 } from '../../domains/academic/protaPromesTypes';
+import {
+  isDocInActiveAcademicYear,
+  isDocArchivedFromOtherYear,
+  filterTeacherDocsByArchiveScope,
+  extractArchivedYearOptions,
+  prepareStructuredRppForNewYear,
+  buildClonedDocForActiveYear,
+  type TeacherDocArchiveViewScope,
+  type TeacherDocRecord,
+  type TeacherDocSourceType,
+} from '../../domains/academic/teacherDocArchiveUtils';
 import { usePeriod } from '../../contexts/PeriodContext';
 import { useVirtualMode } from '../../contexts/VirtualModeContext';
 import SchoolNotReadyBanner from '../../components/onboarding/SchoolNotReadyBanner';
@@ -155,6 +167,8 @@ export default function TeacherDashboard() {
 
 function AbsensiPanel({ profile, frozen }: any) {
   const { activeTenant } = useTenant();
+  const { activeYear, viewingYear } = usePeriod();
+  const effectiveYearId = (viewingYear || activeYear)?.id || '';
   const { isVirtualMode, vSchedules } = useVirtualMode();
   const [absensiSubTab, setAbsensiSubTab] = useState<'form' | 'history'>('form');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -410,9 +424,10 @@ function AbsensiPanel({ profile, frozen }: any) {
       const scoped = (docRes.getValue() || [])
         .filter((d: any) => {
           const tenantOk = !d.tenantId || !activeTenant?.id || d.tenantId === activeTenant.id;
+          const yearOk = isDocInActiveAcademicYear(d, effectiveYearId || null);
           const clsOk = String(d.className || '').trim().toLowerCase() === normCls;
           const subjOk = String(d.subject || '').trim().toLowerCase() === normSubj;
-          return tenantOk && clsOk && subjOk;
+          return tenantOk && yearOk && clsOk && subjOk;
         })
         .map((d: any) => {
           const startP = Number(d.pertemuan) || 1;
@@ -1756,13 +1771,27 @@ Sistem Administrasi Sekolah 🚀`;
 }
 function MateriPanel({ profile, frozen }: any) {
   const { activeTenant } = useTenant();
-  const { activeSemester, viewingSemester } = usePeriod();
-  const activeSemKey = resolveSemesterKeyFromMaster((viewingSemester || activeSemester) as any);
+  const { activeYear, viewingYear, activeSemester, viewingSemester, isReadOnly } = usePeriod();
+  const effectiveYear = viewingYear || activeYear;
+  const effectiveSemester = viewingSemester || activeSemester;
+  const activeYearId = effectiveYear?.id || '';
+  const activeYearName = effectiveYear?.name || '';
+  const activeSemesterId = effectiveSemester?.id || '';
+  const activeSemKey = resolveSemesterKeyFromMaster(effectiveSemester as any);
+  const activeSemesterName =
+    formatSemesterDisplayName(effectiveSemester as any) ||
+    (activeSemKey === 'genap' ? 'Genap' : 'Ganjil');
+  const isPeriodLocked = Boolean(frozen || isReadOnly);
   const { isVirtualMode, vSchedules } = useVirtualMode();
   const [showForm, setShowForm] = useState(false);
-  const [documents, setDocuments] = useState<{ pertemuan: string; pertemuanAkhir?: string; jenis: string; judul: string; link: string; fileName?: string; fileUrl?: string; id: string; teacherId?: string; className?: string; subject?: string }[]>([]);
+  const [documents, setDocuments] = useState<TeacherDocRecord[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [isUploading, setIsUploading] = useState(false);
+  const [archiveScope, setArchiveScope] = useState<TeacherDocArchiveViewScope>('active');
+  const [archiveYearFilter, setArchiveYearFilter] = useState('');
+  const [cloningDocId, setCloningDocId] = useState<string | null>(null);
+  const [reusingFromDoc, setReusingFromDoc] = useState<{ id: string; academicYearName?: string } | null>(null);
+  const [pendingDocSourceType, setPendingDocSourceType] = useState<TeacherDocSourceType | null>(null);
 
   const [pertemuan, setPertemuan] = useState('1');
   const [pertemuanAkhir, setPertemuanAkhir] = useState('1');
@@ -1857,10 +1886,12 @@ function MateriPanel({ profile, frozen }: any) {
     const blob = new Blob([htmlString], { type: 'text/html' });
     const safeTitle = (docObj.judulRpp || judul || 'RPP').replace(/[^a-zA-Z0-9_\-]+/g, '_').slice(0, 48);
     const virtualFile = new File([blob], `RPP_DeepLearning_${safeTitle}.html`, { type: 'text/html' });
+    setStructuredRpp(docObj);
+    setPendingDocSourceType('ai_structured');
     setUploadMode('file');
     setSelectedFile(virtualFile);
     setShowRppModal(false);
-    alert('Dokumen RPP resmi ber-kop sekolah telah dilampirkan! Klik "Upload & Simpan" untuk menyimpan ke arsip RPP sekolah.');
+    alert('Dokumen RPP resmi ber-kop sekolah telah dilampirkan (beserta blueprint AI agar bisa direvisi lintas tahun)! Klik "Upload & Simpan" untuk menyimpan ke arsip RPP sekolah.');
   };
 
   const handleGenerateAiDraft = async () => {
@@ -1908,6 +1939,7 @@ function MateriPanel({ profile, frozen }: any) {
     const blob = new Blob([htmlContent], { type: 'text/html' });
     const safeTitle = (judul || jenis).replace(/[^a-zA-Z0-9_\-]+/g, '_').slice(0, 40);
     const virtualFile = new File([blob], `${jenis}_${safeTitle}_AI.html`, { type: 'text/html' });
+    setPendingDocSourceType('ai_draft');
     setUploadMode('file');
     setSelectedFile(virtualFile);
     alert('Draft AI telah dilampirkan sebagai file dokumen! Klik "Upload & Simpan" untuk menyimpan ke arsip sekolah.');
@@ -2077,9 +2109,45 @@ function MateriPanel({ profile, frozen }: any) {
 
       const parsedStart = Math.max(1, Number(pertemuan) || 1);
       const parsedEnd = Math.max(parsedStart, Number(pertemuanAkhir || pertemuan) || parsedStart);
+      const existingDoc = editingId ? documents.find((d) => d.id === editingId) : null;
 
-      const newDoc = {
-        id: editingId || `tdoc_${Date.now()}`,
+      const resolvedSourceType: TeacherDocSourceType =
+        pendingDocSourceType ||
+        existingDoc?.sourceType ||
+        (uploadMode === 'link' ? 'link' : 'upload');
+
+      const shouldPersistStructuredRpp =
+        Boolean(structuredRpp) &&
+        (pendingDocSourceType === 'ai_structured' || existingDoc?.sourceType === 'ai_structured');
+
+      const syncedStructuredRpp = shouldPersistStructuredRpp && structuredRpp
+        ? prepareStructuredRppForNewYear(structuredRpp, {
+            academicYearName: activeYearName || undefined,
+            semesterName: activeSemesterName || undefined,
+            className: selectedClass,
+            subject: finalSubject,
+          })
+        : existingDoc?.structuredRpp;
+
+      const persistedAiSetup =
+        shouldPersistStructuredRpp || pendingDocSourceType === 'ai_draft'
+          ? {
+              format: rppFormat,
+              pedagogicalModel: rppModel,
+              classroomMode: rppFacility,
+              differentiationMode: rppDiff,
+              jpCount: rppJpCount,
+              selectedTp: rppSelectedTp || undefined,
+              linkedPromesTitle: selectedPromesChapter?.title,
+              linkedPromesJP: selectedPromesChapter?.targetJP,
+              teacherNotes: rppTeacherNotes.trim() || undefined,
+              modelUsed: structuredRppModel || undefined,
+            }
+          : existingDoc?.aiSetup;
+
+      const nowMs = Date.now();
+      const newDoc: TeacherDocRecord = {
+        id: editingId || `tdoc_${nowMs}`,
         tenantId: activeTenant?.id,
         teacherId: profile?.uid || '',
         pertemuan: String(parsedStart),
@@ -2091,19 +2159,46 @@ function MateriPanel({ profile, frozen }: any) {
         fileUrl: finalUrl,
         className: selectedClass,
         subject: finalSubject,
-        updatedAt: Date.now(),
+        academicYearId: existingDoc?.academicYearId || activeYearId || '',
+        academicYearName: existingDoc?.academicYearName || activeYearName || '',
+        semesterId: existingDoc?.semesterId || activeSemesterId || '',
+        semesterKey: existingDoc?.semesterKey || activeSemKey,
+        semesterName: existingDoc?.semesterName || activeSemesterName || '',
+        sourceType: resolvedSourceType,
+        ...(persistedAiSetup ? { aiSetup: persistedAiSetup } : {}),
+        ...(syncedStructuredRpp ? { structuredRpp: syncedStructuredRpp } : {}),
+        ...(reusingFromDoc
+          ? {
+              clonedFromDocId: reusingFromDoc.id,
+              clonedFromAcademicYearName: reusingFromDoc.academicYearName || 'Arsip Sebelumnya',
+            }
+          : existingDoc?.clonedFromDocId
+            ? {
+                clonedFromDocId: existingDoc.clonedFromDocId,
+                clonedFromAcademicYearName: existingDoc.clonedFromAcademicYearName,
+              }
+            : {}),
+        createdAt: existingDoc?.createdAt || nowMs,
+        updatedAt: nowMs,
       };
 
       const res = await saveTeacherDocumentResult(newDoc);
       if (res.isFailure) throw new Error(res.getError());
 
       if (editingId) {
-        setDocuments(documents.map((d) => (d.id === editingId ? newDoc : d)).sort((a, b) => parseInt(a.pertemuan) - parseInt(b.pertemuan)));
+        setDocuments(documents.map((d) => (d.id === editingId ? newDoc : d)).sort((a, b) => parseInt(a.pertemuan || '0') - parseInt(b.pertemuan || '0')));
       } else {
-        setDocuments([...documents, newDoc].sort((a, b) => parseInt(a.pertemuan) - parseInt(b.pertemuan)));
+        setDocuments([...documents, newDoc].sort((a, b) => parseInt(a.pertemuan || '0') - parseInt(b.pertemuan || '0')));
+        setArchiveScope('active');
       }
 
-      alert(editingId ? 'Perubahan dokumen berhasil disimpan!' : 'Dokumen pembelajaran berhasil diunggah & disimpan!');
+      alert(
+        editingId
+          ? 'Perubahan dokumen berhasil disimpan!'
+          : reusingFromDoc
+            ? `Dokumen berhasil direvisi & disimpan ke Tahun Ajaran ${activeYearName || 'Aktif'}! Arsip tahun sebelumnya tetap utuh.`
+            : 'Dokumen pembelajaran berhasil diunggah & diarsipkan untuk tahun ajaran berjalan!'
+      );
       resetForm();
     } catch (error: any) {
       console.error('Error saving teacher document:', error);
@@ -2123,13 +2218,17 @@ function MateriPanel({ profile, frozen }: any) {
     setSelectedFile(null);
     setSelectedPromesChapter(null);
     setAiDraftGrounding(null);
+    setReusingFromDoc(null);
+    setPendingDocSourceType(null);
     setIsUploading(false);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
-  const handleEdit = (docItem: any) => {
-    if (frozen) return;
+  const handleEdit = (docItem: TeacherDocRecord) => {
+    if (isPeriodLocked) return;
     setEditingId(docItem.id);
+    setReusingFromDoc(null);
+    setPendingDocSourceType(docItem.sourceType || null);
     setPertemuan(docItem.pertemuan || '1');
     setPertemuanAkhir(docItem.pertemuanAkhir || docItem.pertemuan || '1');
     setJenis(docItem.jenis || 'RPP');
@@ -2138,12 +2237,145 @@ function MateriPanel({ profile, frozen }: any) {
     setUploadMode(docItem.link && /^https?:\/\//i.test(docItem.link) ? 'link' : 'file');
     setSelectedClass(docItem.className || '');
     setSelectedSubject(docItem.subject || '');
+    if (docItem.aiSetup) {
+      setRppFormat(docItem.aiSetup.format || 'rpm_deep_learning');
+      setRppModel(docItem.aiSetup.pedagogicalModel || 'pbl');
+      setRppFacility(docItem.aiSetup.classroomMode || 'proyektor_digital');
+      setRppDiff(docItem.aiSetup.differentiationMode || 'heterogen_3_level');
+      setRppJpCount(docItem.aiSetup.jpCount || 2);
+      setRppSelectedTp(docItem.aiSetup.selectedTp || '');
+      setRppTeacherNotes(docItem.aiSetup.teacherNotes || '');
+    }
+    if (docItem.structuredRpp) {
+      setStructuredRpp(docItem.structuredRpp as StructuredRppDocumentClient);
+      setStructuredRppModel(docItem.aiSetup?.modelUsed || '');
+    }
     setSelectedFile(null);
     setShowForm(true);
   };
 
+  /**
+   * Re-opens a saved AI RPP (from archive or active year) with its full AI setup + structured RPP JSON
+   * updated automatically to the currently active Academic Year & Semester, ready for manual edit (0 AI quota)
+   * or AI re-generation with updated classroom notes. Never overwrites the original archived copy.
+   */
+  const handleReuseAiRppForActiveYear = async (docItem: TeacherDocRecord) => {
+    if (isPeriodLocked) {
+      alert('Beralih ke Tahun Ajaran Aktif di Mesin Waktu terlebih dahulu untuk menyalin/merevisi dokumen.');
+      return;
+    }
+    const matchingPair =
+      teacherAssignments.find(
+        (p) =>
+          p.className === docItem.className &&
+          p.subject.toLowerCase() === String(docItem.subject || '').toLowerCase(),
+      ) ||
+      teacherAssignments.find(
+        (p) => p.subject.toLowerCase() === String(docItem.subject || '').toLowerCase(),
+      ) ||
+      teacherAssignments[0];
+
+    const targetCls = matchingPair?.className || docItem.className || '';
+    const targetSubj = matchingPair?.subject || docItem.subject || '';
+
+    setEditingId(null); // Always create a fresh copy in active year so archive stays intact!
+    setReusingFromDoc({ id: docItem.id, academicYearName: docItem.academicYearName || 'Arsip Lama' });
+    setPendingDocSourceType(docItem.structuredRpp ? 'ai_structured' : 'ai_draft');
+    setPertemuan(docItem.pertemuan || '1');
+    setPertemuanAkhir(docItem.pertemuanAkhir || docItem.pertemuan || '1');
+    setJenis(docItem.jenis || 'RPP');
+    setJudul(docItem.judul || '');
+    setSelectedClass(targetCls);
+    setSelectedSubject(targetSubj);
+    setSelectedFile(null);
+    setLink('');
+
+    if (docItem.aiSetup) {
+      setRppFormat(docItem.aiSetup.format || 'rpm_deep_learning');
+      setRppModel(docItem.aiSetup.pedagogicalModel || 'pbl');
+      setRppFacility(docItem.aiSetup.classroomMode || 'proyektor_digital');
+      setRppDiff(docItem.aiSetup.differentiationMode || 'heterogen_3_level');
+      setRppJpCount(docItem.aiSetup.jpCount || 2);
+      setRppSelectedTp(docItem.aiSetup.selectedTp || '');
+      setRppTeacherNotes(docItem.aiSetup.teacherNotes || '');
+    }
+
+    setShowForm(true);
+
+    if (docItem.structuredRpp) {
+      const clonedRpp = prepareStructuredRppForNewYear(docItem.structuredRpp, {
+        academicYearName: activeYearName || undefined,
+        semesterName: activeSemesterName || undefined,
+        className: targetCls || undefined,
+        subject: targetSubj || undefined,
+      }) as StructuredRppDocumentClient;
+      setStructuredRpp(clonedRpp);
+      setStructuredRppModel(docItem.aiSetup?.modelUsed || '');
+      if (!schoolLetterhead) {
+        const lh = await loadSchoolLetterhead(
+          activeTenant?.id || 'default',
+          activeTenant?.name || 'Satuan Pendidikan',
+        ).catch(() => null);
+        if (lh) setSchoolLetterhead(lh);
+      }
+      setShowRppModal(true);
+    }
+  };
+
+  /**
+   * Zero-disk-duplication clone of an archived uploaded PDF/DOCX/Link document into the active Academic Year.
+   */
+  const handleCloneUploadDocToActiveYear = async (docItem: TeacherDocRecord) => {
+    if (isPeriodLocked) {
+      alert('Beralih ke Tahun Ajaran Aktif di Mesin Waktu terlebih dahulu untuk menyalin dokumen.');
+      return;
+    }
+    const matchingPair =
+      teacherAssignments.find(
+        (p) =>
+          p.className === docItem.className &&
+          p.subject.toLowerCase() === String(docItem.subject || '').toLowerCase(),
+      ) ||
+      teacherAssignments.find(
+        (p) => p.subject.toLowerCase() === String(docItem.subject || '').toLowerCase(),
+      );
+
+    setCloningDocId(docItem.id);
+    try {
+      const cloned = buildClonedDocForActiveYear(
+        {
+          ...docItem,
+          className: matchingPair?.className || docItem.className,
+          subject: matchingPair?.subject || docItem.subject,
+        },
+        {
+          newId: `tdoc_${Date.now()}`,
+          targetYearId: activeYearId,
+          targetYearName: activeYearName,
+          targetSemesterId: activeSemesterId,
+          targetSemesterKey: activeSemKey,
+          targetSemesterName: activeSemesterName,
+        },
+      );
+      const res = await saveTeacherDocumentResult(cloned);
+      if (res.isFailure) throw new Error(res.getError());
+      setDocuments((prev) =>
+        [...prev, cloned].sort((a, b) => parseInt(a.pertemuan || '0') - parseInt(b.pertemuan || '0')),
+      );
+      setArchiveScope('active');
+      alert(
+        `"${docItem.judul}" berhasil disalin ke TA ${activeYearName || 'Aktif'} (tanpa menggandakan file di server). Anda bisa langsung memakainya atau klik Edit bila ingin mengganti file revisi.`,
+      );
+    } catch (e: any) {
+      console.error(e);
+      alert(e?.message || 'Gagal menyalin dokumen ke tahun ajaran aktif.');
+    } finally {
+      setCloningDocId(null);
+    }
+  };
+
   const handleDelete = async (id: string) => {
-    if (frozen) return;
+    if (isPeriodLocked) return;
     if (confirm('Apakah Anda yakin ingin menghapus dokumen ini?')) {
       try {
         const res = await deleteTeacherDocumentResult(id);
@@ -2156,7 +2388,28 @@ function MateriPanel({ profile, frozen }: any) {
     }
   };
 
-  const filteredDocs = filterClass ? documents.filter((d) => d.className === filterClass) : documents;
+  const archivedYearOptions = useMemo(
+    () => extractArchivedYearOptions(documents, activeYearId || null),
+    [documents, activeYearId],
+  );
+  const activeDocsCount = useMemo(
+    () => documents.filter((d) => isDocInActiveAcademicYear(d, activeYearId || null)).length,
+    [documents, activeYearId],
+  );
+  const archivedDocsCount = useMemo(
+    () => documents.filter((d) => isDocArchivedFromOtherYear(d, activeYearId || null)).length,
+    [documents, activeYearId],
+  );
+  const filteredDocs = useMemo(
+    () =>
+      filterTeacherDocsByArchiveScope(documents, {
+        scope: archiveScope,
+        activeYearId: activeYearId || null,
+        archiveYearFilter,
+        classFilter: filterClass,
+      }),
+    [documents, archiveScope, activeYearId, archiveYearFilter, filterClass],
+  );
 
   return (
     <div className="space-y-4">
@@ -2618,81 +2871,242 @@ function MateriPanel({ profile, frozen }: any) {
         </div>
       )}
 
+      {reusingFromDoc && showForm && (
+        <div className="p-3.5 rounded-xl bg-indigo-50 border border-indigo-200 text-xs text-indigo-900 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <strong>Mode Revisi / Pakai Ulang dari Arsip ({reusingFromDoc.academicYearName}):</strong> Tahun Ajaran otomatis diarahkan ke{' '}
+            <strong>TA {activeYearName || 'Aktif'} ({activeSemesterName})</strong>. Anda bisa langsung edit manual di Editor RPP (0 kuota AI) atau klik <em>Susun RPP dengan AI</em> setelah memperbarui Catatan Khusus Guru. Arsip tahun lama tetap aman.
+          </div>
+          {structuredRpp && (
+            <button
+              type="button"
+              onClick={() => setShowRppModal(true)}
+              className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-bold hover:bg-indigo-700 shrink-0"
+            >
+              Buka Editor RPP
+            </button>
+          )}
+        </div>
+      )}
+
       {documents.length > 0 ? (
         <div className="space-y-4">
-          <div className="flex justify-end">
-            <select
-              value={filterClass}
-              onChange={(e) => setFilterClass(e.target.value)}
-              className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500 text-sm bg-white"
-            >
-              <option value="">Semua Kelas</option>
-              {Array.from(new Set([...uniqueClasses, ...documents.map((d) => d.className).filter(Boolean) as string[]])).map((cls) => (
-                <option key={cls} value={cls}>Filter: Kelas {cls}</option>
-              ))}
-            </select>
-          </div>
-          <div className="bg-white border border-gray-200 rounded-xl overflow-hidden shadow-sm">
-            <table className="w-full text-left text-sm">
-              <thead className="bg-gray-50 border-b border-gray-200">
-                <tr>
-                  <th className="px-6 py-3 font-semibold text-gray-600">Kelas / Mapel</th>
-                  <th className="px-6 py-3 font-semibold text-gray-600">Pertemuan</th>
-                  <th className="px-6 py-3 font-semibold text-gray-600">Jenis &amp; Judul</th>
-                  <th className="px-6 py-3 font-semibold text-gray-600">File</th>
-                  <th className="px-6 py-3 font-semibold text-gray-600 text-right">Aksi</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100">
-                {filteredDocs.map((docItem) => (
-                  <tr key={docItem.id} className="hover:bg-gray-50">
-                    <td className="px-6 py-4">
-                      <div className="font-bold text-gray-900">{docItem.className || '-'}</div>
-                      <div className="text-xs text-gray-500">{docItem.subject || '-'}</div>
-                    </td>
-                    <td className="px-6 py-4 font-medium text-gray-900">
-                      {docItem.pertemuanAkhir && Number(docItem.pertemuanAkhir) > Number(docItem.pertemuan)
-                        ? `Ke-${docItem.pertemuan} s/d ${docItem.pertemuanAkhir}`
-                        : `Ke-${docItem.pertemuan}`}
-                    </td>
-                    <td className="px-6 py-4">
-                      <div className="font-semibold text-gray-900">{docItem.jenis}</div>
-                      <div className="text-gray-500">{docItem.judul}</div>
-                    </td>
-                    <td className="px-6 py-4">
-                      <a
-                        href={docItem.link}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-blue-600 hover:text-blue-800 flex items-center underline"
-                      >
-                        <Eye className="w-4 h-4 mr-1" />
-                        Buka
-                      </a>
-                    </td>
-                    <td className="px-6 py-4 text-right">
-                      <div className="flex items-center justify-end space-x-2">
-                        <button
-                          onClick={() => handleEdit(docItem)}
-                          disabled={frozen}
-                          className="text-gray-400 hover:text-blue-600 disabled:opacity-40"
-                        >
-                          <Edit2 className="w-4 h-4" />
-                        </button>
-                        <button
-                          onClick={() => handleDelete(docItem.id)}
-                          disabled={frozen}
-                          className="text-gray-400 hover:text-red-600 disabled:opacity-40"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            {/* Active Year vs Previous Years Archive Tabs */}
+            <div className="inline-flex flex-wrap bg-gray-100 p-1 rounded-xl text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => {
+                  setArchiveScope('active');
+                  setArchiveYearFilter('');
+                }}
+                className={`px-3 py-1.5 rounded-lg transition-colors ${
+                  archiveScope === 'active'
+                    ? 'bg-white text-blue-700 shadow-2xs'
+                    : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                TA Aktif {activeYearName ? `(${activeYearName})` : ''} · {activeDocsCount}
+              </button>
+              <button
+                type="button"
+                onClick={() => setArchiveScope('archive')}
+                className={`px-3 py-1.5 rounded-lg transition-colors ${
+                  archiveScope === 'archive'
+                    ? 'bg-white text-indigo-700 shadow-2xs'
+                    : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                Arsip Tahun Lalu · {archivedDocsCount}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setArchiveScope('all');
+                  setArchiveYearFilter('');
+                }}
+                className={`px-3 py-1.5 rounded-lg transition-colors ${
+                  archiveScope === 'all'
+                    ? 'bg-white text-gray-900 shadow-2xs'
+                    : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                Semua · {documents.length}
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {archiveScope === 'archive' && archivedYearOptions.length > 0 && (
+                <select
+                  value={archiveYearFilter}
+                  onChange={(e) => setArchiveYearFilter(e.target.value)}
+                  className="border border-indigo-200 rounded-lg px-3 py-2 outline-none focus:border-indigo-500 text-xs font-semibold bg-white text-indigo-900"
+                >
+                  <option value="">Semua Tahun Arsip</option>
+                  {archivedYearOptions.map((opt) => (
+                    <option key={opt.yearId} value={opt.yearId}>
+                      Arsip TA {opt.yearName} ({opt.count})
+                    </option>
+                  ))}
+                </select>
+              )}
+              <select
+                value={filterClass}
+                onChange={(e) => setFilterClass(e.target.value)}
+                className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500 text-sm bg-white"
+              >
+                <option value="">Semua Kelas</option>
+                {Array.from(new Set([...uniqueClasses, ...documents.map((d) => d.className).filter(Boolean) as string[]])).map((cls) => (
+                  <option key={cls} value={cls}>Filter: Kelas {cls}</option>
                 ))}
-              </tbody>
-            </table>
+              </select>
+            </div>
           </div>
+
+          {filteredDocs.length === 0 ? (
+            <div className="bg-gray-50 border border-gray-200 border-dashed rounded-xl p-8 text-center">
+              <FileText className="w-10 h-10 text-gray-300 mx-auto mb-2" />
+              <h4 className="text-gray-800 font-semibold text-sm">
+                {archiveScope === 'archive'
+                  ? 'Belum ada arsip RPP/LKPD dari tahun ajaran sebelumnya.'
+                  : `Belum ada dokumen pada TA ${activeYearName || 'Aktif'}${filterClass ? ` untuk Kelas ${filterClass}` : ''}.`}
+              </h4>
+              {archiveScope === 'active' && archivedDocsCount > 0 && (
+                <p className="text-xs text-indigo-700 mt-1">
+                  Anda memiliki {archivedDocsCount} dokumen di tab <strong>Arsip Tahun Lalu</strong> yang bisa dipakai ulang &amp; direvisi dalam 1 klik.
+                </p>
+              )}
+            </div>
+          ) : (
+            <div className="bg-white border border-gray-200 rounded-xl overflow-hidden shadow-sm overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="bg-gray-50 border-b border-gray-200">
+                  <tr>
+                    <th className="px-6 py-3 font-semibold text-gray-600">Kelas / Mapel</th>
+                    <th className="px-6 py-3 font-semibold text-gray-600">Pertemuan</th>
+                    <th className="px-6 py-3 font-semibold text-gray-600">Jenis, Judul &amp; Arsip TA</th>
+                    <th className="px-6 py-3 font-semibold text-gray-600">File</th>
+                    <th className="px-6 py-3 font-semibold text-gray-600 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {filteredDocs.map((docItem) => {
+                    const isArchived = isDocArchivedFromOtherYear(docItem, activeYearId || null);
+                    const hasAiBlueprint = Boolean(docItem.structuredRpp || docItem.aiSetup);
+                    return (
+                      <tr key={docItem.id} className="hover:bg-gray-50">
+                        <td className="px-6 py-4">
+                          <div className="font-bold text-gray-900">{docItem.className || '-'}</div>
+                          <div className="text-xs text-gray-500">{docItem.subject || '-'}</div>
+                        </td>
+                        <td className="px-6 py-4 font-medium text-gray-900 whitespace-nowrap">
+                          {docItem.pertemuanAkhir && Number(docItem.pertemuanAkhir) > Number(docItem.pertemuan)
+                            ? `Ke-${docItem.pertemuan} s/d ${docItem.pertemuanAkhir}`
+                            : `Ke-${docItem.pertemuan}`}
+                        </td>
+                        <td className="px-6 py-4">
+                          <div className="flex flex-wrap items-center gap-1.5 mb-0.5">
+                            <span className="font-semibold text-gray-900">{docItem.jenis}</span>
+                            {docItem.academicYearName ? (
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                                  isArchived
+                                    ? 'bg-slate-100 text-slate-700 border-slate-200'
+                                    : 'bg-blue-50 text-blue-700 border-blue-200'
+                                }`}
+                              >
+                                TA {docItem.academicYearName}
+                                {docItem.semesterName ? ` • ${docItem.semesterName}` : ''}
+                              </span>
+                            ) : (
+                              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-gray-100 text-gray-600 border border-gray-200">
+                                Arsip Umum
+                              </span>
+                            )}
+                            {hasAiBlueprint && (
+                              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                <Sparkles className="w-2.5 h-2.5" /> RPP AI
+                              </span>
+                            )}
+                            {docItem.clonedFromAcademicYearName && (
+                              <span className="text-[10px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                                Dari TA {docItem.clonedFromAcademicYearName}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-gray-600">{docItem.judul}</div>
+                        </td>
+                        <td className="px-6 py-4 whitespace-nowrap">
+                          <a
+                            href={docItem.link}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-blue-600 hover:text-blue-800 inline-flex items-center underline"
+                          >
+                            <Eye className="w-4 h-4 mr-1" />
+                            Buka
+                          </a>
+                        </td>
+                        <td className="px-6 py-4 text-right whitespace-nowrap">
+                          <div className="flex items-center justify-end gap-2">
+                            {hasAiBlueprint ? (
+                              <button
+                                type="button"
+                                onClick={() => void handleReuseAiRppForActiveYear(docItem)}
+                                disabled={isPeriodLocked}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 text-xs font-bold disabled:opacity-40"
+                                title="Buka ulang setup AI & struktur RPP ini untuk direvisi ke Tahun Ajaran Aktif (arsip lama tetap utuh)"
+                              >
+                                <Sparkles className="w-3.5 h-3.5" />
+                                {isArchived ? 'Revisi ke TA Aktif' : 'Pakai Ulang AI'}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => void handleCloneUploadDocToActiveYear(docItem)}
+                                disabled={isPeriodLocked || cloningDocId === docItem.id}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 text-xs font-bold disabled:opacity-40"
+                                title="Salin dokumen ini ke Tahun Ajaran Aktif tanpa menggandakan file di server"
+                              >
+                                <Copy className="w-3.5 h-3.5" />
+                                {cloningDocId === docItem.id
+                                  ? 'Menyalin...'
+                                  : isArchived
+                                    ? 'Salin ke TA Aktif'
+                                    : 'Duplikat'}
+                              </button>
+                            )}
+                            {!isArchived && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleEdit(docItem)}
+                                  disabled={isPeriodLocked}
+                                  className="text-gray-400 hover:text-blue-600 disabled:opacity-40"
+                                  title="Edit dokumen"
+                                >
+                                  <Edit2 className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDelete(docItem.id)}
+                                  disabled={isPeriodLocked}
+                                  className="text-gray-400 hover:text-red-600 disabled:opacity-40"
+                                  title="Hapus dokumen"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       ) : (
         <div className="bg-gray-50 border border-gray-200 border-dashed rounded-xl p-8 text-center">
