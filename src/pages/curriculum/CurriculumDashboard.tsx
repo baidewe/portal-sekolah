@@ -2596,6 +2596,22 @@ function OtomatisasiPanel({ classes, teachers, loads, daysPerWeek, periodsPerDay
       });
       if (res.isFailure) throw new Error(res.getError());
       if (onScheduleRestAreaSaved) onScheduleRestAreaSaved(cleanRestArea);
+      // Broadcast schedule publication notification to teachers (non-blocking)
+      if (!isTestingMode && schedule.length > 0) {
+        void fetch('/api/notifications/schedule-published', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            tenantId: tenantId || 'default',
+            kind: 'kbm',
+            summary:
+              cleanRestArea.length === 0
+                ? `Jadwal KBM terbaru (${schedule.length} slot pelajaran) telah dipublikasikan oleh Waka Kurikulum.`
+                : `Jadwal KBM diperbarui (${schedule.length} slot tersusun). Silakan cek jadwal mengajar Anda.`,
+          }),
+        }).catch(() => null);
+      }
       alert(
         cleanRestArea.length > 0
           ? `Jadwal berhasil disimpan! (${cleanRestArea.length} mata pelajaran belum terdistribusi di Rest Area juga tersimpan dan dapat dilanjutkan kapan saja.)`

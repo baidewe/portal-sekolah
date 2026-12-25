@@ -61,4 +61,34 @@ class EduOSBridge(private val host: MainActivity) {
         status.put("appVersion", BuildConfig.VERSION_NAME)
         return status.toString()
     }
+
+    @JavascriptInterface
+    fun getFcmToken(): String {
+        return host.getCurrentFcmToken()
+    }
+
+    @JavascriptInterface
+    fun requestNotificationPermission(): Boolean {
+        host.runOnUiThread {
+            host.requestNotificationPermissionIfNeeded()
+        }
+        return true
+    }
+
+    @JavascriptInterface
+    fun syncUnreadBadge(count: Int) {
+        host.runOnUiThread {
+            NotificationHelper.syncUnreadBadge(host.applicationContext, count)
+        }
+    }
+
+    @JavascriptInterface
+    fun playTestChime(tier: String) {
+        host.runOnUiThread {
+            NotificationHelper.playLocalChime(
+                host.applicationContext,
+                urgent = tier.equals("urgent", ignoreCase = true)
+            )
+        }
+    }
 }
