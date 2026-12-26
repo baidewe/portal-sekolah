@@ -79,6 +79,11 @@ export default function CurriculumDashboard() {
   const { isVirtualMode: isTestingMode, vMaster, setVMaster, vUsers, setVUsers, vSchedules, setVSchedules } = useVirtualMode();
 
   const [activeTab, setActiveTab] = useState('waktu');
+  const [mobileOpenGroup, setMobileOpenGroup] = useState<'emerald' | 'sky' | 'amber'>(() => {
+    if (['guru', 'beban', 'otomatisasi'].includes(activeTab)) return 'sky';
+    if (['exam', 'prota_verif', 'ekskul_minat', 'supervisi', 'kb_kurikulum', 'rollover'].includes(activeTab)) return 'amber';
+    return 'emerald';
+  });
   const [schoolProfile, setSchoolProfile] = useState<{
     schoolName: string;
     principalName: string;
@@ -322,6 +327,87 @@ export default function CurriculumDashboard() {
     { id: 'rollover', label: 'Rollover Jadwal', icon: <RefreshCw className="w-5 h-5" /> },
   ];
 
+  const GROUP_THEME = {
+    emerald: {
+      desktopBox: 'bg-emerald-50/50 border-emerald-200/80 border-t-2 border-t-emerald-600',
+      mobileContainer: 'bg-emerald-50/50 border-emerald-200/80',
+      titleText: 'text-emerald-800',
+      dot: 'bg-emerald-500',
+      dotActive: 'bg-white/90',
+      catBtnInactive: 'bg-emerald-50/60 border-emerald-200/80 text-emerald-900 hover:bg-emerald-100/70',
+      catBtnActive: 'bg-emerald-700 border-emerald-700 text-white shadow-sm',
+      subBtnInactive: 'bg-white border-emerald-100/90 text-slate-700 hover:bg-emerald-50 hover:border-emerald-300 hover:text-emerald-900 shadow-[0_1px_2px_rgba(15,23,42,0.04)]',
+      subBtnActive: 'bg-emerald-100/80 border-emerald-600 text-emerald-900 ring-1 ring-emerald-600/20 font-semibold shadow-sm',
+      subIconInactive: 'text-emerald-600',
+      subIconActive: 'text-emerald-700',
+    },
+    sky: {
+      desktopBox: 'bg-sky-50/50 border-sky-200/80 border-t-2 border-t-sky-600',
+      mobileContainer: 'bg-sky-50/50 border-sky-200/80',
+      titleText: 'text-sky-800',
+      dot: 'bg-sky-500',
+      dotActive: 'bg-white/90',
+      catBtnInactive: 'bg-sky-50/60 border-sky-200/80 text-sky-900 hover:bg-sky-100/70',
+      catBtnActive: 'bg-sky-700 border-sky-700 text-white shadow-sm',
+      subBtnInactive: 'bg-white border-sky-100/90 text-slate-700 hover:bg-sky-50 hover:border-sky-300 hover:text-sky-900 shadow-[0_1px_2px_rgba(15,23,42,0.04)]',
+      subBtnActive: 'bg-sky-100/80 border-sky-600 text-sky-900 ring-1 ring-sky-600/20 font-semibold shadow-sm',
+      subIconInactive: 'text-sky-600',
+      subIconActive: 'text-sky-700',
+    },
+    amber: {
+      desktopBox: 'bg-amber-50/50 border-amber-200/80 border-t-2 border-t-amber-600',
+      mobileContainer: 'bg-amber-50/50 border-amber-200/80',
+      titleText: 'text-amber-900',
+      dot: 'bg-amber-500',
+      dotActive: 'bg-white/90',
+      catBtnInactive: 'bg-amber-50/60 border-amber-200/80 text-amber-900 hover:bg-amber-100/70',
+      catBtnActive: 'bg-amber-700 border-amber-700 text-white shadow-sm',
+      subBtnInactive: 'bg-white border-amber-100/90 text-slate-700 hover:bg-amber-50 hover:border-amber-300 hover:text-amber-950 shadow-[0_1px_2px_rgba(15,23,42,0.04)]',
+      subBtnActive: 'bg-amber-100/80 border-amber-600 text-amber-950 ring-1 ring-amber-600/20 font-semibold shadow-sm',
+      subIconInactive: 'text-amber-600',
+      subIconActive: 'text-amber-700',
+    },
+  } as const;
+
+  const curriculumGroups: Array<{
+    title: string;
+    theme: 'emerald' | 'sky' | 'amber';
+    desktopGridClass: string;
+    mobileGridClass: string;
+    items: (typeof tabs)[number][];
+  }> = [
+    {
+      title: 'Struktur & Data',
+      theme: 'emerald',
+      desktopGridClass: 'grid-cols-2 h-full auto-rows-fr',
+      mobileGridClass: 'grid-cols-2',
+      items: ['waktu', 'master', 'kalender', 'siswa']
+        .map((id) => tabs.find((t) => t.id === id))
+        .filter((t): t is (typeof tabs)[number] => Boolean(t)),
+    },
+    {
+      title: 'Guru & Jadwal',
+      theme: 'sky',
+      desktopGridClass: 'grid-cols-3 w-full',
+      mobileGridClass: 'grid-cols-3',
+      items: ['guru', 'beban', 'otomatisasi']
+        .map((id) => tabs.find((t) => t.id === id))
+        .filter((t): t is (typeof tabs)[number] => Boolean(t)),
+    },
+    {
+      title: 'Ujian & Akademik',
+      theme: 'amber',
+      desktopGridClass: 'grid-cols-3 h-full auto-rows-fr',
+      mobileGridClass: 'grid-cols-2',
+      items: ['exam', 'prota_verif', 'ekskul_minat', 'supervisi', 'kb_kurikulum', 'rollover']
+        .map((id) => tabs.find((t) => t.id === id))
+        .filter((t): t is (typeof tabs)[number] => Boolean(t)),
+    },
+  ];
+
+  const activeMobileGroup = curriculumGroups.find((g) => g.theme === mobileOpenGroup) || curriculumGroups[0];
+  const activeMobileTheme = GROUP_THEME[activeMobileGroup.theme];
+
   return (
     <div className="space-y-5 sm:space-y-6">
       <div className="bg-white rounded-xl shadow-none sm:shadow-sm border border-slate-200 p-5 sm:p-6">
@@ -349,76 +435,95 @@ export default function CurriculumDashboard() {
           aria-label="Navigasi Dashboard Kurikulum"
           className="border-b border-slate-200/80 bg-[#F6F8F7]/70 p-2.5 sm:p-3 lg:p-3.5"
         >
-          <div className="flex items-center justify-between mb-1.5 px-0.5 lg:hidden">
-            <span className="text-[11px] font-medium text-slate-500">Menu Navigasi</span>
-            <span className="text-[11px] font-semibold text-emerald-700">Geser →</span>
+          {/* Mobile 2-Tier Navigation (< lg) */}
+          <div className="lg:hidden space-y-2">
+            <div className="grid grid-cols-3 gap-2">
+              {curriculumGroups.map((group) => {
+                const theme = GROUP_THEME[group.theme];
+                const isOpen = mobileOpenGroup === group.theme;
+                return (
+                  <button
+                    key={group.title}
+                    type="button"
+                    onClick={() => setMobileOpenGroup(group.theme)}
+                    className={`rounded-xl border py-2 px-1.5 text-[11px] font-semibold leading-tight text-center transition-all duration-150 flex items-center justify-center gap-1.5 min-h-[40px] ${
+                      isOpen
+                        ? theme.catBtnActive
+                        : `${theme.catBtnInactive} shadow-[0_1px_2px_rgba(15,23,42,0.04)]`
+                    }`}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        isOpen ? theme.dotActive : theme.dot
+                      }`}
+                    />
+                    <span className="leading-tight">{group.title}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div
+              className={`rounded-xl border p-2 transition-colors duration-200 ${activeMobileTheme.mobileContainer}`}
+            >
+              <div className={`grid gap-1.5 ${activeMobileGroup.mobileGridClass}`}>
+                {activeMobileGroup.items.map((tab) => {
+                  const isActive = activeTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setActiveTab(tab.id)}
+                      className={`rounded-lg border py-2 px-2 text-[11px] leading-tight text-center flex flex-col items-center justify-center gap-1 transition-all duration-150 min-h-[52px] whitespace-normal ${
+                        isActive ? activeMobileTheme.subBtnActive : activeMobileTheme.subBtnInactive
+                      }`}
+                    >
+                      <span
+                        className={`shrink-0 [&>svg]:w-4 [&>svg]:h-4 [&>svg]:!text-current ${
+                          isActive ? activeMobileTheme.subIconActive : activeMobileTheme.subIconInactive
+                        }`}
+                      >
+                        {tab.icon}
+                      </span>
+                      <span className="leading-tight">{tab.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
 
-          <div className="flex flex-nowrap items-stretch overflow-x-auto snap-x snap-mandatory gap-2.5 pb-1 thin-scrollbar lg:grid lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)_minmax(0,3fr)] lg:items-stretch lg:gap-3 lg:overflow-visible lg:pb-0">
-            {[
-              {
-                title: 'Struktur & Data',
-                cols: 2,
-                rows: 2,
-                ids: ['waktu', 'master', 'kalender', 'siswa'],
-              },
-              {
-                title: 'Guru & Jadwal',
-                cols: 3,
-                rows: 1,
-                ids: ['guru', 'beban', 'otomatisasi'],
-              },
-              {
-                title: 'Ujian & Akademik',
-                cols: 3,
-                rows: 2,
-                ids: ['exam', 'prota_verif', 'ekskul_minat', 'supervisi', 'kb_kurikulum', 'rollover'],
-              },
-            ].map((group) => {
-              const groupTabs = group.ids
-                .map((id) => tabs.find((t) => t.id === id))
-                .filter((t): t is (typeof tabs)[number] => Boolean(t));
-
+          {/* Desktop 3-Box Horizontal Strip (lg+) */}
+          <div className="hidden lg:grid lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)_minmax(0,3fr)] lg:items-stretch lg:gap-3">
+            {curriculumGroups.map((group) => {
+              const theme = GROUP_THEME[group.theme];
               return (
                 <div
                   key={group.title}
-                  className={`flex flex-col self-stretch shrink-0 snap-start lg:w-auto lg:min-w-0 lg:h-full ${
-                    group.cols === 2
-                      ? 'w-[228px] sm:w-[260px]'
-                      : 'w-[308px] sm:w-[360px]'
-                  }`}
+                  className={`h-full rounded-xl border p-3 flex flex-col ${theme.desktopBox}`}
                 >
-                  <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-600 mb-1.5 px-0.5 truncate">
-                    {group.title}
+                  <div
+                    className={`flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide mb-2 px-0.5 ${theme.titleText}`}
+                  >
+                    <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${theme.dot}`} />
+                    <span className="truncate">{group.title}</span>
                   </div>
-                  <div className="flex-1 bg-white border border-slate-200/80 rounded-xl p-2.5 lg:p-3 flex flex-col justify-center">
-                    <div
-                      className={`grid gap-1.5 ${
-                        group.cols === 2
-                          ? 'grid-cols-2 h-full auto-rows-fr'
-                          : group.rows === 1
-                            ? 'grid-cols-3 w-full'
-                            : 'grid-cols-3 h-full auto-rows-fr'
-                      }`}
-                    >
-                      {groupTabs.map((tab) => {
+                  <div className="flex-1 flex flex-col justify-center">
+                    <div className={`grid gap-1.5 ${group.desktopGridClass}`}>
+                      {group.items.map((tab) => {
                         const isActive = activeTab === tab.id;
                         return (
                           <button
                             key={tab.id}
                             type="button"
                             onClick={() => setActiveTab(tab.id)}
-                            className={`group flex flex-col items-center justify-center gap-1 px-1.5 py-2 rounded-lg border text-[11px] font-medium leading-tight text-center whitespace-normal transition-all min-h-[52px] ${
-                              isActive
-                                ? 'bg-emerald-700 border-emerald-700 text-white shadow-sm'
-                                : 'bg-white text-slate-700 border-slate-200/70 hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200'
+                            className={`rounded-lg border px-1.5 py-2 text-[11px] leading-tight text-center whitespace-normal flex flex-col items-center justify-center gap-1 transition-all duration-150 min-h-[52px] ${
+                              isActive ? theme.subBtnActive : theme.subBtnInactive
                             }`}
                           >
                             <span
-                              className={`shrink-0 [&>svg]:w-4 [&>svg]:h-4 ${
-                                isActive
-                                  ? 'text-white [&>svg]:!text-white'
-                                  : 'text-slate-500 group-hover:text-emerald-700 [&>svg]:!text-current'
+                              className={`shrink-0 [&>svg]:w-4 [&>svg]:h-4 [&>svg]:!text-current ${
+                                isActive ? theme.subIconActive : theme.subIconInactive
                               }`}
                             >
                               {tab.icon}
