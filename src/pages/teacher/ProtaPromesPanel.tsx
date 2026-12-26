@@ -50,6 +50,12 @@ import {
   resolveSemesterKeyFromMaster,
   formatSemesterDisplayName,
 } from '../../domains/academic/protaPromesTypes';
+import {
+  moveProtaChapterToOtherSemester,
+  renumberProtaChapters,
+  reorderProtaChapterWithinSemester,
+  reorderProtaTpWithinChapter,
+} from '../../domains/academic/protaOrderUtils';
 import { evaluateCpElementCoverage } from '../../domains/curriculum/cpCoverageUtils';
 import { downloadProtaAnnualPdf, downloadPromesMatrixPdf } from '../../domains/academic/protaPromesPdf';
 
@@ -410,35 +416,39 @@ export default function ProtaPromesPanel({ profile: propProfile, frozen }: Prota
 
   const handleAddTpToChapter = (chapterId: string) => {
     if (isLocked) return;
+    const newId = `tp_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    setEditingTpId(newId);
+    setEditingTpText('Peserta didik mampu ...');
     setChapters((prev) =>
-      prev.map((c, cIdx) => {
-        if (c.id !== chapterId) return c;
-        const nextNum = c.tps.length + 1;
-        const newId = `tp_${Date.now()}_${nextNum}`;
-        setEditingTpId(newId);
-        setEditingTpText('Peserta didik mampu ...');
-        return {
-          ...c,
-          tps: [
-            ...c.tps,
-            {
-              id: newId,
-              code: `TP ${cIdx + 1}.${nextNum}`,
-              description: 'Peserta didik mampu ...',
-              meetings: 2,
-            },
-          ],
-        };
-      })
+      renumberProtaChapters(
+        prev.map((c, cIdx) => {
+          if (c.id !== chapterId) return c;
+          const nextNum = c.tps.length + 1;
+          return {
+            ...c,
+            tps: [
+              ...c.tps,
+              {
+                id: newId,
+                code: `TP ${cIdx + 1}.${nextNum}`,
+                description: 'Peserta didik mampu ...',
+                meetings: 2,
+              },
+            ],
+          };
+        })
+      )
     );
   };
 
   const handleDeleteTp = (chapterId: string, tpId: string) => {
     if (isLocked) return;
     setChapters((prev) =>
-      prev
-        .map((c) => (c.id !== chapterId ? c : { ...c, tps: c.tps.filter((t) => t.id !== tpId) }))
-        .filter((c) => c.tps.length > 0)
+      renumberProtaChapters(
+        prev
+          .map((c) => (c.id !== chapterId ? c : { ...c, tps: c.tps.filter((t) => t.id !== tpId) }))
+          .filter((c) => c.tps.length > 0)
+      )
     );
   };
 
@@ -464,14 +474,22 @@ export default function ProtaPromesPanel({ profile: propProfile, frozen }: Prota
 
   const handleMoveChapterSemester = (chapterId: string) => {
     if (isLocked) return;
-    setChapters((prev) =>
-      prev.map((c) => (c.id === chapterId ? { ...c, semester: c.semester === 'ganjil' ? 'genap' : 'ganjil' } : c))
-    );
+    setChapters((prev) => moveProtaChapterToOtherSemester(prev, chapterId));
+  };
+
+  const handleReorderChapter = (chapterId: string, direction: 'up' | 'down') => {
+    if (isLocked) return;
+    setChapters((prev) => reorderProtaChapterWithinSemester(prev, chapterId, direction));
+  };
+
+  const handleReorderTp = (chapterId: string, tpId: string, direction: 'up' | 'down') => {
+    if (isLocked) return;
+    setChapters((prev) => reorderProtaTpWithinChapter(prev, chapterId, tpId, direction));
   };
 
   const handleDeleteChapter = (chapterId: string) => {
     if (isLocked) return;
-    setChapters((prev) => prev.filter((c) => c.id !== chapterId));
+    setChapters((prev) => renumberProtaChapters(prev.filter((c) => c.id !== chapterId)));
   };
 
   const handleAddNewChapter = (e: React.FormEvent) => {
@@ -494,7 +512,7 @@ export default function ProtaPromesPanel({ profile: propProfile, frozen }: Prota
         },
       ],
     };
-    setChapters((prev) => [...prev, newChapter]);
+    setChapters((prev) => renumberProtaChapters([...prev, newChapter]));
     setNewBabTitle('');
     setNewBabTp('');
     setNewBabMeetings('2');
@@ -767,6 +785,30 @@ export default function ProtaPromesPanel({ profile: propProfile, frozen }: Prota
                     </span>
                     {!isLocked && (
                       <>
+                        {semChapters.length > 1 && (
+                          <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white overflow-hidden">
+                            <button
+                              type="button"
+                              disabled={cIdx === 0}
+                              onClick={() => handleReorderChapter(chap.id, 'up')}
+                              className="p-1.5 text-slate-600 hover:bg-slate-100 hover:text-blue-700 disabled:opacity-30 disabled:hover:bg-transparent"
+                              title="Geser urutan Bab lebih awal (jadwal pertemuan & tanggal ikut menyesuaikan)"
+                              aria-label="Geser Bab ke atas"
+                            >
+                              <ChevronUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={cIdx === semChapters.length - 1}
+                              onClick={() => handleReorderChapter(chap.id, 'down')}
+                              className="p-1.5 text-slate-600 hover:bg-slate-100 hover:text-blue-700 disabled:opacity-30 disabled:hover:bg-transparent border-l border-slate-200"
+                              title="Geser urutan Bab lebih akhir (jadwal pertemuan & tanggal ikut menyesuaikan)"
+                              aria-label="Geser Bab ke bawah"
+                            >
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleAddTpToChapter(chap.id)}
@@ -798,7 +840,7 @@ export default function ProtaPromesPanel({ profile: propProfile, frozen }: Prota
 
                 {/* TP Rows inside Chapter */}
                 <div className="pl-4 sm:pl-8 space-y-2">
-                  {chap.tps.map((tp) => {
+                  {chap.tps.map((tp, tpIdx) => {
                     const rowAlloc = allocByTpId.get(tp.id);
                     const isEditingThis = editingTpId === tp.id;
                     return (
@@ -899,6 +941,31 @@ export default function ProtaPromesPanel({ profile: propProfile, frozen }: Prota
                               <Plus className="w-3.5 h-3.5" />
                             </button>
                           </div>
+
+                          {!isLocked && chap.tps.length > 1 && (
+                            <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white overflow-hidden">
+                              <button
+                                type="button"
+                                disabled={tpIdx === 0}
+                                onClick={() => handleReorderTp(chap.id, tp.id, 'up')}
+                                className="p-1.5 text-slate-500 hover:bg-slate-100 hover:text-blue-700 disabled:opacity-30 disabled:hover:bg-transparent"
+                                title="Geser urutan TP lebih awal"
+                                aria-label="Geser TP ke atas"
+                              >
+                                <ChevronUp className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={tpIdx === chap.tps.length - 1}
+                                onClick={() => handleReorderTp(chap.id, tp.id, 'down')}
+                                className="p-1.5 text-slate-500 hover:bg-slate-100 hover:text-blue-700 disabled:opacity-30 disabled:hover:bg-transparent border-l border-slate-200"
+                                title="Geser urutan TP lebih akhir"
+                                aria-label="Geser TP ke bawah"
+                              >
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          )}
 
                           {!isLocked && (
                             <button

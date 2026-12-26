@@ -107,7 +107,7 @@ export default function PublicWebsiteLayout({ profile }: { profile: TenantPublic
               </Link>
               <Link
                 to={`${basePath}/login`}
-                className="px-2.5 py-0.5 rounded text-[11px] font-bold"
+                className="hidden lg:inline-block px-2.5 py-0.5 rounded text-[11px] font-bold"
                 style={{ backgroundColor: `${accent}30`, color: '#fffbeb', border: `1px solid ${accent}80` }}
               >
                 Portal Login
@@ -125,14 +125,14 @@ export default function PublicWebsiteLayout({ profile }: { profile: TenantPublic
           borderBottomWidth: isPrestige ? '3px' : '4px',
         }}
       >
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex justify-between h-20 items-center gap-4">
-            <Link to={basePath || '/'} className="flex items-center space-x-3 min-w-0 shrink-0 group">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
+          <div className="flex justify-between h-16 sm:h-20 items-center gap-2.5 sm:gap-4">
+            <Link to={basePath || '/'} className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1 lg:flex-none lg:shrink-0 group">
               {profile.logoUrl ? (
-                <img src={profile.logoUrl} alt={profile.shortName} className="h-11 w-auto object-contain shrink-0 transition-transform group-hover:scale-105" />
+                <img src={profile.logoUrl} alt={profile.shortName} className="h-9 sm:h-11 w-auto object-contain shrink-0 transition-transform group-hover:scale-105" />
               ) : (
                 <div
-                  className={`h-11 w-11 shrink-0 ${isBright ? 'rounded-2xl' : 'rounded-xl'} flex items-center justify-center text-white text-lg font-bold shadow-sm`}
+                  className={`h-9 w-9 sm:h-11 sm:w-11 shrink-0 ${isBright ? 'rounded-2xl' : 'rounded-xl'} flex items-center justify-center text-white text-sm sm:text-lg font-bold shadow-sm`}
                   style={{ backgroundColor: primary }}
                 >
                   {profile.shortName.substring(0, 2)}
@@ -144,12 +144,12 @@ export default function PublicWebsiteLayout({ profile }: { profile: TenantPublic
                 const norm = (s: string) => s.toLowerCase().replace(/\bsmas\b/g, 'sma').replace(/[^a-z0-9]/g, '');
                 const showSubName = Boolean(subName && norm(subName) !== norm(mainName));
                 return (
-                  <div className="hidden sm:block max-w-[260px] lg:max-w-[240px] xl:max-w-[340px]">
-                    <span className={`${headingFontClass} block text-sm xl:text-base font-extrabold text-gray-900 leading-snug tracking-tight`}>
+                  <div className="min-w-0 max-w-[200px] sm:max-w-[260px] lg:max-w-[240px] xl:max-w-[340px]">
+                    <span className={`${headingFontClass} block text-xs sm:text-sm xl:text-base font-extrabold text-gray-900 leading-tight sm:leading-snug tracking-tight line-clamp-2`}>
                       {mainName}
                     </span>
                     {showSubName && (
-                      <p className="text-[10px] xl:text-[11px] text-gray-500 font-semibold tracking-wider uppercase leading-tight mt-0.5">
+                      <p className="hidden sm:block text-[10px] xl:text-[11px] text-gray-500 font-semibold tracking-wider uppercase leading-tight mt-0.5 truncate">
                         {subName}
                       </p>
                     )}
@@ -198,10 +198,10 @@ export default function PublicWebsiteLayout({ profile }: { profile: TenantPublic
               </div>
             </nav>
 
-            <div className="flex items-center lg:hidden space-x-3">
+            <div className="flex items-center lg:hidden space-x-2 sm:space-x-3 shrink-0">
               <Link
                 to={`${basePath}/login`}
-                className={`px-4 py-2 text-xs font-bold text-white ${isBright ? 'rounded-full' : 'rounded-lg'} shadow-sm`}
+                className={`px-3.5 sm:px-4 py-2 text-xs font-bold text-white whitespace-nowrap ${isBright ? 'rounded-full' : 'rounded-lg'} shadow-sm`}
                 style={{ backgroundColor: primary }}
               >
                 Login

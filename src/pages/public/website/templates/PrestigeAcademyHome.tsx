@@ -67,23 +67,39 @@ export default function PrestigeAcademyHome({
     <div className="bg-[#faf9f6] text-slate-900">
       {/* 1. Full-Bleed Cinematic Editorial Hero */}
       <section
-        className="relative overflow-hidden flex items-center min-h-[580px] md:min-h-[680px]"
+        className="relative overflow-hidden md:flex md:items-center md:min-h-[680px]"
         style={{ backgroundColor: primary }}
       >
         {profile.heroImage ? (
-          <div className="absolute inset-0 z-0">
-            <img
-              src={profile.heroImage}
-              alt={profile.schoolName}
-              className="w-full h-full object-cover opacity-45"
-            />
-            <div
-              className="absolute inset-0"
-              style={{
-                background: `linear-gradient(105deg, ${primary}eb 0%, ${primary}b8 50%, ${primary}66 100%)`,
-              }}
-            />
-          </div>
+          <>
+            {/* Mobile (< md): Banner utuh tanpa terpotong */}
+            <div className="md:hidden relative w-full" style={{ backgroundColor: primary }}>
+              <img
+                src={profile.heroImage}
+                alt={profile.schoolName}
+                className="w-full h-auto block object-contain"
+              />
+              <div
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-8"
+                style={{ background: `linear-gradient(to top, ${primary}, transparent)` }}
+              />
+            </div>
+
+            {/* Desktop (>= md): Full-bleed background */}
+            <div className="hidden md:block absolute inset-0 z-0">
+              <img
+                src={profile.heroImage}
+                alt={profile.schoolName}
+                className="w-full h-full object-cover opacity-45"
+              />
+              <div
+                className="absolute inset-0"
+                style={{
+                  background: `linear-gradient(105deg, ${primary}eb 0%, ${primary}b8 50%, ${primary}66 100%)`,
+                }}
+              />
+            </div>
+          </>
         ) : (
           <div
             className="absolute inset-0 z-0 opacity-20"
@@ -94,7 +110,7 @@ export default function PrestigeAcademyHome({
           />
         )}
 
-        <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 w-full py-24 pb-32">
+        <div className={`relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 w-full ${profile.heroImage ? 'pt-6 pb-20 sm:py-12 sm:pb-24' : 'py-16 pb-24'} md:py-24 md:pb-32`}>
           <div className="max-w-3xl">
             {(() => {
               const badgeName = (profile.officialName || profile.schoolName || '').trim();

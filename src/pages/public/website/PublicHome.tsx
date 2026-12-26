@@ -86,26 +86,39 @@ export default function PublicHome() {
   return (
     <div className="bg-white">
       {/* Hero Section */}
-      <section className="relative bg-gray-900 overflow-hidden flex items-center min-h-[600px] md:min-h-[720px]">
+      <section className="relative bg-gray-900 overflow-hidden md:flex md:items-center md:min-h-[720px]">
         {profile.heroImage && (
-          <div className="absolute inset-0 z-0">
-            <img src={profile.heroImage} alt="Hero" className="w-full h-full object-cover opacity-40 mix-blend-overlay" />
-            <div className="absolute inset-0 bg-gradient-to-r from-gray-900/90 to-gray-900/20" />
-          </div>
+          <>
+            {/* Mobile (< md): Tampilkan banner utuh tanpa terpotong agar teks/grafis banner tetap terbaca jelas */}
+            <div className="md:hidden relative w-full bg-gray-950">
+              <img
+                src={profile.heroImage}
+                alt={profile.schoolName || 'Hero'}
+                className="w-full h-auto block object-contain"
+              />
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-gray-900 to-transparent" />
+            </div>
+
+            {/* Desktop (>= md): Full-bleed background hero seperti semula */}
+            <div className="hidden md:block absolute inset-0 z-0">
+              <img src={profile.heroImage} alt={profile.schoolName || 'Hero'} className="w-full h-full object-cover opacity-40 mix-blend-overlay" />
+              <div className="absolute inset-0 bg-gradient-to-r from-gray-900/90 to-gray-900/20" />
+            </div>
+          </>
         )}
-        <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 w-full py-24">
+        <div className={`relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 w-full ${profile.heroImage ? 'pt-6 pb-10 sm:py-12' : 'py-16 sm:py-20'} md:py-24`}>
           <div className="max-w-3xl">
-            <h1 className={`${headingFontClass} text-4xl sm:text-5xl md:text-6xl lg:text-7xl font-extrabold text-white mb-6 leading-[1.1] tracking-tight`}>
+            <h1 className={`${headingFontClass} text-3xl sm:text-5xl md:text-6xl lg:text-7xl font-extrabold text-white mb-4 md:mb-6 leading-[1.1] tracking-tight`}>
               {profile.heroTitle}
             </h1>
-            <p className="text-lg md:text-xl text-gray-300 mb-10 max-w-2xl leading-relaxed font-medium">
+            <p className="text-base sm:text-lg md:text-xl text-gray-300 mb-7 md:mb-10 max-w-2xl leading-relaxed font-medium">
               {profile.heroSubtitle}
             </p>
-            <div className="flex flex-col sm:flex-row gap-4 sm:items-center">
+            <div className="flex flex-col sm:flex-row gap-3 sm:gap-4 sm:items-center">
               {isPpdbActive && (
                 <Link
                   to={`${basePath}/ppdb`}
-                  className="inline-flex items-center justify-center px-8 py-4 rounded-xl font-bold text-lg text-white shadow-lg shadow-black/20 transition-all hover:scale-[1.02] active:scale-[0.98]"
+                  className="inline-flex items-center justify-center px-6 py-3.5 md:px-8 md:py-4 rounded-xl font-bold text-base md:text-lg text-white shadow-lg shadow-black/20 transition-all hover:scale-[1.02] active:scale-[0.98]"
                   style={{ backgroundColor: profile.primaryColor }}
                 >
                   Info Pendaftaran
@@ -114,7 +127,7 @@ export default function PublicHome() {
               )}
               <Link
                 to={`${basePath}/halaman/profil`}
-                className="inline-flex items-center justify-center px-8 py-4 rounded-xl font-bold text-lg bg-white/10 text-white backdrop-blur-md hover:bg-white/20 transition-all border border-white/20"
+                className="inline-flex items-center justify-center px-6 py-3.5 md:px-8 md:py-4 rounded-xl font-bold text-base md:text-lg bg-white/10 text-white backdrop-blur-md hover:bg-white/20 transition-all border border-white/20"
               >
                 Profil Sekolah
               </Link>
