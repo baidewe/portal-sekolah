@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Activity,
   RefreshCw,
@@ -11,12 +11,19 @@ import {
   ChevronDown,
   ChevronUp,
   ArrowUpRight,
+  MessageSquareHeart,
 } from 'lucide-react';
 import type {
   PrincipalExecutiveSnapshot,
   ExecutiveHealthStatus,
   ExecutivePriorityAlert,
 } from '../../domains/academic/principalExecutiveAnalytics';
+import {
+  listLessonReflections,
+  summarizeMonthlyTeacherSatisfaction,
+  PRINCIPAL_MIN_SAMPLE_RESPONSES,
+  type LessonReflection,
+} from '../../domains/student/studentEngagementService';
 import PrincipalExecutiveAiPanel from './PrincipalExecutiveAiPanel';
 
 interface PrincipalExecutiveHealthCardProps {
@@ -106,6 +113,7 @@ export default function PrincipalExecutiveHealthCard({
   onNavigateTab,
 }: PrincipalExecutiveHealthCardProps) {
   const [snapshot, setSnapshot] = useState<PrincipalExecutiveSnapshot | null>(null);
+  const [monthlyReflections, setMonthlyReflections] = useState<LessonReflection[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [expandedDetail, setExpandedDetail] = useState(false);
@@ -117,20 +125,29 @@ export default function PrincipalExecutiveHealthCard({
       const qs = new URLSearchParams();
       if (tenantId) qs.set('tenantId', tenantId);
       if (monthYm) qs.set('month', monthYm);
-      const res = await fetch(`/api/principal/analytics/snapshot?${qs.toString()}`, {
-        credentials: 'include',
-      });
+      const [res, refs] = await Promise.all([
+        fetch(`/api/principal/analytics/snapshot?${qs.toString()}`, {
+          credentials: 'include',
+        }),
+        listLessonReflections(tenantId).catch(() => [] as LessonReflection[]),
+      ]);
       const json = await res.json();
       if (!res.ok || !json?.success || !json?.snapshot) {
         throw new Error(json?.error || 'Gagal memuat ringkasan operasional.');
       }
       setSnapshot(json.snapshot);
+      setMonthlyReflections(refs);
     } catch (err: any) {
       setError(err?.message || 'Gagal memuat ringkasan operasional.');
     } finally {
       setLoading(false);
     }
   }, [tenantId, monthYm]);
+
+  const teacherSatisfactionSummary = useMemo(
+    () => summarizeMonthlyTeacherSatisfaction(monthlyReflections, monthYm),
+    [monthlyReflections, monthYm]
+  );
 
   useEffect(() => {
     loadSnapshot();
@@ -594,6 +611,111 @@ export default function PrincipalExecutiveHealthCard({
                     <p className="text-gray-500">Belum ada mapel di bawah KKTP.</p>
                   )}
                 </div>
+              </div>
+            )}
+          </div>
+
+          {/* Rekap Bulanan Kepuasan & Pemahaman Pembelajaran per Guru (100% Anonim, Terverifikasi Hadir) */}
+          <div className="px-6 py-4 border-t border-gray-100 bg-slate-50/40">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div className="flex items-center gap-2">
+                <MessageSquareHeart className="w-4 h-4 text-indigo-600" />
+                <div>
+                  <h4 className="text-xs font-bold uppercase tracking-wide text-gray-800">
+                    Rekap Bulanan Kepuasan Pembelajaran per Guru ({formatMonthLabel(monthYm)})
+                  </h4>
+                  <p className="text-[11px] text-gray-500">
+                    100% Anonim · Terverifikasi hanya dari siswa Hadir · Bahan supervisi &amp; coaching mutu KBM
+                  </p>
+                </div>
+              </div>
+              {teacherSatisfactionSummary.totalResponses > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 font-bold">
+                    Kepuasan Sekolah: {teacherSatisfactionSummary.schoolAvgSatisfactionPercent}%
+                  </span>
+                  <span className="px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-800 border border-blue-200 font-semibold">
+                    Pemahaman: {teacherSatisfactionSummary.schoolAvgUnderstandingPercent}%
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-white text-gray-600 border border-gray-200">
+                    {teacherSatisfactionSummary.totalResponses} respon · {teacherSatisfactionSummary.totalSessions} sesi
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {teacherSatisfactionSummary.rows.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-gray-200 bg-white px-4 py-4 text-center text-xs text-gray-500">
+                Belum ada refleksi kepuasan siswa masuk pada bulan {formatMonthLabel(monthYm)}.
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-xl border border-gray-200 bg-white">
+                <table className="min-w-full divide-y divide-gray-100 text-xs">
+                  <thead className="bg-gray-50 text-[11px] uppercase text-gray-500">
+                    <tr>
+                      <th className="px-3.5 py-2.5 text-left font-bold">Guru &amp; Mapel</th>
+                      <th className="px-3 py-2.5 text-center font-bold">Sesi / Respon</th>
+                      <th className="px-3 py-2.5 text-center font-bold">Jelas · Suasana · Manfaat</th>
+                      <th className="px-3 py-2.5 text-center font-bold">Pemahaman</th>
+                      <th className="px-3 py-2.5 text-center font-bold">Kepuasan</th>
+                      <th className="px-3.5 py-2.5 text-center font-bold">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {teacherSatisfactionSummary.rows.map((row) => {
+                      const badge =
+                        row.status === 'insufficient_sample'
+                          ? {
+                              label: `Sampel < ${PRINCIPAL_MIN_SAMPLE_RESPONSES}`,
+                              cls: 'bg-slate-100 text-slate-600 border-slate-200',
+                            }
+                          : row.status === 'sangat_baik'
+                            ? {
+                                label: 'Sangat Baik',
+                                cls: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+                              }
+                            : row.status === 'baik'
+                              ? {
+                                  label: 'Baik',
+                                  cls: 'bg-blue-50 text-blue-700 border-blue-200',
+                                }
+                              : {
+                                  label: 'Perlu Coaching',
+                                  cls: 'bg-amber-50 text-amber-800 border-amber-200',
+                                };
+                      return (
+                        <tr key={row.teacherKey} className="hover:bg-gray-50/70">
+                          <td className="px-3.5 py-2.5">
+                            <div className="font-bold text-gray-900">{row.teacherName}</div>
+                            <div className="text-[11px] text-gray-500">
+                              {row.subjects.join(', ') || '-'}
+                              {row.classes.length > 0 ? ` · Kelas ${row.classes.join(', ')}` : ''}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2.5 text-center text-gray-700 font-semibold whitespace-nowrap">
+                            {row.sessionCount} sesi · {row.responseCount} respon
+                          </td>
+                          <td className="px-3 py-2.5 text-center text-[11px] text-gray-600 whitespace-nowrap">
+                            {row.avgClarityPercent}% · {row.avgAtmospherePercent}% · {row.avgRelevancePercent}%
+                          </td>
+                          <td className="px-3 py-2.5 text-center font-bold text-gray-800">
+                            {row.avgUnderstandingPercent}%
+                          </td>
+                          <td className="px-3 py-2.5 text-center font-extrabold text-indigo-700">
+                            {row.avgSatisfactionPercent}%
+                          </td>
+                          <td className="px-3.5 py-2.5 text-center whitespace-nowrap">
+                            <span
+                              className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-bold border ${badge.cls}`}
+                            >
+                              {badge.label}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
             )}
           </div>

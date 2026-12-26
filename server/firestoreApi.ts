@@ -264,6 +264,71 @@ const CURRICULUM_ADMIN_WRITE_COLLECTIONS = new Set([
 
 const PLATFORM_PRIVILEGED_ROLES = new Set(['platform_admin', 'platform_engineer', 'platform_support']);
 
+const PRESENT_ATTENDANCE_STATUSES = new Set(['H', 'HADIR', 'T', 'TERLAMBAT', 'PRESENT', 'LATE']);
+
+/**
+ * Verifies whether a student UID is recorded as physically present (Hadir / Terlambat)
+ * in a teacher's attendance_logs entry. Absent students (Sakit/Izin/Alpa) or non-classmates return false.
+ */
+export function isStudentPresentInAttendanceRecord(
+  attendanceLog: Record<string, any> | null | undefined,
+  studentUid: string
+): boolean {
+  if (!attendanceLog || !studentUid) return false;
+  const target = String(studentUid).trim();
+  const list = Array.isArray(attendanceLog.students)
+    ? attendanceLog.students
+    : Array.isArray(attendanceLog.records)
+      ? attendanceLog.records
+      : [];
+
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const itemUid = String(item.uid || item.studentId || item.id || '').trim();
+    if (itemUid && itemUid === target) {
+      const st = String(item.status || '').trim().toUpperCase();
+      return PRESENT_ATTENDANCE_STATUSES.has(st);
+    }
+  }
+  return false;
+}
+
+/**
+ * Enforces a fresh reflection submission window (default max 7 days after session date)
+ * so ratings remain objective and cannot be submitted weeks/months later.
+ */
+export function isWithinReflectionWindow(
+  sessionDateIso: string | null | undefined,
+  nowMs = Date.now(),
+  maxDays = 7
+): boolean {
+  const raw = String(sessionDateIso || '').trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return true;
+  const parsedMs = Date.parse(`${raw}T23:59:59Z`);
+  if (Number.isNaN(parsedMs)) return true;
+  const elapsedDays = (nowMs - parsedMs) / (24 * 60 * 60 * 1000);
+  return elapsedDays <= maxDays;
+}
+
+/**
+ * Strips all student-identifying fields from a lesson_reflections document before sending to
+ * teachers, curriculum managers, or principals (strict 100% anonymity, even against Network Tab inspection).
+ */
+export function anonymizeLessonReflectionForReader(
+  docId: string,
+  data: Record<string, any>
+): { id: string; data: Record<string, any> } {
+  const anonId = `anon_${crypto.createHash('sha256').update(String(docId)).digest('hex').slice(0, 12)}`;
+  const redacted: Record<string, any> = {
+    ...data,
+    id: anonId,
+    studentId: '',
+    studentName: 'Siswa (Anonim)',
+    isAnonymous: true,
+  };
+  return { id: anonId, data: redacted };
+}
+
 interface EffectiveUserRoles {
   roles: Set<string>;
   isPlatformStaff: boolean;
@@ -803,6 +868,110 @@ async function enforceCollectionWriteRBAC(
     return { allowed: true };
   }
 
+  // 2f. Student Lesson Reflections & Satisfaction Ratings (lesson_reflections)
+  // Strict rules:
+  // - Only students physically marked Hadir/Terlambat in `attendance_logs` may submit (blocks Sakit/Izin/Alpa).
+  // - Deterministic docId `${attendanceLogId}_${studentId}` enforces strictly 1 vote per student per meeting.
+  // - Must be submitted within 7 days of the session date.
+  // - Teachers/Curriculum/Principals CANNOT forge or alter student ratings (only School Admin may delete).
+  if (collectionPath === 'lesson_reflections') {
+    if (action === 'delete') {
+      if (eff.isSchoolAdmin) return { allowed: true };
+      return {
+        allowed: false,
+        status: 403,
+        error: 'Akses ditolak (RBAC): Hanya Admin Sekolah yang dapat menghapus data refleksi pembelajaran.',
+      };
+    }
+
+    const effectiveDoc = { ...(existingObj || {}), ...(incomingData || {}) };
+    const attendanceLogId = String(effectiveDoc.attendanceLogId || '').trim();
+    const targetStudentId = String(effectiveDoc.studentId || '').trim();
+
+    if (!attendanceLogId || !targetStudentId) {
+      return {
+        allowed: false,
+        status: 400,
+        error: 'Data sesi pertemuan (attendanceLogId) dan identitas siswa wajib lengkap.',
+      };
+    }
+
+    // Pure teachers / curriculum managers (non-admin) may NEVER create or alter student satisfaction scores
+    if ((eff.isTeacher || eff.isCurriculumManager) && !eff.isSchoolAdmin) {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'Akses ditolak (RBAC): Guru tidak dapat mengisi atau mengubah rating kepuasan siswa.',
+      };
+    }
+
+    // Non-admin caller (real student) MUST match their own authenticated session UID
+    if (!eff.isSchoolAdmin && targetStudentId !== user.uid) {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'Akses ditolak (RBAC): Anda hanya dapat mengisi refleksi atas nama akun Anda sendiri.',
+      };
+    }
+
+    // Enforce deterministic 1-student-1-vote docId per session
+    const expectedDocId = `${attendanceLogId}_${targetStudentId}`;
+    if (docId && docId !== expectedDocId) {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'Format ID refleksi tidak valid. Setiap siswa hanya berhak mengisi 1 kali per pertemuan.',
+      };
+    }
+
+    // Verify attendance_logs record exists and student was physically Hadir/Terlambat
+    const [attRows] = (await poolOrConn.query(
+      `SELECT data FROM app_documents WHERE collection_path = 'attendance_logs' AND doc_id = ? LIMIT 1`,
+      [attendanceLogId]
+    )) as [RowDataPacket[], any];
+
+    if (attRows.length === 0) {
+      return {
+        allowed: false,
+        status: 404,
+        error: 'Catatan absensi sesi pertemuan ini tidak ditemukan.',
+      };
+    }
+
+    let attLog: Record<string, any> = {};
+    try {
+      attLog = JSON.parse(attRows[0].data);
+    } catch {
+      attLog = {};
+    }
+
+    if (!isStudentPresentInAttendanceRecord(attLog, targetStudentId)) {
+      return {
+        allowed: false,
+        status: 403,
+        error:
+          'Hanya siswa yang tercatat Hadir pada pertemuan ini yang berhak memberikan refleksi & penilaian pembelajaran (siswa Sakit/Izin/Alpa tidak dapat mengisi).',
+      };
+    }
+
+    const sessionDate = String(attLog.date || attLog.tanggal || effectiveDoc.date || '').slice(0, 10);
+    if (!isWithinReflectionWindow(sessionDate)) {
+      return {
+        allowed: false,
+        status: 403,
+        error:
+          'Batas waktu pengisian refleksi untuk pertemuan ini telah berakhir (maksimal 7 hari setelah tanggal KBM).',
+      };
+    }
+
+    // Enforce strict anonymity flag on the stored payload
+    if (incomingData && typeof incomingData === 'object') {
+      incomingData.isAnonymous = true;
+    }
+
+    return { allowed: true };
+  }
+
   // 3. Users collection anti-privilege-escalation guard
   if (collectionPath === 'users') {
     const patch = incomingData || {};
@@ -947,15 +1116,29 @@ export function createFirestoreRouter(): Router {
         return res.json({ success: true, exists: false, id: docId, data: null });
       }
 
-      const parsed = JSON.parse(rows[0].data);
+      let finalId = rows[0].doc_id;
+      let finalData = JSON.parse(rows[0].data);
       if (collectionPath === 'supervisions' && user) {
-        const ok = await checkSupervisionOwnerOrAdmin(pool, user, parsed, 'read');
+        const ok = await checkSupervisionOwnerOrAdmin(pool, user, finalData, 'read');
         if (!ok) {
           return res.status(403).json({ success: false, error: 'Akses supervisi ditolak.' });
         }
       }
 
-      res.json({ success: true, exists: true, id: rows[0].doc_id, data: parsed });
+      if (collectionPath === 'lesson_reflections' && user) {
+        const eff = await getUserEffectiveRoles(pool, user);
+        const isOwnStudentDoc = String(finalData?.studentId || '') === user.uid;
+        if (!isOwnStudentDoc) {
+          if (!eff.isTeacher && !eff.isCurriculumManager && !eff.isSchoolAdmin) {
+            return res.status(403).json({ success: false, error: 'Akses refleksi siswa lain ditolak.' });
+          }
+          const anon = anonymizeLessonReflectionForReader(String(finalId), finalData);
+          finalId = anon.id;
+          finalData = anon.data;
+        }
+      }
+
+      res.json({ success: true, exists: true, id: finalId, data: finalData });
     } catch (error) {
       console.error('[db/get-doc] Error:', error);
       res.status(500).json({ success: false, error: 'Gagal membaca dokumen dari MySQL' });
@@ -1026,6 +1209,23 @@ export function createFirestoreRouter(): Router {
           }
         }
         docs = filtered;
+      }
+
+      // Apply strict anonymity & privacy scoping on lesson_reflections BEFORE where filters
+      // so teachers/principals can NEVER probe by studentId or read student names.
+      if (collectionPath === 'lesson_reflections' && user) {
+        const eff = await getUserEffectiveRoles(pool, user);
+        const isPureStudent = !eff.isTeacher && !eff.isCurriculumManager && !eff.isSchoolAdmin;
+        const hasExplicitStudentFilter = whereList.some(
+          (w: any) => w.field === 'studentId' && w.op === '=='
+        );
+
+        if (isPureStudent) {
+          docs = docs.filter((d) => String(d.data?.studentId || '') === user.uid);
+        } else if (!(eff.isSchoolAdmin && hasExplicitStudentFilter)) {
+          // Redact studentId, studentName, and docId for teachers, curriculum, principals, and general admin views
+          docs = docs.map((d) => anonymizeLessonReflectionForReader(d.id, d.data));
+        }
       }
 
       // Apply all where filters

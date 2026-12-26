@@ -7,6 +7,8 @@ import {
   updateDoc,
   deleteDoc,
   addDoc,
+  query,
+  where,
 } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import type { RaportExtracurricularItem } from '../academic/raportUtils';
@@ -71,6 +73,38 @@ export const PACE_OPTIONS: Array<{ value: LessonPaceMood; label: string }> = [
   { value: 'butuh_contoh', label: 'Butuh Contoh Nyata' },
 ];
 
+export const SATISFACTION_SCALE_OPTIONS: Array<{
+  value: UnderstandingLevel;
+  label: string;
+  percent: number;
+}> = [
+  { value: 1, label: 'Kurang', percent: 25 },
+  { value: 2, label: 'Cukup', percent: 50 },
+  { value: 3, label: 'Baik', percent: 75 },
+  { value: 4, label: 'Sangat Baik', percent: 100 },
+];
+
+export const SATISFACTION_RUBRIC_ASPECTS = [
+  {
+    key: 'satisfactionClarity' as const,
+    label: 'Kejelasan Penyampaian Guru',
+    hint: 'Materi dijelaskan runtut, mudah diikuti, dan jelas.',
+  },
+  {
+    key: 'satisfactionAtmosphere' as const,
+    label: 'Suasana & Kenyamanan Kelas',
+    hint: 'Suasana menyenangkan, suportif, dan aman untuk bertanya.',
+  },
+  {
+    key: 'satisfactionRelevance' as const,
+    label: 'Kebermanfaatan & Keterkaitan Nyata',
+    hint: 'Terasa manfaatnya atau relevan dengan kehidupan nyata.',
+  },
+] as const;
+
+export const REFLECTION_MAX_WINDOW_DAYS = 7;
+export const PRINCIPAL_MIN_SAMPLE_RESPONSES = 3;
+
 export const EXTRACURRICULAR_CATEGORIES = [
   'Wajib',
   'Olahraga',
@@ -133,6 +167,12 @@ export interface LessonReflection {
   studentName: string;
   isAnonymous: boolean;
   understanding: UnderstandingLevel;
+  /** 3-aspect simple PPA 2025 satisfaction rubric (1..4 each = 25%..100%) */
+  satisfactionClarity?: UnderstandingLevel;
+  satisfactionAtmosphere?: UnderstandingLevel;
+  satisfactionRelevance?: UnderstandingLevel;
+  /** Snapshot of present student count in that session for participation rate display */
+  presentCountSnapshot?: number;
   pace: LessonPaceMood;
   confusionNote?: string;
   questionToTeacher?: string;
@@ -247,6 +287,96 @@ export function understandingToPercent(level: number): number {
   return 25;
 }
 
+export function satisfactionLevelToPercent(level?: number | null): number {
+  const n = Number(level || 0);
+  if (n >= 4) return 100;
+  if (n === 3) return 75;
+  if (n === 2) return 50;
+  if (n === 1) return 25;
+  return 75;
+}
+
+export function computeSingleReflectionSatisfactionPercent(r: LessonReflection): number {
+  const hasRubric =
+    typeof r.satisfactionClarity === 'number' ||
+    typeof r.satisfactionAtmosphere === 'number' ||
+    typeof r.satisfactionRelevance === 'number';
+  if (hasRubric) {
+    const vals = [r.satisfactionClarity, r.satisfactionAtmosphere, r.satisfactionRelevance]
+      .filter((v): v is UnderstandingLevel => typeof v === 'number' && v >= 1 && v <= 4);
+    if (vals.length > 0) {
+      return Math.round(
+        vals.reduce((sum, v) => sum + satisfactionLevelToPercent(v), 0) / vals.length
+      );
+    }
+  }
+  // Graceful fallback for legacy reflections created before the 3-aspect rubric
+  const paceScore =
+    r.pace === 'menyenangkan'
+      ? 95
+      : r.pace === 'pas'
+        ? 80
+        : r.pace === 'butuh_contoh'
+          ? 65
+          : 55;
+  return Math.round((understandingToPercent(Number(r.understanding || 3)) + paceScore) / 2);
+}
+
+const CLIENT_PRESENT_STATUSES = new Set(['H', 'HADIR', 'T', 'TERLAMBAT', 'PRESENT', 'LATE']);
+const CLIENT_ABSENT_STATUSES = new Set(['S', 'SAKIT', 'I', 'IZIN', 'A', 'ALFA', 'ALPA', 'ABSENT']);
+
+export function inspectStudentAttendanceInLog(
+  attendanceLog: Record<string, any> | null | undefined,
+  studentId: string
+): {
+  eligibility: 'present' | 'absent' | 'not_listed';
+  rawStatus: string | null;
+  presentCount: number;
+} {
+  if (!attendanceLog) {
+    return { eligibility: 'not_listed', rawStatus: null, presentCount: 0 };
+  }
+  const list = Array.isArray(attendanceLog.students)
+    ? attendanceLog.students
+    : Array.isArray(attendanceLog.records)
+      ? attendanceLog.records
+      : [];
+
+  let presentCount = 0;
+  let eligibility: 'present' | 'absent' | 'not_listed' = 'not_listed';
+  let rawStatus: string | null = null;
+  const target = String(studentId || '').trim();
+
+  for (const row of list) {
+    if (!row || typeof row !== 'object') continue;
+    const st = String(row.status || '').trim().toUpperCase();
+    if (CLIENT_PRESENT_STATUSES.has(st)) presentCount++;
+    const uid = String(row.uid || row.studentId || row.id || '').trim();
+    if (target && uid === target) {
+      rawStatus = st || null;
+      if (CLIENT_PRESENT_STATUSES.has(st)) {
+        eligibility = 'present';
+      } else if (CLIENT_ABSENT_STATUSES.has(st)) {
+        eligibility = 'absent';
+      }
+    }
+  }
+
+  return { eligibility, rawStatus, presentCount };
+}
+
+export function isWithinReflectionWindowClient(
+  sessionDateIso: string | null | undefined,
+  nowMs = Date.now(),
+  maxDays = REFLECTION_MAX_WINDOW_DAYS
+): boolean {
+  const raw = String(sessionDateIso || '').trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return true;
+  const parsedMs = Date.parse(`${raw}T23:59:59Z`);
+  if (Number.isNaN(parsedMs)) return true;
+  return (nowMs - parsedMs) / (24 * 60 * 60 * 1000) <= maxDays;
+}
+
 export interface SessionReflectionSummary {
   attendanceLogId: string;
   date: string;
@@ -255,10 +385,18 @@ export interface SessionReflectionSummary {
   pertemuan?: string;
   materi?: string;
   responseCount: number;
+  presentCountSnapshot?: number;
   avgUnderstandingPercent: number;
+  avgSatisfactionPercent: number;
+  avgClarityPercent: number;
+  avgAtmospherePercent: number;
+  avgRelevancePercent: number;
   needsHelpCount: number; // understanding <= 2
   unansweredQuestionsCount: number;
   topPace: LessonPaceMood | null;
+  paceDistribution: Record<LessonPaceMood, number>;
+  /** Strictly anonymous aggregated notes (never paired with student names or individual scores) */
+  anonymousNotes: string[];
   items: LessonReflection[];
 }
 
@@ -279,23 +417,51 @@ export function summarizeReflectionsBySession(
     const first = items[0];
     const sumPct = items.reduce((s, r) => s + understandingToPercent(Number(r.understanding || 3)), 0);
     const avgUnderstandingPercent = Math.round(sumPct / items.length);
+
+    const sumSat = items.reduce((s, r) => s + computeSingleReflectionSatisfactionPercent(r), 0);
+    const avgSatisfactionPercent = Math.round(sumSat / items.length);
+
+    const avgAspect = (key: 'satisfactionClarity' | 'satisfactionAtmosphere' | 'satisfactionRelevance') => {
+      const vals = items
+        .map((r) => r[key])
+        .filter((v): v is UnderstandingLevel => typeof v === 'number' && v >= 1 && v <= 4);
+      if (vals.length === 0) return avgSatisfactionPercent;
+      return Math.round(vals.reduce((s, v) => s + satisfactionLevelToPercent(v), 0) / vals.length);
+    };
+
     const needsHelpCount = items.filter((r) => Number(r.understanding || 3) <= 2).length;
     const unansweredQuestionsCount = items.filter(
       (r) => Boolean(String(r.questionToTeacher || '').trim()) && !String(r.teacherReply || '').trim()
     ).length;
 
-    const paceCounts = new Map<LessonPaceMood, number>();
+    const paceDistribution: Record<LessonPaceMood, number> = {
+      menyenangkan: 0,
+      pas: 0,
+      terlalu_cepat: 0,
+      butuh_contoh: 0,
+    };
     for (const r of items) {
-      if (r.pace) paceCounts.set(r.pace, (paceCounts.get(r.pace) || 0) + 1);
+      if (r.pace && paceDistribution[r.pace] !== undefined) {
+        paceDistribution[r.pace]++;
+      }
     }
     let topPace: LessonPaceMood | null = null;
     let bestCount = 0;
-    for (const [p, c] of paceCounts.entries()) {
+    for (const [p, c] of Object.entries(paceDistribution) as Array<[LessonPaceMood, number]>) {
       if (c > bestCount) {
         bestCount = c;
         topPace = p;
       }
     }
+
+    const presentSnap = items.reduce(
+      (max, r) => Math.max(max, Number(r.presentCountSnapshot || 0)),
+      0
+    );
+
+    const anonymousNotes = items
+      .flatMap((r) => [String(r.confusionNote || '').trim(), String(r.questionToTeacher || '').trim()])
+      .filter(Boolean);
 
     out.push({
       attendanceLogId: logId,
@@ -305,15 +471,149 @@ export function summarizeReflectionsBySession(
       pertemuan: first.pertemuan,
       materi: first.materi,
       responseCount: items.length,
+      ...(presentSnap > 0 ? { presentCountSnapshot: presentSnap } : {}),
       avgUnderstandingPercent,
+      avgSatisfactionPercent,
+      avgClarityPercent: avgAspect('satisfactionClarity'),
+      avgAtmospherePercent: avgAspect('satisfactionAtmosphere'),
+      avgRelevancePercent: avgAspect('satisfactionRelevance'),
       needsHelpCount,
       unansweredQuestionsCount,
       topPace,
+      paceDistribution,
+      anonymousNotes,
       items: [...items].sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0)),
     });
   }
 
   return out.sort((a, b) => b.date.localeCompare(a.date));
+}
+
+export interface MonthlyTeacherSatisfactionRow {
+  teacherKey: string;
+  teacherId: string;
+  teacherName: string;
+  subjects: string[];
+  classes: string[];
+  sessionCount: number;
+  responseCount: number;
+  avgSatisfactionPercent: number;
+  avgUnderstandingPercent: number;
+  avgClarityPercent: number;
+  avgAtmospherePercent: number;
+  avgRelevancePercent: number;
+  hasEnoughSample: boolean;
+  status: 'insufficient_sample' | 'sangat_baik' | 'baik' | 'perlu_coaching';
+}
+
+/**
+ * Aggregates 100% anonymous monthly learning satisfaction & understanding per teacher
+ * for the Principal Dashboard (includes Minimum Sample Guard >= 3 responses for fairness).
+ */
+export function summarizeMonthlyTeacherSatisfaction(
+  reflections: LessonReflection[],
+  monthYm?: string
+): {
+  rows: MonthlyTeacherSatisfactionRow[];
+  totalResponses: number;
+  totalSessions: number;
+  schoolAvgSatisfactionPercent: number | null;
+  schoolAvgUnderstandingPercent: number | null;
+} {
+  const cleanYm = String(monthYm || '').trim();
+  const filtered = (reflections || []).filter((r) => {
+    if (!r) return false;
+    if (!cleanYm) return true;
+    return String(r.date || '').startsWith(cleanYm);
+  });
+
+  if (filtered.length === 0) {
+    return {
+      rows: [],
+      totalResponses: 0,
+      totalSessions: 0,
+      schoolAvgSatisfactionPercent: null,
+      schoolAvgUnderstandingPercent: null,
+    };
+  }
+
+  const byTeacher = new Map<string, LessonReflection[]>();
+  const allSessions = new Set<string>();
+  for (const r of filtered) {
+    if (r.attendanceLogId) allSessions.add(String(r.attendanceLogId));
+    const key = String(r.teacherId || r.teacherName || 'unknown').trim().toLowerCase();
+    const arr = byTeacher.get(key) || [];
+    arr.push(r);
+    byTeacher.set(key, arr);
+  }
+
+  const rows: MonthlyTeacherSatisfactionRow[] = [];
+  for (const [teacherKey, list] of byTeacher.entries()) {
+    const first = list[0];
+    const sessions = new Set(list.map((r) => r.attendanceLogId).filter(Boolean));
+    const subjects = Array.from(new Set(list.map((r) => String(r.subject || '').trim()).filter(Boolean)));
+    const classes = Array.from(new Set(list.map((r) => String(r.className || '').trim()).filter(Boolean)));
+
+    const avgSatisfactionPercent = Math.round(
+      list.reduce((s, r) => s + computeSingleReflectionSatisfactionPercent(r), 0) / list.length
+    );
+    const avgUnderstandingPercent = Math.round(
+      list.reduce((s, r) => s + understandingToPercent(Number(r.understanding || 3)), 0) / list.length
+    );
+    const avgAspect = (key: 'satisfactionClarity' | 'satisfactionAtmosphere' | 'satisfactionRelevance') => {
+      const vals = list
+        .map((r) => r[key])
+        .filter((v): v is UnderstandingLevel => typeof v === 'number' && v >= 1 && v <= 4);
+      if (vals.length === 0) return avgSatisfactionPercent;
+      return Math.round(vals.reduce((s, v) => s + satisfactionLevelToPercent(v), 0) / vals.length);
+    };
+
+    const hasEnoughSample = list.length >= PRINCIPAL_MIN_SAMPLE_RESPONSES;
+    const status: MonthlyTeacherSatisfactionRow['status'] = !hasEnoughSample
+      ? 'insufficient_sample'
+      : avgSatisfactionPercent >= 85
+        ? 'sangat_baik'
+        : avgSatisfactionPercent >= 70
+          ? 'baik'
+          : 'perlu_coaching';
+
+    rows.push({
+      teacherKey,
+      teacherId: String(first.teacherId || ''),
+      teacherName: String(first.teacherName || 'Guru Mapel'),
+      subjects,
+      classes,
+      sessionCount: sessions.size,
+      responseCount: list.length,
+      avgSatisfactionPercent,
+      avgUnderstandingPercent,
+      avgClarityPercent: avgAspect('satisfactionClarity'),
+      avgAtmospherePercent: avgAspect('satisfactionAtmosphere'),
+      avgRelevancePercent: avgAspect('satisfactionRelevance'),
+      hasEnoughSample,
+      status,
+    });
+  }
+
+  rows.sort((a, b) => {
+    if (a.hasEnoughSample !== b.hasEnoughSample) return a.hasEnoughSample ? -1 : 1;
+    return b.avgSatisfactionPercent - a.avgSatisfactionPercent || b.responseCount - a.responseCount;
+  });
+
+  const schoolAvgSatisfactionPercent = Math.round(
+    filtered.reduce((s, r) => s + computeSingleReflectionSatisfactionPercent(r), 0) / filtered.length
+  );
+  const schoolAvgUnderstandingPercent = Math.round(
+    filtered.reduce((s, r) => s + understandingToPercent(Number(r.understanding || 3)), 0) / filtered.length
+  );
+
+  return {
+    rows,
+    totalResponses: filtered.length,
+    totalSessions: allSessions.size,
+    schoolAvgSatisfactionPercent,
+    schoolAvgUnderstandingPercent,
+  };
 }
 
 export function mapEnrollmentsToRaportExtracurriculars(
@@ -421,6 +721,20 @@ export async function listLessonReflections(tenantId?: string): Promise<LessonRe
     .sort((a, b) => Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0));
 }
 
+export async function listMyLessonReflections(
+  studentId: string,
+  tenantId?: string
+): Promise<LessonReflection[]> {
+  if (!studentId) return [];
+  const snap = await getDocs(
+    query(collection(db, 'lesson_reflections'), where('studentId', '==', studentId))
+  );
+  return snap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as any) }) as LessonReflection)
+    .filter((r) => matchTenantScope(r, tenantId))
+    .sort((a, b) => Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0));
+}
+
 export async function saveLessonReflection(
   payload: Omit<LessonReflection, 'id' | 'createdAt' | 'updatedAt'> & { createdAt?: number }
 ): Promise<LessonReflection> {
@@ -428,6 +742,7 @@ export async function saveLessonReflection(
   const now = Date.now();
   const docData: LessonReflection = {
     ...payload,
+    isAnonymous: true,
     id,
     createdAt: payload.createdAt || now,
     updatedAt: now,

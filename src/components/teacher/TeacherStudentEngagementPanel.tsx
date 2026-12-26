@@ -15,7 +15,6 @@ import {
   PACE_OPTIONS,
   EXTRACURRICULAR_PREDICATES,
   listLessonReflections,
-  replyLessonReflection,
   summarizeReflectionsBySession,
   listExtracurricularCatalog,
   listStudentExtracurriculars,
@@ -54,8 +53,7 @@ export default function TeacherStudentEngagementPanel({
   const [enrollments, setEnrollments] = useState<StudentExtracurricularEnrollment[]>([]);
   const [consultations, setConsultations] = useState<StudentConsultationItem[]>([]);
 
-  // Reply inputs
-  const [reflectionReplies, setReflectionReplies] = useState<Record<string, string>>({});
+  // Reply inputs (consultations only — reflections are 100% anonymous aggregates)
   const [consultReplies, setConsultReplies] = useState<Record<string, string>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
 
@@ -134,37 +132,10 @@ export default function TeacherStudentEngagementPanel({
 
   const sessionSummaries = useMemo(() => summarizeReflectionsBySession(reflections), [reflections]);
 
-  const openQuestionsCount = useMemo(
-    () =>
-      reflections.filter(
-        (r) => Boolean(String(r.questionToTeacher || '').trim()) && !String(r.teacherReply || '').trim()
-      ).length,
-    [reflections]
-  );
-
   const openConsultsCount = useMemo(
     () => consultations.filter((c) => c.status === 'open').length,
     [consultations]
   );
-
-  const handleReplyReflection = async (refId: string) => {
-    const text = (reflectionReplies[refId] || '').trim();
-    if (!text || frozen) return;
-    setSavingId(refId);
-    try {
-      await replyLessonReflection(refId, text);
-      setReflections((prev) =>
-        prev.map((r) =>
-          r.id === refId ? { ...r, teacherReply: text, teacherRepliedAt: Date.now() } : r
-        )
-      );
-      setReflectionReplies((prev) => ({ ...prev, [refId]: '' }));
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setSavingId(null);
-    }
-  };
 
   const handleSaveGrade = async (enrollmentId: string) => {
     const draft = gradeDrafts[enrollmentId];
@@ -237,12 +208,7 @@ export default function TeacherStudentEngagementPanel({
           }`}
         >
           <MessageSquareHeart className="w-4 h-4" />
-          <span>Refleksi Kelas</span>
-          {openQuestionsCount > 0 && (
-            <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px]">
-              {openQuestionsCount}
-            </span>
-          )}
+          <span>Refleksi &amp; Kepuasan ({sessionSummaries.length})</span>
         </button>
 
         <button
@@ -290,9 +256,25 @@ export default function TeacherStudentEngagementPanel({
           </div>
         ) : (
           <div className="space-y-4">
+            <div className="rounded-xl bg-indigo-50/70 border border-indigo-200 px-4 py-2.5 text-xs text-indigo-900">
+              <strong>Mode 100% Anonim &amp; Terverifikasi Kehadiran:</strong> Hanya siswa yang tercatat{' '}
+              <strong>Hadir</strong> pada sesi absensi yang dapat menilai. Anda melihat persentase kepuasan &amp;
+              pemahaman agregat per pertemuan tanpa identitas siswa. Untuk tanya jawab personal (dengan nama siswa),
+              buka tab <strong>Tanya Guru &amp; Aspirasi</strong>.
+            </div>
+
             {sessionSummaries.map((sess) => {
               const paceLabel =
                 PACE_OPTIONS.find((p) => p.value === sess.topPace)?.label || '-';
+              const participationLabel = sess.presentCountSnapshot
+                ? `${sess.responseCount}/${sess.presentCountSnapshot} siswa hadir`
+                : `${sess.responseCount} siswa hadir`;
+              const pctBadgeClass = (pct: number) =>
+                pct >= 80
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : pct >= 65
+                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                    : 'bg-rose-50 text-rose-700 border-rose-200';
               return (
                 <div
                   key={sess.attendanceLogId}
@@ -318,15 +300,14 @@ export default function TeacherStudentEngagementPanel({
 
                     <div className="flex flex-wrap items-center gap-2 text-xs">
                       <span
-                        className={`px-2.5 py-1 rounded-full font-bold border ${
-                          sess.avgUnderstandingPercent >= 75
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                            : sess.avgUnderstandingPercent >= 55
-                              ? 'bg-amber-50 text-amber-800 border-amber-200'
-                              : 'bg-rose-50 text-rose-700 border-rose-200'
-                        }`}
+                        className={`px-3 py-1 rounded-full font-extrabold border ${pctBadgeClass(sess.avgSatisfactionPercent)}`}
                       >
-                        Pemahaman {sess.avgUnderstandingPercent}% ({sess.responseCount} siswa)
+                        Kepuasan {sess.avgSatisfactionPercent}%
+                      </span>
+                      <span
+                        className={`px-2.5 py-1 rounded-full font-bold border ${pctBadgeClass(sess.avgUnderstandingPercent)}`}
+                      >
+                        Pemahaman {sess.avgUnderstandingPercent}% ({participationLabel})
                       </span>
                       <span className="px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200 font-semibold">
                         Ritme: {paceLabel}
@@ -334,78 +315,56 @@ export default function TeacherStudentEngagementPanel({
                       {sess.needsHelpCount > 0 && (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-200 font-semibold">
                           <AlertTriangle className="w-3 h-3" />
-                          {sess.needsHelpCount} butuh pengulangan
+                          {Math.round((sess.needsHelpCount / Math.max(1, sess.responseCount)) * 100)}% butuh pengulangan
                         </span>
                       )}
                     </div>
                   </div>
 
-                  {/* Individual reflections & Q&A */}
-                  <div className="space-y-2.5">
-                    {sess.items.map((r) => (
+                  {/* 3-Aspect PPA 2025 Percentage Breakdown (100% Aggregate, Zero Student Names) */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    {[
+                      { label: 'Kejelasan Penyampaian', pct: sess.avgClarityPercent },
+                      { label: 'Suasana & Kenyamanan Kelas', pct: sess.avgAtmospherePercent },
+                      { label: 'Kebermanfaatan Nyata', pct: sess.avgRelevancePercent },
+                    ].map((metric) => (
                       <div
-                        key={r.id}
-                        className="rounded-xl bg-gray-50/80 border border-gray-200/70 p-3.5 text-xs space-y-2"
+                        key={metric.label}
+                        className="rounded-xl bg-gray-50/80 border border-gray-200/70 p-3 space-y-1.5"
                       >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-bold text-gray-800">
-                            {r.isAnonymous ? 'Siswa (Anonim)' : r.studentName}
-                          </span>
-                          <span className="text-[11px] font-semibold text-gray-500">
-                            Skor paham: {r.understanding}/4 ·{' '}
-                            {PACE_OPTIONS.find((p) => p.value === r.pace)?.label || r.pace}
-                          </span>
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-gray-700">{metric.label}</span>
+                          <span className="font-extrabold text-gray-900">{metric.pct}%</span>
                         </div>
-
-                        {r.confusionNote && (
-                          <p className="text-gray-700">
-                            <span className="font-semibold text-amber-800">Kendala: </span>
-                            {r.confusionNote}
-                          </p>
-                        )}
-
-                        {r.questionToTeacher && (
-                          <div className="rounded-lg bg-white border border-indigo-200 p-2.5 space-y-2">
-                            <p className="text-gray-900">
-                              <span className="font-bold text-indigo-700">Pertanyaan: </span>
-                              {r.questionToTeacher}
-                            </p>
-
-                            {r.teacherReply ? (
-                              <div className="text-emerald-800 bg-emerald-50 rounded px-2.5 py-1.5">
-                                <span className="font-bold">Balasan Anda: </span>
-                                {r.teacherReply}
-                              </div>
-                            ) : !frozen ? (
-                              <div className="flex items-center gap-2">
-                                <input
-                                  type="text"
-                                  value={reflectionReplies[r.id] || ''}
-                                  onChange={(e) =>
-                                    setReflectionReplies((prev) => ({
-                                      ...prev,
-                                      [r.id]: e.target.value,
-                                    }))
-                                  }
-                                  placeholder="Tulis balasan singkat untuk siswa..."
-                                  className="flex-1 border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs bg-white outline-none focus:border-indigo-500"
-                                />
-                                <button
-                                  type="button"
-                                  disabled={savingId === r.id || !(reflectionReplies[r.id] || '').trim()}
-                                  onClick={() => handleReplyReflection(r.id)}
-                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold disabled:opacity-50"
-                                >
-                                  <Send className="w-3 h-3" />
-                                  <span>Balas</span>
-                                </button>
-                              </div>
-                            ) : null}
-                          </div>
-                        )}
+                        <div className="w-full h-1.5 rounded-full bg-gray-200 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${
+                              metric.pct >= 80
+                                ? 'bg-emerald-500'
+                                : metric.pct >= 65
+                                  ? 'bg-amber-500'
+                                  : 'bg-rose-500'
+                            }`}
+                            style={{ width: `${Math.min(100, Math.max(0, metric.pct))}%` }}
+                          />
+                        </div>
                       </div>
                     ))}
                   </div>
+
+                  {/* Anonymous class notes (without student names or individual scores) */}
+                  {sess.anonymousNotes.length > 0 && (
+                    <div className="rounded-xl bg-amber-50/60 border border-amber-200/80 p-3.5 space-y-1.5">
+                      <p className="text-[11px] font-bold uppercase tracking-wide text-amber-900">
+                        Masukan Anonim Kelas ({sess.anonymousNotes.length})
+                      </p>
+                      <ul className="list-disc pl-4 space-y-1 text-xs text-gray-700">
+                        {sess.anonymousNotes.map((note, nIdx) => (
+                          <li key={nIdx}>{note}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                 </div>
               );
             })}

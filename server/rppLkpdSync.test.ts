@@ -39,6 +39,16 @@ import {
   extractJsonObjectFromRawText,
   wrapPromptForExternalGeminiChat,
 } from './teacherAiApi';
+import {
+  isStudentPresentInAttendanceRecord,
+  isWithinReflectionWindow,
+  anonymizeLessonReflectionForReader,
+} from './firestoreApi';
+import {
+  summarizeReflectionsBySession,
+  summarizeMonthlyTeacherSatisfaction,
+  type LessonReflection,
+} from '../src/domains/student/studentEngagementService';
 
 const sampleMeta: BuildRppPromptInput = {
   groundingPromptText: 'Sekolah SMA Islam Diponegoro Wagir.',
@@ -704,7 +714,7 @@ test('Non-MIPA BSKAP 046/2025 Discipline Adapters (PJOK, Seni Budaya, Bahasa, PA
   const pjokLkpd = validateAndNormalizeStructuredLkpd({}, pjokRpp);
   const pjokVisible = JSON.stringify({
     rppStages: pjokRpp.pengalamanBelajar,
-    rppObs: pjokRpp.asesmen.observasiFormatif,
+    rppObs: pjokRpp.observasiFormatif,
     rppRubrik: pjokRpp.asesmen.rubrikKktp,
     lkpdStages: pjokLkpd.tahapanLkpd,
   }).toLowerCase();
@@ -718,7 +728,7 @@ test('Non-MIPA BSKAP 046/2025 Discipline Adapters (PJOK, Seni Budaya, Bahasa, PA
   const seniLkpd = validateAndNormalizeStructuredLkpd({}, seniRpp);
   const seniVisible = JSON.stringify({
     rppStages: seniRpp.pengalamanBelajar,
-    rppObs: seniRpp.asesmen.observasiFormatif,
+    rppObs: seniRpp.observasiFormatif,
     rppRubrik: seniRpp.asesmen.rubrikKktp,
     lkpdStages: seniLkpd.tahapanLkpd,
   }).toLowerCase();
@@ -732,10 +742,104 @@ test('Non-MIPA BSKAP 046/2025 Discipline Adapters (PJOK, Seni Budaya, Bahasa, PA
   const bhsLkpd = validateAndNormalizeStructuredLkpd({}, bhsRpp);
   const bhsVisible = JSON.stringify({
     rppStages: bhsRpp.pengalamanBelajar,
-    rppObs: bhsRpp.asesmen.observasiFormatif,
+    rppObs: bhsRpp.observasiFormatif,
     rppRubrik: bhsRpp.asesmen.rubrikKktp,
     lkpdStages: bhsLkpd.tahapanLkpd,
   }).toLowerCase();
   assert.equal(bhsVisible.includes('kalkulator'), false);
   assert.equal(bhsVisible.includes('mencongak'), false);
+});
+
+test('Student Reflection Security & Anonymity: blocks Sakit/Izin/Alpa, enforces 7-day window, redacts names, and computes monthly Principal recap', () => {
+  const sampleAttLog = {
+    date: '2026-12-26',
+    students: [
+      { uid: 'stu_hadir', name: 'Budi', status: 'H' },
+      { uid: 'stu_telat', name: 'Siti', status: 'T' },
+      { uid: 'stu_sakit', name: 'Andi', status: 'S' },
+      { uid: 'stu_izin', name: 'Dewi', status: 'I' },
+      { uid: 'stu_alpa', name: 'Riko', status: 'A' },
+    ],
+  };
+
+  // Only Hadir (H) & Terlambat (T) may submit reflections
+  assert.equal(isStudentPresentInAttendanceRecord(sampleAttLog, 'stu_hadir'), true);
+  assert.equal(isStudentPresentInAttendanceRecord(sampleAttLog, 'stu_telat'), true);
+  assert.equal(isStudentPresentInAttendanceRecord(sampleAttLog, 'stu_sakit'), false);
+  assert.equal(isStudentPresentInAttendanceRecord(sampleAttLog, 'stu_izin'), false);
+  assert.equal(isStudentPresentInAttendanceRecord(sampleAttLog, 'stu_alpa'), false);
+  assert.equal(isStudentPresentInAttendanceRecord(sampleAttLog, 'stu_outsider'), false);
+
+  // 7-day reflection window check
+  const nowDec26 = Date.parse('2026-12-26T12:00:00Z');
+  assert.equal(isWithinReflectionWindow('2026-12-26', nowDec26, 7), true);
+  assert.equal(isWithinReflectionWindow('2026-12-20', nowDec26, 7), true);
+  assert.equal(isWithinReflectionWindow('2026-12-10', nowDec26, 7), false);
+
+  // Strict server-side anonymization strips studentId, studentName, and hashes docId
+  const redacted = anonymizeLessonReflectionForReader('att_01_stu_hadir', {
+    attendanceLogId: 'att_01',
+    studentId: 'stu_hadir',
+    studentName: 'Budi Santoso',
+    isAnonymous: false,
+    understanding: 4,
+    satisfactionClarity: 4,
+  });
+  assert.equal(redacted.data.studentId, '');
+  assert.equal(redacted.data.studentName, 'Siswa (Anonim)');
+  assert.equal(redacted.data.isAnonymous, true);
+  assert.equal(redacted.id.includes('stu_hadir'), false);
+  assert.ok(redacted.id.startsWith('anon_'));
+
+  // Session & Monthly Principal summary with Minimum Sample Guard (>= 3 responses)
+  const makeRef = (
+    id: string,
+    teacherId: string,
+    teacherName: string,
+    clarity: 1 | 2 | 3 | 4,
+    atmo: 1 | 2 | 3 | 4,
+    rel: 1 | 2 | 3 | 4,
+    und: 1 | 2 | 3 | 4
+  ): LessonReflection => ({
+    id,
+    tenantId: 't1',
+    attendanceLogId: `att_${teacherId}`,
+    date: '2026-12-26',
+    className: 'X',
+    subject: 'MATEMATIKA',
+    teacherId,
+    teacherName,
+    studentId: '',
+    studentName: 'Siswa (Anonim)',
+    isAnonymous: true,
+    understanding: und,
+    satisfactionClarity: clarity,
+    satisfactionAtmosphere: atmo,
+    satisfactionRelevance: rel,
+    pace: 'menyenangkan',
+    createdAt: 1,
+    updatedAt: 1,
+  });
+
+  const refs: LessonReflection[] = [
+    makeRef('a1', 't_a', 'Bu Ririn', 4, 4, 4, 4), // 100%
+    makeRef('a2', 't_a', 'Bu Ririn', 4, 3, 4, 3), // 92%
+    makeRef('a3', 't_a', 'Bu Ririn', 3, 4, 3, 4), // 83%
+    makeRef('b1', 't_b', 'Pak Budi', 2, 2, 2, 2), // 50%, only 1 response -> insufficient_sample
+  ];
+
+  const bySession = summarizeReflectionsBySession(refs);
+  assert.equal(bySession.length, 2);
+  const ririnSess = bySession.find((s) => s.attendanceLogId === 'att_t_a')!;
+  assert.equal(ririnSess.responseCount, 3);
+  assert.equal(ririnSess.avgSatisfactionPercent, 92);
+
+  const monthly = summarizeMonthlyTeacherSatisfaction(refs, '2026-12');
+  assert.equal(monthly.totalResponses, 4);
+  const ririnRow = monthly.rows.find((r) => r.teacherId === 't_a')!;
+  const budiRow = monthly.rows.find((r) => r.teacherId === 't_b')!;
+  assert.equal(ririnRow.hasEnoughSample, true);
+  assert.equal(ririnRow.status, 'sangat_baik');
+  assert.equal(budiRow.hasEnoughSample, false);
+  assert.equal(budiRow.status, 'insufficient_sample');
 });
