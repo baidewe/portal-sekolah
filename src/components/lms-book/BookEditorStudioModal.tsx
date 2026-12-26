@@ -26,6 +26,17 @@ import {
   AlertCircle,
   FlaskConical,
   Sigma,
+  Bold,
+  Italic,
+  List,
+  ListOrdered,
+  AlignLeft,
+  AlignCenter,
+  AlignRight,
+  AlignJustify,
+  Copy,
+  ArrowUp,
+  ArrowDown,
 } from 'lucide-react';
 import {
   BookAsset,
@@ -36,6 +47,13 @@ import {
   createDefaultObject,
   generateObjectId,
 } from './types';
+import {
+  TEXT_STYLE_PRESETS,
+  InlineTextFormatAction,
+  applyInlineTextFormat,
+  duplicateInteractiveObject,
+  shiftObjectLayer,
+} from './textFormatUtils';
 import { extractPdfPageText, getPdfPageCountFromFile, loadPdfDocument } from './pdfEngine';
 import { AVAILABLE_SIMULATIONS } from './simulations';
 import { resolveSimulationEmbedUrl, resolveVideoEmbed } from './embedUtils';
@@ -104,6 +122,7 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
 
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const mediaInputRef = useRef<HTMLInputElement | null>(null);
+  const textEditorRef = useRef<HTMLTextAreaElement | null>(null);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -212,6 +231,41 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
   const handleDeleteObject = (id: string) => {
     updateCurrentPageObjects((objs) => objs.filter((o) => o.id !== id));
     if (selectedObjId === id) setSelectedObjId(null);
+  };
+
+  const handleDuplicateObject = (id: string) => {
+    const target = currentPage?.objects.find((o) => o.id === id);
+    if (!target) return;
+    const maxZ = (currentPage?.objects || []).reduce((m, o) => Math.max(m, o.zIndex || 10), 10);
+    const cloned = duplicateInteractiveObject(target, maxZ);
+    updateCurrentPageObjects((objs) => [...objs, cloned]);
+    setSelectedObjId(cloned.id);
+    showToast('Objek berhasil diduplikat.');
+  };
+
+  const handleShiftObjectLayer = (id: string, direction: 'forward' | 'backward') => {
+    updateCurrentPageObjects((objs) => shiftObjectLayer(objs, id, direction));
+  };
+
+  const handleApplyInlineTextFormat = (action: InlineTextFormatAction) => {
+    if (!selectedObj || selectedObj.type !== 'text') return;
+    const currentText = selectedObj.data?.text || '';
+    const el = textEditorRef.current;
+    const start = el ? el.selectionStart ?? currentText.length : currentText.length;
+    const end = el ? el.selectionEnd ?? currentText.length : currentText.length;
+    const { nextText, nextSelectionStart, nextSelectionEnd } = applyInlineTextFormat(
+      currentText,
+      start,
+      end,
+      action
+    );
+    handleUpdateObject(selectedObj.id, { data: { text: nextText } });
+    requestAnimationFrame(() => {
+      if (textEditorRef.current) {
+        textEditorRef.current.focus();
+        textEditorRef.current.setSelectionRange(nextSelectionStart, nextSelectionEnd);
+      }
+    });
   };
 
   const handleAddBlankPage = () => {
@@ -894,6 +948,30 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
                       <div className="flex items-center gap-1">
                         <button
                           type="button"
+                          onClick={() => handleShiftObjectLayer(selectedObj.id, 'forward')}
+                          className="p-1.5 rounded hover:bg-slate-100 text-slate-600"
+                          title="Naikkan Layer (Ke Depan)"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleShiftObjectLayer(selectedObj.id, 'backward')}
+                          className="p-1.5 rounded hover:bg-slate-100 text-slate-600"
+                          title="Turunkan Layer (Ke Belakang)"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDuplicateObject(selectedObj.id)}
+                          className="p-1.5 rounded hover:bg-indigo-50 text-indigo-600"
+                          title="Duplikat Objek"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => handleUpdateObject(selectedObj.id, { locked: !selectedObj.locked })}
                           className="p-1.5 rounded hover:bg-slate-100 text-slate-600"
                           title={selectedObj.locked ? 'Buka Kunci' : 'Kunci Posisi'}
@@ -1038,10 +1116,32 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
                     )}
 
                     {selectedObj.type === 'text' && (
-                      <>
+                      <div className="space-y-3">
+                        {/* 1-Click Style Presets */}
                         <div>
-                          <div className="flex items-center justify-between">
-                            <label className="text-[11px] font-semibold text-slate-700">Isi Catatan</label>
+                          <label className="text-[11px] font-semibold text-slate-700 block mb-1">
+                            Preset Gaya Teks
+                          </label>
+                          <div className="flex flex-wrap gap-1.5">
+                            {TEXT_STYLE_PRESETS.map((preset) => (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                onClick={() =>
+                                  handleUpdateObject(selectedObj.id, { data: { ...preset.data } })
+                                }
+                                className="px-2 py-1 rounded-md border border-slate-200 bg-slate-50 hover:bg-indigo-50 hover:border-indigo-300 text-[11px] font-medium text-slate-700 transition"
+                              >
+                                {preset.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* Text Editor + Formatting Toolbar */}
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="text-[11px] font-semibold text-slate-700">Isi Teks / Catatan</label>
                             <button
                               type="button"
                               onClick={() =>
@@ -1054,24 +1154,212 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
                               }
                               className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 inline-flex items-center gap-1"
                             >
-                              <Sigma className="w-3 h-3" /> + Sisipkan Rumus
+                              <Sigma className="w-3 h-3" /> + Rumus Sains
                             </button>
                           </div>
+
+                          <div className="flex items-center gap-1 mb-1.5 p-1 rounded-lg bg-slate-100 border border-slate-200">
+                            <button
+                              type="button"
+                              onClick={() => handleApplyInlineTextFormat('bold')}
+                              className="p-1.5 rounded hover:bg-white text-slate-700"
+                              title="Tebal (**teks**)"
+                            >
+                              <Bold className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleApplyInlineTextFormat('italic')}
+                              className="p-1.5 rounded hover:bg-white text-slate-700"
+                              title="Miring (*teks*)"
+                            >
+                              <Italic className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleApplyInlineTextFormat('bullet')}
+                              className="p-1.5 rounded hover:bg-white text-slate-700"
+                              title="Daftar Poin (•)"
+                            >
+                              <List className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleApplyInlineTextFormat('numbered')}
+                              className="p-1.5 rounded hover:bg-white text-slate-700"
+                              title="Daftar Bernomor (1. 2. 3.)"
+                            >
+                              <ListOrdered className="w-3.5 h-3.5" />
+                            </button>
+                            <div className="h-4 w-px bg-slate-300 mx-0.5" />
+                            {(
+                              [
+                                { id: 'left', icon: AlignLeft, label: 'Rata Kiri' },
+                                { id: 'center', icon: AlignCenter, label: 'Rata Tengah' },
+                                { id: 'right', icon: AlignRight, label: 'Rata Kanan' },
+                                { id: 'justify', icon: AlignJustify, label: 'Rata Kiri-Kanan' },
+                              ] as const
+                            ).map((al) => {
+                              const Icon = al.icon;
+                              const active = (selectedObj.data?.textAlign || 'left') === al.id;
+                              return (
+                                <button
+                                  key={al.id}
+                                  type="button"
+                                  onClick={() =>
+                                    handleUpdateObject(selectedObj.id, { data: { textAlign: al.id } })
+                                  }
+                                  className={`p-1.5 rounded ${
+                                    active
+                                      ? 'bg-indigo-600 text-white shadow-2xs'
+                                      : 'hover:bg-white text-slate-700'
+                                  }`}
+                                  title={al.label}
+                                >
+                                  <Icon className="w-3.5 h-3.5" />
+                                </button>
+                              );
+                            })}
+                          </div>
+
                           <textarea
-                            rows={4}
+                            ref={textEditorRef}
+                            rows={6}
+                            dir={selectedObj.data?.textDir || (selectedObj.data?.fontFamily === 'arabic' ? 'rtl' : 'ltr')}
                             value={selectedObj.data?.text || ''}
                             onChange={(e) => handleUpdateObject(selectedObj.id, { data: { text: e.target.value } })}
-                            className="w-full mt-1 px-2.5 py-2 text-xs border border-slate-300 rounded-lg"
+                            placeholder="Tulis teks materi, poin ringkasan, atau rumus inline $...$ di sini..."
+                            className="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
                           />
                         </div>
+
+                        {/* Font Size Slider */}
+                        <div>
+                          <div className="flex items-center justify-between text-[11px] text-slate-600 mb-1">
+                            <span className="font-semibold">Ukuran Huruf</span>
+                            <span className="font-mono font-bold text-slate-800">
+                              {selectedObj.data?.fontSize || 13}px
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={10}
+                            max={42}
+                            value={selectedObj.data?.fontSize || 13}
+                            onChange={(e) =>
+                              handleUpdateObject(selectedObj.id, { data: { fontSize: Number(e.target.value) } })
+                            }
+                            className="w-full accent-indigo-600"
+                          />
+                        </div>
+
+                        {/* Font Family, Weight, Line Height */}
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="text-[11px] text-slate-600 block mb-0.5">Jenis Huruf</label>
+                            <select
+                              value={selectedObj.data?.fontFamily || 'sans'}
+                              onChange={(e) => {
+                                const fam = e.target.value as 'sans' | 'serif' | 'mono' | 'arabic';
+                                handleUpdateObject(selectedObj.id, {
+                                  data: {
+                                    fontFamily: fam,
+                                    textDir: fam === 'arabic' ? 'rtl' : 'ltr',
+                                    ...(fam === 'arabic' ? { textAlign: 'right' } : {}),
+                                  },
+                                });
+                              }}
+                              className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
+                            >
+                              <option value="sans">Sans (Modern)</option>
+                              <option value="serif">Serif (Buku Cetak)</option>
+                              <option value="mono">Monospace (Kode)</option>
+                              <option value="arabic">Arab / RTL</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="text-[11px] text-slate-600 block mb-0.5">Ketebalan</label>
+                            <select
+                              value={selectedObj.data?.fontWeight || 'medium'}
+                              onChange={(e) =>
+                                handleUpdateObject(selectedObj.id, {
+                                  data: { fontWeight: e.target.value as 'normal' | 'medium' | 'semibold' | 'bold' },
+                                })
+                              }
+                              className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
+                            >
+                              <option value="normal">Normal</option>
+                              <option value="medium">Medium</option>
+                              <option value="semibold">Semi Tebal</option>
+                              <option value="bold">Tebal (Bold)</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="text-[11px] text-slate-600 block mb-0.5">Jarak Baris</label>
+                            <select
+                              value={selectedObj.data?.lineHeight || 'normal'}
+                              onChange={(e) =>
+                                handleUpdateObject(selectedObj.id, {
+                                  data: { lineHeight: e.target.value as 'tight' | 'normal' | 'relaxed' },
+                                })
+                              }
+                              className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
+                            >
+                              <option value="tight">Rapat</option>
+                              <option value="normal">Normal</option>
+                              <option value="relaxed">Lega</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="text-[11px] text-slate-600 block mb-0.5">Gaya Bingkai</label>
+                            <select
+                              value={selectedObj.data?.borderStyle || (selectedObj.data?.bgTransparent ? 'none' : 'subtle')}
+                              onChange={(e) =>
+                                handleUpdateObject(selectedObj.id, {
+                                  data: { borderStyle: e.target.value as 'subtle' | 'solid' | 'accent-left' | 'none' },
+                                })
+                              }
+                              className="w-full px-2 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
+                            >
+                              <option value="none">Tanpa Bingkai</option>
+                              <option value="subtle">Tipis Halus</option>
+                              <option value="solid">Bingkai Tegas</option>
+                              <option value="accent-left">Aksen Garis Kiri</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        {/* Background Transparency & Colors */}
+                        <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer pt-0.5">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedObj.data?.bgTransparent)}
+                            onChange={(e) =>
+                              handleUpdateObject(selectedObj.id, {
+                                data: {
+                                  bgTransparent: e.target.checked,
+                                  ...(e.target.checked ? { borderStyle: 'none' } : {}),
+                                },
+                              })
+                            }
+                            className="rounded accent-indigo-600"
+                          />
+                          <span>Latar Transparan (menyatu di atas halaman PDF)</span>
+                        </label>
+
                         <div className="grid grid-cols-2 gap-2">
                           <div>
                             <label className="text-[11px] text-slate-600">Warna Latar</label>
                             <input
                               type="color"
+                              disabled={Boolean(selectedObj.data?.bgTransparent)}
                               value={selectedObj.data?.bgColor || '#eef2ff'}
-                              onChange={(e) => handleUpdateObject(selectedObj.id, { data: { bgColor: e.target.value } })}
-                              className="w-full h-8 rounded cursor-pointer border border-slate-200"
+                              onChange={(e) =>
+                                handleUpdateObject(selectedObj.id, {
+                                  data: { bgColor: e.target.value, bgTransparent: false },
+                                })
+                              }
+                              className="w-full h-8 rounded cursor-pointer border border-slate-200 disabled:opacity-40"
                             />
                           </div>
                           <div>
@@ -1084,7 +1372,7 @@ export const BookEditorStudioModal: React.FC<BookEditorStudioModalProps> = ({
                             />
                           </div>
                         </div>
-                      </>
+                      </div>
                     )}
 
                     {selectedObj.type === 'button' && (
