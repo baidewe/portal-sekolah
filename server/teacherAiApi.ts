@@ -34,6 +34,17 @@ import {
 } from './lkpdSkillEngine';
 import { buildPpa2025ProtaPromesRuleBlock } from './ppa2025RuleBase';
 import {
+  sanitizeAndShuffleQualitativePool,
+  buildQualitativeReflectionSummaryPrompt,
+  buildDeterministicFallbackSummary,
+  validateAndNormalizeReflectionAiSummary,
+  type QualitativeReflectionAiSummary,
+} from './reflectionSummaryEngine';
+import {
+  computeSingleReflectionSatisfactionPercent,
+  understandingToPercent,
+} from '../src/domains/student/reflectionTypesAndUtils';
+import {
   deepSanitizeScienceObject,
   sanitizeScienceText,
 } from './scienceTextSanitizer';
@@ -1195,6 +1206,339 @@ Kembalikan langsung teks catatannya saja tanpa pembuka atau tanda kutip.`;
     } catch (err) {
       console.error('[ai/teacher/draft-student-note] Error:', err);
       return res.status(500).json({ success: false, error: 'Terjadi kesalahan saat merangkai catatan.' });
+    }
+  });
+
+  // Helper: check caller's effective roles for reflection summary RBAC
+  const loadCallerRoles = async (uid: string) => {
+    const roles = new Set<string>();
+    const pool = getDbPool();
+    const [uRows] = await pool.query<RowDataPacket[]>(
+      `SELECT data FROM app_documents WHERE collection_path = 'users' AND doc_id = ? LIMIT 1`,
+      [uid]
+    );
+    if (uRows.length > 0) {
+      try {
+        const u = JSON.parse(uRows[0].data);
+        if (u.role) roles.add(String(u.role));
+        if (Array.isArray(u.additionalRoles)) {
+          u.additionalRoles.forEach((r: any) => r && roles.add(String(r)));
+        }
+      } catch {
+        // ignore
+      }
+    }
+    const isAdminOrPrincipal =
+      roles.has('super_admin') ||
+      roles.has('school_admin') ||
+      roles.has('admin') ||
+      roles.has('principal') ||
+      roles.has('platform_admin') ||
+      roles.has('platform_engineer');
+    const isCurriculum = roles.has('curriculum');
+    const isTeacher = roles.has('teacher') || isCurriculum || isAdminOrPrincipal;
+    return { roles, isAdminOrPrincipal, isCurriculum, isTeacher };
+  };
+
+  /**
+   * 4a. AI Qualitative Reflection Summarizer (Per Session — Default Active with Smart MySQL Cache)
+   *     Follows all 6 Rules: Zero-Identity Input, Coaching Tone, Anti-Hallucination with Frequencies,
+   *     Structured 3-Block EYD V Output, Flash-Lite + contentHash Cache, Graceful Deterministic Fallback.
+   */
+  router.post('/summarize-session-reflections', async (req: Request, res: Response) => {
+    try {
+      const { tenantId, attendanceLogId, forceRefresh } = req.body || {};
+      const cleanLogId = String(attendanceLogId || '').trim();
+      if (!cleanLogId) {
+        return res.status(400).json({ success: false, error: 'ID sesi pertemuan wajib disertakan.' });
+      }
+
+      const tenantCtx = await resolveAuthenticatedTenant(req, tenantId);
+      if (!tenantCtx.ok || !tenantCtx.tenantId || !tenantCtx.user) {
+        return res.status(tenantCtx.status || 401).json({
+          success: false,
+          code: tenantCtx.code,
+          error: tenantCtx.error,
+        });
+      }
+
+      const callerRoles = await loadCallerRoles(tenantCtx.user.uid);
+      if (!callerRoles.isTeacher) {
+        return res.status(403).json({
+          success: false,
+          error: 'Akses ditolak (RBAC): Hanya Guru, Waka Kurikulum, atau Kepala Sekolah yang dapat membaca rangkuman kelas.',
+        });
+      }
+
+      const pool = getDbPool();
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT data FROM app_documents WHERE collection_path = 'lesson_reflections'`
+      );
+      const sessionRefs = rows
+        .map((r) => {
+          try {
+            return JSON.parse(r.data);
+          } catch {
+            return null;
+          }
+        })
+        .filter(
+          (r) =>
+            r &&
+            String(r.attendanceLogId || '') === cleanLogId &&
+            (!r.tenantId || r.tenantId === tenantCtx.tenantId)
+        );
+
+      if (sessionRefs.length === 0) {
+        return res.json({ success: true, summary: null, cached: false });
+      }
+
+      // Strict ownership check for non-admin/non-curriculum teachers
+      const ownerTeacherId = String(sessionRefs[0].teacherId || '');
+      if (
+        !callerRoles.isAdminOrPrincipal &&
+        !callerRoles.isCurriculum &&
+        ownerTeacherId &&
+        ownerTeacherId !== tenantCtx.user.uid
+      ) {
+        return res.status(403).json({
+          success: false,
+          error: 'Akses ditolak (RBAC): Anda hanya dapat merangkum refleksi pertemuan kelas yang Anda ampu.',
+        });
+      }
+
+      const poolData = sanitizeAndShuffleQualitativePool(sessionRefs, `${tenantCtx.tenantId}:${cleanLogId}`);
+      const cacheDocId = `${tenantCtx.tenantId}_sess_${cleanLogId}`.slice(0, 120);
+
+      // Rule 5: Check smart MySQL cache by contentHash
+      if (!forceRefresh) {
+        const [cacheRows] = await pool.query<RowDataPacket[]>(
+          `SELECT data FROM app_documents WHERE collection_path = 'reflection_ai_summaries' AND doc_id = ? LIMIT 1`,
+          [cacheDocId]
+        );
+        if (cacheRows.length > 0) {
+          try {
+            const cached: QualitativeReflectionAiSummary = JSON.parse(cacheRows[0].data);
+            if (cached?.contentHash === poolData.contentHash) {
+              return res.json({ success: true, summary: cached, cached: true });
+            }
+          } catch {
+            // ignore corrupted cache
+          }
+        }
+      }
+
+      // Rule 5/6: If < 2 meaningful notes, use deterministic summary directly (0 AI quota)
+      if (poolData.totalMeaningfulNotes < 2) {
+        const det = buildDeterministicFallbackSummary(poolData, 'session');
+        return res.json({ success: true, summary: det, cached: false });
+      }
+
+      const avgSat = Math.round(
+        sessionRefs.reduce((s, r) => s + computeSingleReflectionSatisfactionPercent(r), 0) /
+          sessionRefs.length
+      );
+      const avgUnd = Math.round(
+        sessionRefs.reduce((s, r) => s + understandingToPercent(Number(r.understanding || 3)), 0) /
+          sessionRefs.length
+      );
+      const first = sessionRefs[0];
+      const prompt = buildQualitativeReflectionSummaryPrompt(poolData, {
+        scope: 'session',
+        subjectLabel: String(first.subject || 'Mata Pelajaran'),
+        classLabel: String(first.className || '-'),
+        periodLabel: String(first.date || '-'),
+        avgSatisfactionPercent: avgSat,
+        avgUnderstandingPercent: avgUnd,
+      });
+
+      const aiRes = await callTenantAI(req, {
+        tenantId: tenantCtx.tenantId,
+        feature: 'teacher_reflection_summary',
+        taskTier: 'standard',
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        config: {
+          responseMimeType: 'application/json',
+          temperature: 0.25,
+        },
+        fallbackErrorMessage: 'Gagal merangkum feedback kualitatif dengan AI.',
+      });
+
+      let summary: QualitativeReflectionAiSummary;
+      if (aiRes.ok && aiRes.response?.text) {
+        const extracted = extractJsonObjectFromRawText(String(aiRes.response.text));
+        summary = extracted.ok
+          ? validateAndNormalizeReflectionAiSummary(extracted.data, poolData, 'session', aiRes.model)
+          : buildDeterministicFallbackSummary(poolData, 'session');
+      } else {
+        // Rule 6: Graceful deterministic fallback if API key missing or quota full
+        summary = buildDeterministicFallbackSummary(poolData, 'session');
+      }
+
+      if (summary.source === 'ai') {
+        const now = Date.now();
+        await pool.query(
+          `INSERT INTO app_documents (collection_path, doc_id, tenant_id, data, created_at, updated_at)
+           VALUES ('reflection_ai_summaries', ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE data = VALUES(data), updated_at = VALUES(updated_at)`,
+          [cacheDocId, tenantCtx.tenantId, JSON.stringify({ ...summary, tenantId: tenantCtx.tenantId }), now, now]
+        );
+      }
+
+      return res.json({ success: true, summary, cached: false });
+    } catch (err) {
+      console.error('[ai/teacher/summarize-session-reflections] Error:', err);
+      return res.status(500).json({
+        success: false,
+        error: 'Terjadi kesalahan saat merangkum feedback refleksi sesi.',
+      });
+    }
+  });
+
+  /**
+   * 4b. AI Monthly Qualitative Coaching Summary per Teacher (Principal / Curriculum / Own Teacher)
+   */
+  router.post('/summarize-monthly-teacher-reflections', async (req: Request, res: Response) => {
+    try {
+      const { tenantId, teacherId, teacherName, monthYm, forceRefresh } = req.body || {};
+      const cleanTeacherId = String(teacherId || '').trim();
+      const cleanTeacherName = String(teacherName || '').trim();
+      const cleanMonth = String(monthYm || '').trim();
+      if ((!cleanTeacherId && !cleanTeacherName) || !cleanMonth) {
+        return res.status(400).json({ success: false, error: 'Identitas guru dan bulan (YYYY-MM) wajib diisi.' });
+      }
+
+      const tenantCtx = await resolveAuthenticatedTenant(req, tenantId);
+      if (!tenantCtx.ok || !tenantCtx.tenantId || !tenantCtx.user) {
+        return res.status(tenantCtx.status || 401).json({
+          success: false,
+          code: tenantCtx.code,
+          error: tenantCtx.error,
+        });
+      }
+
+      const callerRoles = await loadCallerRoles(tenantCtx.user.uid);
+      const isOwnTeacher = cleanTeacherId && cleanTeacherId === tenantCtx.user.uid;
+      if (!callerRoles.isAdminOrPrincipal && !callerRoles.isCurriculum && !isOwnTeacher) {
+        return res.status(403).json({
+          success: false,
+          error: 'Akses ditolak (RBAC): Rekap bulanan guru hanya dapat diakses Kepala Sekolah, Waka Kurikulum, atau guru yang bersangkutan.',
+        });
+      }
+
+      const pool = getDbPool();
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT data FROM app_documents WHERE collection_path = 'lesson_reflections'`
+      );
+      const monthRefs = rows
+        .map((r) => {
+          try {
+            return JSON.parse(r.data);
+          } catch {
+            return null;
+          }
+        })
+        .filter((r) => {
+          if (!r) return false;
+          if (r.tenantId && r.tenantId !== tenantCtx.tenantId) return false;
+          if (!String(r.date || '').startsWith(cleanMonth)) return false;
+          if (cleanTeacherId && String(r.teacherId || '') === cleanTeacherId) return true;
+          if (
+            cleanTeacherName &&
+            String(r.teacherName || '').trim().toLowerCase() === cleanTeacherName.toLowerCase()
+          ) {
+            return true;
+          }
+          return false;
+        });
+
+      if (monthRefs.length === 0) {
+        return res.json({ success: true, summary: null, cached: false });
+      }
+
+      const teacherSlug = (cleanTeacherId || cleanTeacherName).replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 48);
+      const cacheDocId = `${tenantCtx.tenantId}_month_${teacherSlug}_${cleanMonth}`.slice(0, 120);
+      const poolData = sanitizeAndShuffleQualitativePool(monthRefs, `${tenantCtx.tenantId}:${teacherSlug}:${cleanMonth}`);
+
+      if (!forceRefresh) {
+        const [cacheRows] = await pool.query<RowDataPacket[]>(
+          `SELECT data FROM app_documents WHERE collection_path = 'reflection_ai_summaries' AND doc_id = ? LIMIT 1`,
+          [cacheDocId]
+        );
+        if (cacheRows.length > 0) {
+          try {
+            const cached: QualitativeReflectionAiSummary = JSON.parse(cacheRows[0].data);
+            if (cached?.contentHash === poolData.contentHash) {
+              return res.json({ success: true, summary: cached, cached: true });
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      if (poolData.totalMeaningfulNotes < 2) {
+        const det = buildDeterministicFallbackSummary(poolData, 'monthly_principal');
+        return res.json({ success: true, summary: det, cached: false });
+      }
+
+      const avgSat = Math.round(
+        monthRefs.reduce((s, r) => s + computeSingleReflectionSatisfactionPercent(r), 0) / monthRefs.length
+      );
+      const avgUnd = Math.round(
+        monthRefs.reduce((s, r) => s + understandingToPercent(Number(r.understanding || 3)), 0) / monthRefs.length
+      );
+      const subjects = Array.from(new Set(monthRefs.map((r) => String(r.subject || '')).filter(Boolean))).join(', ');
+      const classes = Array.from(new Set(monthRefs.map((r) => String(r.className || '')).filter(Boolean))).join(', ');
+
+      const prompt = buildQualitativeReflectionSummaryPrompt(poolData, {
+        scope: 'monthly_principal',
+        subjectLabel: subjects || 'Lintas Mapel',
+        classLabel: classes || 'Lintas Kelas',
+        periodLabel: `Bulan ${cleanMonth}`,
+        avgSatisfactionPercent: avgSat,
+        avgUnderstandingPercent: avgUnd,
+      });
+
+      const aiRes = await callTenantAI(req, {
+        tenantId: tenantCtx.tenantId,
+        feature: 'principal_reflection_monthly_summary',
+        taskTier: 'standard',
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        config: {
+          responseMimeType: 'application/json',
+          temperature: 0.25,
+        },
+        fallbackErrorMessage: 'Gagal merangkum rekap bulanan feedback siswa dengan AI.',
+      });
+
+      let summary: QualitativeReflectionAiSummary;
+      if (aiRes.ok && aiRes.response?.text) {
+        const extracted = extractJsonObjectFromRawText(String(aiRes.response.text));
+        summary = extracted.ok
+          ? validateAndNormalizeReflectionAiSummary(extracted.data, poolData, 'monthly_principal', aiRes.model)
+          : buildDeterministicFallbackSummary(poolData, 'monthly_principal');
+      } else {
+        summary = buildDeterministicFallbackSummary(poolData, 'monthly_principal');
+      }
+
+      if (summary.source === 'ai') {
+        const now = Date.now();
+        await pool.query(
+          `INSERT INTO app_documents (collection_path, doc_id, tenant_id, data, created_at, updated_at)
+           VALUES ('reflection_ai_summaries', ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE data = VALUES(data), updated_at = VALUES(updated_at)`,
+          [cacheDocId, tenantCtx.tenantId, JSON.stringify({ ...summary, tenantId: tenantCtx.tenantId }), now, now]
+        );
+      }
+
+      return res.json({ success: true, summary, cached: false });
+    } catch (err) {
+      console.error('[ai/teacher/summarize-monthly-teacher-reflections] Error:', err);
+      return res.status(500).json({
+        success: false,
+        error: 'Terjadi kesalahan saat merangkum feedback bulanan guru.',
+      });
     }
   });
 

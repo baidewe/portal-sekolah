@@ -105,6 +105,56 @@ export const SATISFACTION_RUBRIC_ASPECTS = [
 export const REFLECTION_MAX_WINDOW_DAYS = 7;
 export const PRINCIPAL_MIN_SAMPLE_RESPONSES = 3;
 
+export type ReflectionBarrierTag =
+  | 'tidak_ada'
+  | 'terlalu_cepat'
+  | 'konsep_sulit'
+  | 'kurang_contoh'
+  | 'latihan_sulit'
+  | 'kurang_fokus';
+
+export type ReflectionMethodTag =
+  | 'papan_tulis'
+  | 'diskusi_kelompok'
+  | 'latihan_lkpd'
+  | 'praktik'
+  | 'video_visual'
+  | 'tanya_jawab';
+
+export const REFLECTION_BARRIER_OPTIONS: Array<{ id: ReflectionBarrierTag; label: string }> = [
+  { id: 'tidak_ada', label: 'Tidak ada kendala' },
+  { id: 'terlalu_cepat', label: 'Penjelasan terlalu cepat' },
+  { id: 'konsep_sulit', label: 'Konsep / istilah sulit' },
+  { id: 'kurang_contoh', label: 'Kurang contoh nyata' },
+  { id: 'latihan_sulit', label: 'Latihan terlalu sulit' },
+  { id: 'kurang_fokus', label: 'Suasana kurang fokus' },
+];
+
+export const REFLECTION_METHOD_OPTIONS: Array<{ id: ReflectionMethodTag; label: string }> = [
+  { id: 'papan_tulis', label: 'Penjelasan Papan Tulis' },
+  { id: 'diskusi_kelompok', label: 'Diskusi Kelompok' },
+  { id: 'latihan_lkpd', label: 'Latihan Soal / LKPD' },
+  { id: 'praktik', label: 'Praktik / Percobaan' },
+  { id: 'video_visual', label: 'Video / Slide Visual' },
+  { id: 'tanya_jawab', label: 'Tanya Jawab / Game' },
+];
+
+export interface QualitativeReflectionAiSummaryClient {
+  kekuatanHariIni: Array<{ tema: string; frekuensiLabel: string }>;
+  kendalaUtama: Array<{
+    tema: string;
+    frekuensiLabel: string;
+    tingkat: 'dominan' | 'sedang' | 'minoritas';
+  }>;
+  aksiPertemuanBerikutnya: string[];
+  sorotanPembinaan?: string | null;
+  noteCount: number;
+  generatedAt: number;
+  source: 'ai' | 'deterministic_fallback';
+  model?: string;
+  contentHash: string;
+}
+
 export const EXTRACURRICULAR_CATEGORIES = [
   'Wajib',
   'Olahraga',
@@ -174,7 +224,16 @@ export interface LessonReflection {
   /** Snapshot of present student count in that session for participation rate display */
   presentCountSnapshot?: number;
   pace: LessonPaceMood;
+  /** Q1 qualitative: Bagian yang paling mudah dipahami */
+  easiestPartNote?: string;
+  /** Q2 quantitative chips: Kendala belajar */
+  barrierTags?: ReflectionBarrierTag[];
+  /** Q2 qualitative: Bagian yang masih membingungkan / terlalu cepat */
   confusionNote?: string;
+  /** Q3 quantitative chips: Aktivitas / metode paling membantu */
+  helpfulMethodTags?: ReflectionMethodTag[];
+  /** Q4 qualitative: Saran 1 hal agar pertemuan berikutnya lebih nyaman */
+  nextMeetingSuggestion?: string;
   questionToTeacher?: string;
   teacherReply?: string;
   teacherRepliedAt?: number;
@@ -377,6 +436,52 @@ export function isWithinReflectionWindowClient(
   return (nowMs - parsedMs) / (24 * 60 * 60 * 1000) <= maxDays;
 }
 
+const NOISE_NOTE_RE =
+  /^(\s*[-_.–—!?/]+\s*|tidak\s*ada|tdk\s*ada|ga\s*ada|gak\s*ada|enggak\s*ada|nggak\s*ada|aman|aman\s*aja|aman\s*kok|sudah\s*cukup|cukup|cukup\s*baik|sudah\s*baik|baik|bagus|oke|ok|sip|mantap|paham|sudah\s*paham|nothing|none|n\/a|\s*)$/i;
+
+export function isMeaningfulReflectionNote(raw: unknown): boolean {
+  const clean = String(raw || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (clean.length < 4) return false;
+  return !NOISE_NOTE_RE.test(clean);
+}
+
+export interface GroupedAnonymousNote {
+  text: string;
+  count: number;
+}
+
+export function groupAnonymousNotes(notes: Array<string | undefined | null>): GroupedAnonymousNote[] {
+  const bucket = new Map<string, GroupedAnonymousNote>();
+  for (const raw of notes) {
+    if (!isMeaningfulReflectionNote(raw)) continue;
+    const display = String(raw || '').replace(/\s+/g, ' ').trim();
+    const normKey = display
+      .toLowerCase()
+      .replace(/[.,!?;:'"()]+/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!normKey) continue;
+    const existing = bucket.get(normKey);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      bucket.set(normKey, { text: display, count: 1 });
+    }
+  }
+  return Array.from(bucket.values()).sort(
+    (a, b) => b.count - a.count || a.text.localeCompare(b.text)
+  );
+}
+
+export interface TagBreakdownItem {
+  id: string;
+  label: string;
+  count: number;
+  percent: number;
+}
+
 export interface SessionReflectionSummary {
   attendanceLogId: string;
   date: string;
@@ -395,6 +500,12 @@ export interface SessionReflectionSummary {
   unansweredQuestionsCount: number;
   topPace: LessonPaceMood | null;
   paceDistribution: Record<LessonPaceMood, number>;
+  methodBreakdown: TagBreakdownItem[];
+  barrierBreakdown: TagBreakdownItem[];
+  groupedEasiestNotes: GroupedAnonymousNote[];
+  groupedConfusionNotes: GroupedAnonymousNote[];
+  groupedSuggestions: GroupedAnonymousNote[];
+  totalMeaningfulNotes: number;
   /** Strictly anonymous aggregated notes (never paired with student names or individual scores) */
   anonymousNotes: string[];
   items: LessonReflection[];
@@ -454,14 +565,66 @@ export function summarizeReflectionsBySession(
       }
     }
 
+    // Method & Barrier quantitative breakdowns
+    const methodCounts = new Map<string, number>();
+    const barrierCounts = new Map<string, number>();
+    for (const r of items) {
+      if (Array.isArray(r.helpfulMethodTags)) {
+        for (const t of new Set(r.helpfulMethodTags)) {
+          methodCounts.set(t, (methodCounts.get(t) || 0) + 1);
+        }
+      }
+      if (Array.isArray(r.barrierTags)) {
+        for (const t of new Set(r.barrierTags)) {
+          barrierCounts.set(t, (barrierCounts.get(t) || 0) + 1);
+        }
+      }
+    }
+
+    const methodBreakdown: TagBreakdownItem[] = REFLECTION_METHOD_OPTIONS.map((opt) => {
+      const count = methodCounts.get(opt.id) || 0;
+      return {
+        id: opt.id,
+        label: opt.label,
+        count,
+        percent: Math.round((count / Math.max(1, items.length)) * 100),
+      };
+    })
+      .filter((x) => x.count > 0)
+      .sort((a, b) => b.count - a.count);
+
+    const barrierBreakdown: TagBreakdownItem[] = REFLECTION_BARRIER_OPTIONS.map((opt) => {
+      const count = barrierCounts.get(opt.id) || 0;
+      return {
+        id: opt.id,
+        label: opt.label,
+        count,
+        percent: Math.round((count / Math.max(1, items.length)) * 100),
+      };
+    })
+      .filter((x) => x.count > 0)
+      .sort((a, b) => b.count - a.count);
+
     const presentSnap = items.reduce(
       (max, r) => Math.max(max, Number(r.presentCountSnapshot || 0)),
       0
     );
 
-    const anonymousNotes = items
-      .flatMap((r) => [String(r.confusionNote || '').trim(), String(r.questionToTeacher || '').trim()])
-      .filter(Boolean);
+    const groupedEasiestNotes = groupAnonymousNotes(items.map((r) => r.easiestPartNote));
+    const groupedConfusionNotes = groupAnonymousNotes(
+      items.flatMap((r) => [r.confusionNote, r.questionToTeacher])
+    );
+    const groupedSuggestions = groupAnonymousNotes(items.map((r) => r.nextMeetingSuggestion));
+
+    const totalMeaningfulNotes =
+      groupedEasiestNotes.reduce((s, n) => s + n.count, 0) +
+      groupedConfusionNotes.reduce((s, n) => s + n.count, 0) +
+      groupedSuggestions.reduce((s, n) => s + n.count, 0);
+
+    const anonymousNotes = [
+      ...groupedConfusionNotes.map((n) => (n.count > 1 ? `${n.text} (×${n.count})` : n.text)),
+      ...groupedSuggestions.map((n) => (n.count > 1 ? `${n.text} (×${n.count})` : n.text)),
+    ];
 
     out.push({
       attendanceLogId: logId,
@@ -481,6 +644,12 @@ export function summarizeReflectionsBySession(
       unansweredQuestionsCount,
       topPace,
       paceDistribution,
+      methodBreakdown,
+      barrierBreakdown,
+      groupedEasiestNotes,
+      groupedConfusionNotes,
+      groupedSuggestions,
+      totalMeaningfulNotes,
       anonymousNotes,
       items: [...items].sort((a, b) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0)),
     });
@@ -502,6 +671,9 @@ export interface MonthlyTeacherSatisfactionRow {
   avgClarityPercent: number;
   avgAtmospherePercent: number;
   avgRelevancePercent: number;
+  topMethodLabel?: string;
+  topBarrierLabel?: string;
+  meaningfulNotesCount: number;
   hasEnoughSample: boolean;
   status: 'insufficient_sample' | 'sangat_baik' | 'baik' | 'perlu_coaching';
 }
@@ -568,6 +740,29 @@ export function summarizeMonthlyTeacherSatisfaction(
       return Math.round(vals.reduce((s, v) => s + satisfactionLevelToPercent(v), 0) / vals.length);
     };
 
+    const methodCounts = new Map<string, number>();
+    const barrierCounts = new Map<string, number>();
+    let meaningfulNotesCount = 0;
+    for (const r of list) {
+      if (Array.isArray(r.helpfulMethodTags)) {
+        for (const t of new Set(r.helpfulMethodTags)) {
+          methodCounts.set(t, (methodCounts.get(t) || 0) + 1);
+        }
+      }
+      if (Array.isArray(r.barrierTags)) {
+        for (const t of new Set(r.barrierTags)) {
+          if (t !== 'tidak_ada') barrierCounts.set(t, (barrierCounts.get(t) || 0) + 1);
+        }
+      }
+      if (isMeaningfulReflectionNote(r.easiestPartNote)) meaningfulNotesCount++;
+      if (isMeaningfulReflectionNote(r.confusionNote)) meaningfulNotesCount++;
+      if (isMeaningfulReflectionNote(r.nextMeetingSuggestion)) meaningfulNotesCount++;
+    }
+    const topMethodId = Array.from(methodCounts.entries()).sort((a, b) => b[1] - a[1])[0]?.[0];
+    const topBarrierId = Array.from(barrierCounts.entries()).sort((a, b) => b[1] - a[1])[0]?.[0];
+    const topMethodLabel = REFLECTION_METHOD_OPTIONS.find((o) => o.id === topMethodId)?.label;
+    const topBarrierLabel = REFLECTION_BARRIER_OPTIONS.find((o) => o.id === topBarrierId)?.label;
+
     const hasEnoughSample = list.length >= PRINCIPAL_MIN_SAMPLE_RESPONSES;
     const status: MonthlyTeacherSatisfactionRow['status'] = !hasEnoughSample
       ? 'insufficient_sample'
@@ -590,6 +785,9 @@ export function summarizeMonthlyTeacherSatisfaction(
       avgClarityPercent: avgAspect('satisfactionClarity'),
       avgAtmospherePercent: avgAspect('satisfactionAtmosphere'),
       avgRelevancePercent: avgAspect('satisfactionRelevance'),
+      ...(topMethodLabel ? { topMethodLabel } : {}),
+      ...(topBarrierLabel ? { topBarrierLabel } : {}),
+      meaningfulNotesCount,
       hasEnoughSample,
       status,
     });

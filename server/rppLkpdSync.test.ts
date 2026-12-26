@@ -47,8 +47,15 @@ import {
 import {
   summarizeReflectionsBySession,
   summarizeMonthlyTeacherSatisfaction,
+  isMeaningfulReflectionNote,
+  groupAnonymousNotes,
   type LessonReflection,
 } from '../src/domains/student/studentEngagementService';
+import {
+  sanitizeAndShuffleQualitativePool,
+  buildQualitativeReflectionSummaryPrompt,
+  buildDeterministicFallbackSummary,
+} from './reflectionSummaryEngine';
 
 const sampleMeta: BuildRppPromptInput = {
   groundingPromptText: 'Sekolah SMA Islam Diponegoro Wagir.',
@@ -842,4 +849,74 @@ test('Student Reflection Security & Anonymity: blocks Sakit/Izin/Alpa, enforces 
   assert.equal(ririnRow.status, 'sangat_baik');
   assert.equal(budiRow.hasEnoughSample, false);
   assert.equal(budiRow.status, 'insufficient_sample');
+});
+
+test('6-Rule AI Qualitative Reflection Summary Engine: noise filter, self-name scrubbing, duplicate grouping, deterministic fallback & coaching prompt', () => {
+  // Noise filter drops '-', 'tidak ada', 'aman', 'ok'
+  assert.equal(isMeaningfulReflectionNote('-'), false);
+  assert.equal(isMeaningfulReflectionNote('Tidak ada'), false);
+  assert.equal(isMeaningfulReflectionNote('aman kok'), false);
+  assert.equal(isMeaningfulReflectionNote('Perbanyak contoh soal latihan'), true);
+
+  // Duplicate grouping collapses identical suggestions case-insensitively
+  const grouped = groupAnonymousNotes([
+    'Perbanyak contoh soal',
+    'perbanyak contoh soal!',
+    'tidak ada',
+    'Suara sedikit diperjelas di belakang',
+  ]);
+  assert.equal(grouped.length, 2);
+  assert.equal(grouped[0].count, 2);
+
+  // Zero-identity sanitizer scrubs accidental self-names & NISN and computes stable contentHash
+  const refs: Partial<LessonReflection>[] = [
+    {
+      studentId: 'stu_1',
+      studentName: 'Budi',
+      easiestPartNote: 'Contoh gambar segitiga sangat mudah dipahami',
+      confusionNote: 'Nama saya Budi, NISN 0012345678, agak cepat di bagian soal cerita',
+      nextMeetingSuggestion: 'Perbanyak contoh soal bertahap',
+      helpfulMethodTags: ['diskusi_kelompok', 'latihan_lkpd'],
+      barrierTags: ['terlalu_cepat'],
+    },
+    {
+      studentId: 'stu_2',
+      studentName: 'Siti',
+      easiestPartNote: 'Diskusi kelompok membuat lebih paham',
+      confusionNote: 'Agak cepat di bagian soal cerita',
+      nextMeetingSuggestion: 'perbanyak contoh soal bertahap',
+      helpfulMethodTags: ['diskusi_kelompok'],
+      barrierTags: ['terlalu_cepat', 'kurang_contoh'],
+    },
+  ];
+
+  const pool = sanitizeAndShuffleQualitativePool(refs, 't1:att_1');
+  assert.equal(pool.totalMeaningfulNotes, 6);
+  assert.ok(pool.contentHash.length === 24);
+  assert.equal(pool.confusionNotes.some((n) => /Budi|0012345678/i.test(n)), false);
+  assert.equal(pool.topMethods[0].label, 'Diskusi Kelompok');
+  assert.equal(pool.topMethods[0].count, 2);
+
+  // Coaching prompt includes all 6 mandatory rules and zero student names
+  const prompt = buildQualitativeReflectionSummaryPrompt(pool, {
+    scope: 'monthly_principal',
+    subjectLabel: 'MATEMATIKA',
+    classLabel: 'X',
+    periodLabel: 'Bulan 2026-12',
+    avgSatisfactionPercent: 86,
+    avgUnderstandingPercent: 82,
+  });
+  assert.equal(prompt.includes('Budi'), false);
+  assert.equal(prompt.includes('Siti'), false);
+  assert.ok(prompt.includes('ANONIMITAS MUTLAK'));
+  assert.ok(prompt.includes('NADA COACHING KONSTRUKTIF'));
+  assert.ok(prompt.includes('ANTI-HALUSINASI'));
+
+  // Graceful deterministic fallback produces valid structured output
+  const fallback = buildDeterministicFallbackSummary(pool, 'monthly_principal');
+  assert.equal(fallback.source, 'deterministic_fallback');
+  assert.ok(fallback.kekuatanHariIni.length >= 1);
+  assert.ok(fallback.kendalaUtama.length >= 1);
+  assert.ok(fallback.aksiPertemuanBerikutnya.length >= 1);
+  assert.ok(Boolean(fallback.sorotanPembinaan));
 });

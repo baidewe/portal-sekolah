@@ -9,6 +9,10 @@ import {
   Shield,
   Users,
   AlertTriangle,
+  Sparkles,
+  RefreshCw,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { useTenant } from '../../foundation/tenant/TenantContext';
 import {
@@ -25,6 +29,7 @@ import {
   type ExtracurricularCatalogItem,
   type StudentExtracurricularEnrollment,
   type StudentConsultationItem,
+  type QualitativeReflectionAiSummaryClient,
 } from '../../domains/student/studentEngagementService';
 
 interface TeacherStudentEngagementPanelProps {
@@ -56,6 +61,16 @@ export default function TeacherStudentEngagementPanel({
   // Reply inputs (consultations only — reflections are 100% anonymous aggregates)
   const [consultReplies, setConsultReplies] = useState<Record<string, string>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
+
+  // Default AI Qualitative Summaries (auto-cached in MySQL per attendanceLogId) + Collapsible raw note drawers
+  const [aiSummaries, setAiSummaries] = useState<
+    Record<string, QualitativeReflectionAiSummaryClient>
+  >({});
+  const [loadingAiLogIds, setLoadingAiLogIds] = useState<Record<string, boolean>>({});
+  const [expandedNotesLogIds, setExpandedNotesLogIds] = useState<Record<string, boolean>>({});
+  const [noteFilterTab, setNoteFilterTab] = useState<
+    Record<string, 'easiest' | 'confusion' | 'suggestions'>
+  >({});
 
   // Extracurricular grading drafts
   const [gradeDrafts, setGradeDrafts] = useState<
@@ -131,6 +146,50 @@ export default function TeacherStudentEngagementPanel({
   }, [loadAll]);
 
   const sessionSummaries = useMemo(() => summarizeReflectionsBySession(reflections), [reflections]);
+
+  const fetchSessionAiSummary = useCallback(
+    async (attendanceLogId: string, forceRefresh = false) => {
+      if (!attendanceLogId) return;
+      setLoadingAiLogIds((prev) => ({ ...prev, [attendanceLogId]: true }));
+      try {
+        const res = await fetch('/api/ai/teacher/summarize-session-reflections', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            tenantId,
+            attendanceLogId,
+            forceRefresh,
+          }),
+        });
+        const json = await res.json().catch(() => null);
+        if (res.ok && json?.success && json?.summary) {
+          setAiSummaries((prev) => ({ ...prev, [attendanceLogId]: json.summary }));
+        }
+      } catch {
+        // graceful fallback: quantitative + raw grouped notes remain visible
+      } finally {
+        setLoadingAiLogIds((prev) => ({ ...prev, [attendanceLogId]: false }));
+      }
+    },
+    [tenantId]
+  );
+
+  // Default Active: auto-fetch cached AI qualitative summary for recent sessions with >= 2 meaningful notes
+  useEffect(() => {
+    if (subTab !== 'reflections' || sessionSummaries.length === 0) return;
+    const eligible = sessionSummaries
+      .slice(0, 6)
+      .filter(
+        (s) =>
+          s.totalMeaningfulNotes >= 2 &&
+          !aiSummaries[s.attendanceLogId] &&
+          !loadingAiLogIds[s.attendanceLogId]
+      );
+    for (const s of eligible) {
+      void fetchSessionAiSummary(s.attendanceLogId, false);
+    }
+  }, [subTab, sessionSummaries, aiSummaries, loadingAiLogIds, fetchSessionAiSummary]);
 
   const openConsultsCount = useMemo(
     () => consultations.filter((c) => c.status === 'open').length,
@@ -352,19 +411,242 @@ export default function TeacherStudentEngagementPanel({
                     ))}
                   </div>
 
-                  {/* Anonymous class notes (without student names or individual scores) */}
-                  {sess.anonymousNotes.length > 0 && (
-                    <div className="rounded-xl bg-amber-50/60 border border-amber-200/80 p-3.5 space-y-1.5">
-                      <p className="text-[11px] font-bold uppercase tracking-wide text-amber-900">
-                        Masukan Anonim Kelas ({sess.anonymousNotes.length})
-                      </p>
-                      <ul className="list-disc pl-4 space-y-1 text-xs text-gray-700">
-                        {sess.anonymousNotes.map((note, nIdx) => (
-                          <li key={nIdx}>{note}</li>
-                        ))}
-                      </ul>
+                  {/* Method & Barrier Quantitative Breakdown Chips */}
+                  {(sess.methodBreakdown.length > 0 || sess.barrierBreakdown.length > 0) && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {sess.methodBreakdown.length > 0 && (
+                        <div className="rounded-xl bg-blue-50/50 border border-blue-100 p-3 space-y-1.5">
+                          <p className="text-[11px] font-bold uppercase tracking-wide text-blue-900">
+                            Metode Paling Membantu Siswa
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {sess.methodBreakdown.slice(0, 4).map((m) => (
+                              <span
+                                key={m.id}
+                                className="px-2 py-0.5 rounded-full bg-white border border-blue-200 text-[11px] font-semibold text-blue-800"
+                              >
+                                {m.label} <strong>{m.percent}%</strong>
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      {sess.barrierBreakdown.length > 0 && (
+                        <div className="rounded-xl bg-amber-50/50 border border-amber-100 p-3 space-y-1.5">
+                          <p className="text-[11px] font-bold uppercase tracking-wide text-amber-900">
+                            Peta Kendala Belajar Kelas
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {sess.barrierBreakdown.slice(0, 4).map((b) => (
+                              <span
+                                key={b.id}
+                                className={`px-2 py-0.5 rounded-full border text-[11px] font-semibold ${
+                                  b.id === 'tidak_ada'
+                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                    : 'bg-white border-amber-200 text-amber-900'
+                                }`}
+                              >
+                                {b.label} <strong>{b.percent}%</strong>
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
+
+                  {/* Default Active AI Qualitative Synthesis (6-Rule Engine + Smart Cache) */}
+                  {sess.totalMeaningfulNotes > 0 && (() => {
+                    const aiSum = aiSummaries[sess.attendanceLogId];
+                    const isLoadingAi = Boolean(loadingAiLogIds[sess.attendanceLogId]);
+                    const isNotesOpen = Boolean(expandedNotesLogIds[sess.attendanceLogId]);
+                    const activeNoteTab = noteFilterTab[sess.attendanceLogId] || 'confusion';
+                    return (
+                      <div className="space-y-2.5">
+                        {isLoadingAi && !aiSum ? (
+                          <div className="rounded-xl bg-indigo-50/50 border border-indigo-100 p-3 text-xs text-indigo-800 flex items-center gap-2">
+                            <Sparkles className="w-4 h-4 animate-pulse text-indigo-600" />
+                            <span>Menyusun rangkuman kualitatif AI (anonim &amp; berbasis frekuensi)...</span>
+                          </div>
+                        ) : aiSum ? (
+                          <div className="rounded-xl bg-gradient-to-br from-indigo-50/70 to-slate-50 border border-indigo-200/80 p-3.5 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wide text-indigo-900">
+                                <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                                {aiSum.source === 'ai'
+                                  ? 'Rangkuman Kualitatif AI (Coaching Pedagogik)'
+                                  : 'Ringkasan Terkelompok Otomatis'}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={isLoadingAi}
+                                onClick={() => void fetchSessionAiSummary(sess.attendanceLogId, true)}
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 hover:text-indigo-900 disabled:opacity-50"
+                                title="Perbarui rangkuman AI"
+                              >
+                                <RefreshCw className={`w-3 h-3 ${isLoadingAi ? 'animate-spin' : ''}`} />
+                                <span>Perbarui</span>
+                              </button>
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
+                              <div className="rounded-lg bg-white border border-emerald-200/80 p-2.5 space-y-1">
+                                <p className="text-[11px] font-bold text-emerald-800">Kekuatan Hari Ini</p>
+                                {aiSum.kekuatanHariIni.length > 0 ? (
+                                  <ul className="space-y-1 text-gray-700">
+                                    {aiSum.kekuatanHariIni.map((k, idx) => (
+                                      <li key={idx}>
+                                        • {k.tema}{' '}
+                                        <span className="text-[10px] font-semibold text-emerald-700">
+                                          ({k.frekuensiLabel})
+                                        </span>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                ) : (
+                                  <p className="text-[11px] text-gray-400">Belum ada catatan kekuatan.</p>
+                                )}
+                              </div>
+
+                              <div className="rounded-lg bg-white border border-amber-200/80 p-2.5 space-y-1">
+                                <p className="text-[11px] font-bold text-amber-900">Peta Kendala Utama</p>
+                                {aiSum.kendalaUtama.length > 0 ? (
+                                  <ul className="space-y-1 text-gray-700">
+                                    {aiSum.kendalaUtama.map((k, idx) => (
+                                      <li key={idx}>
+                                        • {k.tema}{' '}
+                                        <span
+                                          className={`inline-block px-1.5 py-0.2 rounded text-[10px] font-bold ${
+                                            k.tingkat === 'dominan'
+                                              ? 'bg-rose-100 text-rose-800'
+                                              : k.tingkat === 'sedang'
+                                                ? 'bg-amber-100 text-amber-800'
+                                                : 'bg-gray-100 text-gray-600'
+                                          }`}
+                                        >
+                                          {k.frekuensiLabel}
+                                        </span>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                ) : (
+                                  <p className="text-[11px] text-emerald-700">Tidak ada kendala dominan.</p>
+                                )}
+                              </div>
+
+                              <div className="rounded-lg bg-white border border-indigo-200/80 p-2.5 space-y-1">
+                                <p className="text-[11px] font-bold text-indigo-900">
+                                  Aksi Pertemuan Berikutnya
+                                </p>
+                                {aiSum.aksiPertemuanBerikutnya.length > 0 ? (
+                                  <ul className="space-y-1 text-gray-700">
+                                    {aiSum.aksiPertemuanBerikutnya.map((a, idx) => (
+                                      <li key={idx}>• {a}</li>
+                                    ))}
+                                  </ul>
+                                ) : (
+                                  <p className="text-[11px] text-gray-400">Pertahankan alur belajar saat ini.</p>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        ) : null}
+
+                        {/* Collapsible 3-Category Grouped Raw Notes Drawer */}
+                        <div className="rounded-xl border border-gray-200 bg-gray-50/60 overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedNotesLogIds((prev) => ({
+                                ...prev,
+                                [sess.attendanceLogId]: !prev[sess.attendanceLogId],
+                              }))
+                            }
+                            className="w-full px-3.5 py-2 flex items-center justify-between text-xs font-semibold text-gray-700 hover:bg-gray-100/70"
+                          >
+                            <span>
+                              Lihat Catatan &amp; Saran Anonim Terkelompok ({sess.totalMeaningfulNotes} catatan)
+                            </span>
+                            {isNotesOpen ? (
+                              <ChevronUp className="w-4 h-4 text-gray-400" />
+                            ) : (
+                              <ChevronDown className="w-4 h-4 text-gray-400" />
+                            )}
+                          </button>
+
+                          {isNotesOpen && (
+                            <div className="p-3 border-t border-gray-200 bg-white space-y-2.5">
+                              <div className="flex flex-wrap gap-1.5">
+                                {[
+                                  {
+                                    id: 'easiest' as const,
+                                    label: `Mudah Dipahami (${sess.groupedEasiestNotes.length})`,
+                                  },
+                                  {
+                                    id: 'confusion' as const,
+                                    label: `Membingungkan (${sess.groupedConfusionNotes.length})`,
+                                  },
+                                  {
+                                    id: 'suggestions' as const,
+                                    label: `Saran Berikutnya (${sess.groupedSuggestions.length})`,
+                                  },
+                                ].map((t) => (
+                                  <button
+                                    key={t.id}
+                                    type="button"
+                                    onClick={() =>
+                                      setNoteFilterTab((prev) => ({
+                                        ...prev,
+                                        [sess.attendanceLogId]: t.id,
+                                      }))
+                                    }
+                                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border ${
+                                      activeNoteTab === t.id
+                                        ? 'bg-indigo-600 text-white border-indigo-600'
+                                        : 'bg-gray-50 text-gray-600 border-gray-200 hover:bg-gray-100'
+                                    }`}
+                                  >
+                                    {t.label}
+                                  </button>
+                                ))}
+                              </div>
+
+                              <div className="max-h-56 overflow-y-auto pr-1 space-y-1.5 text-xs">
+                                {(() => {
+                                  const list =
+                                    activeNoteTab === 'easiest'
+                                      ? sess.groupedEasiestNotes
+                                      : activeNoteTab === 'suggestions'
+                                        ? sess.groupedSuggestions
+                                        : sess.groupedConfusionNotes;
+                                  if (list.length === 0) {
+                                    return (
+                                      <p className="text-gray-400 italic py-2">
+                                        Tidak ada catatan pada kategori ini.
+                                      </p>
+                                    );
+                                  }
+                                  return list.map((n, i) => (
+                                    <div
+                                      key={i}
+                                      className="flex items-start justify-between gap-2 rounded-lg bg-gray-50 border border-gray-100 px-2.5 py-1.5 text-gray-700"
+                                    >
+                                      <span>{n.text}</span>
+                                      {n.count > 1 && (
+                                        <span className="shrink-0 px-1.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-[10px] font-bold">
+                                          ×{n.count}
+                                        </span>
+                                      )}
+                                    </div>
+                                  ));
+                                })()}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               );
             })}

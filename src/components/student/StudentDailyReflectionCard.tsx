@@ -16,6 +16,8 @@ import {
   PACE_OPTIONS,
   SATISFACTION_SCALE_OPTIONS,
   SATISFACTION_RUBRIC_ASPECTS,
+  REFLECTION_BARRIER_OPTIONS,
+  REFLECTION_METHOD_OPTIONS,
   listMyLessonReflections,
   saveLessonReflection,
   inspectStudentAttendanceInLog,
@@ -25,6 +27,8 @@ import {
   type LessonReflection,
   type UnderstandingLevel,
   type LessonPaceMood,
+  type ReflectionBarrierTag,
+  type ReflectionMethodTag,
 } from '../../domains/student/studentEngagementService';
 
 interface StudentDailyReflectionCardProps {
@@ -66,15 +70,37 @@ export default function StudentDailyReflectionCard({
   const [loading, setLoading] = useState(true);
   const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
 
-  // Active form state (100% anonymous)
+  // Active form state (100% anonymous, 4-question Hybrid Quant + Qual)
   const [understanding, setUnderstanding] = useState<UnderstandingLevel>(3);
+  const [easiestPartNote, setEasiestPartNote] = useState('');
+  const [barrierTags, setBarrierTags] = useState<ReflectionBarrierTag[]>(['tidak_ada']);
+  const [confusionNote, setConfusionNote] = useState('');
+  const [helpfulMethodTags, setHelpfulMethodTags] = useState<ReflectionMethodTag[]>([]);
   const [satisfactionClarity, setSatisfactionClarity] = useState<UnderstandingLevel>(3);
   const [satisfactionAtmosphere, setSatisfactionAtmosphere] = useState<UnderstandingLevel>(3);
   const [satisfactionRelevance, setSatisfactionRelevance] = useState<UnderstandingLevel>(3);
   const [pace, setPace] = useState<LessonPaceMood>('menyenangkan');
-  const [confusionNote, setConfusionNote] = useState('');
+  const [nextMeetingSuggestion, setNextMeetingSuggestion] = useState('');
   const [saving, setSaving] = useState(false);
   const [feedbackMsg, setFeedbackMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const toggleBarrierTag = (tag: ReflectionBarrierTag) => {
+    setBarrierTags((prev) => {
+      if (tag === 'tidak_ada') {
+        return prev.includes('tidak_ada') ? [] : ['tidak_ada'];
+      }
+      const withoutNone = prev.filter((t) => t !== 'tidak_ada');
+      return withoutNone.includes(tag)
+        ? withoutNone.filter((t) => t !== tag)
+        : [...withoutNone, tag];
+    });
+  };
+
+  const toggleMethodTag = (tag: ReflectionMethodTag) => {
+    setHelpfulMethodTags((prev) =>
+      prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
+    );
+  };
 
   const loadData = useCallback(async () => {
     if (!studentId || !className) {
@@ -143,11 +169,19 @@ export default function StudentDailyReflectionCard({
     }
     const existing = myReflections[sess.id];
     setUnderstanding((existing?.understanding as UnderstandingLevel) || 3);
+    setEasiestPartNote(existing?.easiestPartNote || '');
+    setBarrierTags(
+      Array.isArray(existing?.barrierTags) && existing.barrierTags.length > 0
+        ? existing.barrierTags
+        : ['tidak_ada']
+    );
+    setConfusionNote(existing?.confusionNote || '');
+    setHelpfulMethodTags(Array.isArray(existing?.helpfulMethodTags) ? existing.helpfulMethodTags : []);
     setSatisfactionClarity((existing?.satisfactionClarity as UnderstandingLevel) || 3);
     setSatisfactionAtmosphere((existing?.satisfactionAtmosphere as UnderstandingLevel) || 3);
     setSatisfactionRelevance((existing?.satisfactionRelevance as UnderstandingLevel) || 3);
     setPace(existing?.pace || 'menyenangkan');
-    setConfusionNote(existing?.confusionNote || '');
+    setNextMeetingSuggestion(existing?.nextMeetingSuggestion || '');
     setFeedbackMsg(null);
     setExpandedSessionId(sess.id);
   };
@@ -186,12 +220,16 @@ export default function StudentDailyReflectionCard({
         studentName: studentName || 'Siswa',
         isAnonymous: true,
         understanding,
+        easiestPartNote: easiestPartNote.trim(),
+        barrierTags: barrierTags.length > 0 ? barrierTags : ['tidak_ada'],
+        confusionNote: confusionNote.trim(),
+        helpfulMethodTags,
         satisfactionClarity,
         satisfactionAtmosphere,
         satisfactionRelevance,
         presentCountSnapshot: sess.presentCount > 0 ? sess.presentCount : undefined,
         pace,
-        confusionNote: confusionNote.trim(),
+        nextMeetingSuggestion: nextMeetingSuggestion.trim(),
         createdAt: existing?.createdAt,
       });
       setMyReflections((prev) => ({ ...prev, [sess.id]: saved }));
@@ -335,12 +373,120 @@ export default function StudentDailyReflectionCard({
                       </span>
                     </div>
 
-                    {/* 1. 3-Aspect Simple Satisfaction Rubric (PPA 2025) */}
-                    <div className="space-y-2.5">
+                    {/* 1. Pemahaman Materi (Quant Scale + Q1 Optional Note) */}
+                    <div className="space-y-2 rounded-xl bg-white border border-gray-200 p-3">
+                      <label className="block text-xs font-bold text-gray-800">
+                        1. Pemahaman Materi — Seberapa paham kamu dengan penjelasan hari ini?
+                      </label>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                        {UNDERSTANDING_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => setUnderstanding(opt.value)}
+                            className={`px-2.5 py-2 rounded-lg text-xs font-semibold border text-center transition-all ${
+                              understanding === opt.value
+                                ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                                : 'bg-gray-50 text-gray-700 border-gray-200 hover:bg-gray-100'
+                            }`}
+                          >
+                            {opt.shortLabel}
+                          </button>
+                        ))}
+                      </div>
+                      <input
+                        type="text"
+                        value={easiestPartNote}
+                        onChange={(e) => setEasiestPartNote(e.target.value)}
+                        placeholder="Bagian mana dari penjelasan Bapak/Ibu hari ini yang paling mudah kamu pahami? (opsional)"
+                        className="w-full border border-gray-200 rounded-lg px-3 py-1.5 text-xs bg-gray-50/70 focus:bg-white outline-none focus:border-indigo-500"
+                      />
+                    </div>
+
+                    {/* 2. Kendala Belajar (Quant Barrier Chips + Q2 Optional Note) */}
+                    <div className="space-y-2 rounded-xl bg-white border border-gray-200 p-3">
+                      <label className="block text-xs font-bold text-gray-800">
+                        2. Kendala Belajar — Apakah ada bagian yang membingungkan atau terlalu cepat?
+                      </label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {REFLECTION_BARRIER_OPTIONS.map((b) => {
+                          const active = barrierTags.includes(b.id);
+                          return (
+                            <button
+                              key={b.id}
+                              type="button"
+                              onClick={() => toggleBarrierTag(b.id)}
+                              className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
+                                active
+                                  ? b.id === 'tidak_ada'
+                                    ? 'bg-emerald-600 text-white border-emerald-600'
+                                    : 'bg-amber-600 text-white border-amber-600'
+                                  : 'bg-gray-50 text-gray-600 border-gray-200 hover:bg-gray-100'
+                              }`}
+                            >
+                              {b.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <input
+                        type="text"
+                        value={confusionNote}
+                        onChange={(e) => setConfusionNote(e.target.value)}
+                        placeholder="Bagian mana yang menurutmu masih membingungkan atau terlalu cepat dijelaskan? (opsional)"
+                        className="w-full border border-gray-200 rounded-lg px-3 py-1.5 text-xs bg-gray-50/70 focus:bg-white outline-none focus:border-indigo-500"
+                      />
+                    </div>
+
+                    {/* 3. Metode Mengajar (Quant Method Chips + Pace) */}
+                    <div className="space-y-2 rounded-xl bg-white border border-gray-200 p-3">
+                      <label className="block text-xs font-bold text-gray-800">
+                        3. Metode Mengajar — Aktivitas apa hari ini yang paling membantumu belajar?
+                      </label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {REFLECTION_METHOD_OPTIONS.map((m) => {
+                          const active = helpfulMethodTags.includes(m.id);
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() => toggleMethodTag(m.id)}
+                              className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
+                                active
+                                  ? 'bg-blue-600 text-white border-blue-600'
+                                  : 'bg-gray-50 text-gray-600 border-gray-200 hover:bg-gray-100'
+                              }`}
+                            >
+                              {m.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="pt-1 flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] font-semibold text-gray-500 mr-1">Ritme kelas:</span>
+                        {PACE_OPTIONS.map((p) => (
+                          <button
+                            key={p.value}
+                            type="button"
+                            onClick={() => setPace(p.value)}
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
+                              pace === p.value
+                                ? 'bg-indigo-600 text-white border-indigo-600'
+                                : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'
+                            }`}
+                          >
+                            {p.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* 4. Kepuasan & Saran Pertemuan Berikutnya (3-Aspect Rubric + Q4 Optional Note) */}
+                    <div className="space-y-2.5 rounded-xl bg-white border border-gray-200 p-3">
                       <p className="text-xs font-bold text-gray-800">
-                        1. Penilaian Kepuasan Pembelajaran (Rubrik Singkat):
+                        4. Kepuasan &amp; Saran untuk Pertemuan Berikutnya:
                       </p>
-                      <div className="space-y-2">
+                      <div className="space-y-1.5">
                         {SATISFACTION_RUBRIC_ASPECTS.map((aspect) => {
                           const currentVal =
                             aspect.key === 'satisfactionClarity'
@@ -357,7 +503,7 @@ export default function StudentDailyReflectionCard({
                           return (
                             <div
                               key={aspect.key}
-                              className="rounded-lg bg-white border border-gray-200 p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                              className="rounded-lg bg-gray-50/70 border border-gray-200/80 p-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
                             >
                               <div className="min-w-0">
                                 <p className="text-xs font-bold text-gray-800">{aspect.label}</p>
@@ -369,10 +515,10 @@ export default function StudentDailyReflectionCard({
                                     key={opt.value}
                                     type="button"
                                     onClick={() => setVal(opt.value)}
-                                    className={`px-2 py-1.5 rounded-md text-[11px] font-bold border transition-all ${
+                                    className={`px-2 py-1 rounded-md text-[11px] font-bold border transition-all ${
                                       currentVal === opt.value
                                         ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
-                                        : 'bg-gray-50 text-gray-600 border-gray-200 hover:bg-gray-100'
+                                        : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-100'
                                     }`}
                                   >
                                     {opt.label}
@@ -383,65 +529,12 @@ export default function StudentDailyReflectionCard({
                           );
                         })}
                       </div>
-                    </div>
-
-                    {/* 2. Understanding level */}
-                    <div>
-                      <label className="block text-xs font-bold text-gray-800 mb-1.5">
-                        2. Tingkat Pemahamanmu terhadap Materi Hari Ini:
-                      </label>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                        {UNDERSTANDING_OPTIONS.map((opt) => (
-                          <button
-                            key={opt.value}
-                            type="button"
-                            onClick={() => setUnderstanding(opt.value)}
-                            className={`px-2.5 py-2 rounded-lg text-xs font-semibold border text-center transition-all ${
-                              understanding === opt.value
-                                ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
-                                : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-50'
-                            }`}
-                          >
-                            {opt.shortLabel}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* 3. Pace & mood */}
-                    <div>
-                      <label className="block text-xs font-bold text-gray-800 mb-1.5">
-                        3. Ritme &amp; Alur Belajar:
-                      </label>
-                      <div className="flex flex-wrap gap-2">
-                        {PACE_OPTIONS.map((p) => (
-                          <button
-                            key={p.value}
-                            type="button"
-                            onClick={() => setPace(p.value)}
-                            className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors ${
-                              pace === p.value
-                                ? 'bg-blue-600 text-white border-blue-600'
-                                : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'
-                            }`}
-                          >
-                            {p.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* 4. Optional anonymous suggestion */}
-                    <div>
-                      <label className="block text-xs font-semibold text-gray-700 mb-1">
-                        Saran / bagian yang masih membingungkan (opsional, anonim)
-                      </label>
                       <input
                         type="text"
-                        value={confusionNote}
-                        onChange={(e) => setConfusionNote(e.target.value)}
-                        placeholder="Contoh: mohon contoh soal tambahan pada bagian kedua..."
-                        className="w-full border border-gray-300 rounded-lg px-3 py-1.5 text-xs bg-white outline-none focus:border-indigo-500"
+                        value={nextMeetingSuggestion}
+                        onChange={(e) => setNextMeetingSuggestion(e.target.value)}
+                        placeholder="Satu hal yang bisa Bapak/Ibu lakukan pada pertemuan berikutnya agar belajarmu lebih nyaman adalah... (opsional)"
+                        className="w-full border border-gray-200 rounded-lg px-3 py-1.5 text-xs bg-gray-50/70 focus:bg-white outline-none focus:border-indigo-500"
                       />
                     </div>
 
