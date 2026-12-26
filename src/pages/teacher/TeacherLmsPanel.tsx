@@ -327,11 +327,15 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
       if (docRes.isSuccess) {
         const normCls = String(roomDetail.room.className || '').trim().toLowerCase();
         const normSubj = String(roomDetail.room.subject || '').trim().toLowerCase();
-        const filtered = (docRes.getValue() || []).filter(
-          (d: any) =>
+        const filtered = (docRes.getValue() || []).filter((d: any) => {
+          const isSameRoom =
             String(d.className || '').trim().toLowerCase() === normCls &&
-            String(d.subject || '').trim().toLowerCase() === normSubj
-        );
+            String(d.subject || '').trim().toLowerCase() === normSubj;
+          const jenisLower = String(d.jenis || '').trim().toLowerCase();
+          // Strict domain boundary: RPP is private to teacher/curriculum, never published to student LMS
+          const isTeacherOnlyRpp = jenisLower === 'rpp' || jenisLower.includes('modul ajar');
+          return isSameRoom && !isTeacherOnlyRpp;
+        });
         setMyTeacherDocs(filtered);
         if (filtered.length === 0) {
           setMatForm((p) => ({ ...p, sourceType: 'link' }));
@@ -1223,7 +1227,7 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
             <div className="space-y-4">
               <div className="flex justify-between items-center">
                 <p className="text-xs text-gray-500">
-                  Terbitkan materi langsung dari arsip <strong>RPP &amp; LKPD</strong> Anda atau tautan/file baru agar dapat dibaca siswa.
+                  Terbitkan materi langsung dari arsip <strong>LKPD (Versi Siswa) &amp; Materi</strong> Anda atau tautan/file baru agar dapat dibaca siswa.
                 </p>
                 {!frozen && (
                   <button
@@ -1257,7 +1261,7 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
                             {m.sourceType === 'interactive_book'
                               ? 'Buku Interaktif'
                               : m.sourceType === 'teacher_doc'
-                                ? 'RPP / LKPD'
+                                ? 'LKPD / Materi'
                                 : m.sourceType === 'file'
                                   ? 'Berkas'
                                   : 'Tautan'}
@@ -1561,7 +1565,7 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
             <form onSubmit={handleSaveMaterial} className="p-5 space-y-4">
               <div className="flex gap-2">
                 {[
-                  { id: 'teacher_doc', label: 'Dari RPP & LKPD Saya' },
+                  { id: 'teacher_doc', label: 'Dari LKPD & Materi Saya' },
                   { id: 'file', label: 'Upload Berkas' },
                   { id: 'link', label: 'Tautan / YouTube' },
                 ].map((opt) => (
@@ -1582,7 +1586,9 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
 
               {matForm.sourceType === 'teacher_doc' && (
                 <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">Pilih dari Arsip RPP &amp; LKPD</label>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">
+                    Pilih dari Arsip LKPD (Versi Siswa) &amp; Materi
+                  </label>
                   <select
                     value={matForm.sourceRefId}
                     onChange={(e) => {
@@ -1601,13 +1607,16 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
                     }}
                     className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white"
                   >
-                    <option value="">-- Pilih Dokumen RPP / LKPD --</option>
+                    <option value="">-- Pilih Dokumen LKPD / Materi --</option>
                     {myTeacherDocs.map((d) => (
                       <option key={d.id} value={d.id}>
                         [{d.jenis}] {d.judul} (Pertemuan {d.pertemuan})
                       </option>
                     ))}
                   </select>
+                  <p className="mt-1 text-[11px] text-gray-500">
+                    Dokumen RPP otomatis disembunyikan karena merupakan domain privat guru. LKPD yang diterbitkan adalah versi siswa tanpa kunci jawaban.
+                  </p>
                 </div>
               )}
 
