@@ -19,6 +19,7 @@ import {
   auditDocumentFormulas,
   deepSanitizeScienceObject,
 } from './scienceTextSanitizer';
+import { sanitizeSafeDiagramSvg } from '../src/components/shared/svgDiagramSanitizer';
 
 /**
  * EduOS Synced LKPD Specialist Skill Engine (pedagogy_rule_engine v1.2-complete)
@@ -50,6 +51,18 @@ export interface LkpdTantanganLevelBos {
   pertanyaanTantangan: string;
 }
 
+export interface LkpdObservationTable {
+  caption?: string;
+  headers: string[];
+  rows: string[][];
+}
+
+export interface LkpdErrorAnalysisBox {
+  judul: string;
+  kutipanSiswa: string;
+  pertanyaanAnalisis: string;
+}
+
 export interface LkpdStageItem {
   syncId: RppSyncId;
   bagianKode: 'Bagian A' | 'Bagian B' | 'Bagian C' | 'Bagian D' | 'Bagian E';
@@ -58,8 +71,17 @@ export interface LkpdStageItem {
   estimasiMenit: number;
   statusPenilaian: 'Formatif (Non-Grading)' | 'Sumatif (Dinilai)';
   instruksiSiswa: string[];
+  /** Optional safe inline vector diagram (`<svg viewBox="0 0 560 220">...</svg>`) for geometry, graphs, physics FBD, flowcharts */
+  diagramSvg?: string | null;
+  diagramCaption?: string | null;
+  /** Optional structured observation / data-recording / transfer / Punnett table ready for students to fill in */
+  observationTable?: LkpdObservationTable | null;
+  /** Optional mindful Error Analysis callout box (fictional student misconception to diagnose & fix) */
+  errorAnalysisBox?: LkpdErrorAnalysisBox | null;
   aktivitasAtauSoal: string[];
   ruangJawabanHint: string;
+  /** Dedicated blank calculation/scratch box (ideal for Math/Physics/Chemistry practice & real-world mission) */
+  showCalculationBox?: boolean;
   /** Bagian A: status cek kesiapan ('Siap Lanjut' / 'Perlu Review') tanpa skor */
   statusPemanasanChecklist?: boolean;
   /** Bagian D: mode jawaban cepat tanpa ruang coretan panjang ('Tantangan 60 Detik') */
@@ -241,6 +263,20 @@ GUARDRAILS & ATURAN SINKRONISASI KETAT v1.2-COMPLETE (WAJIB DIPENUHI SELURUHNYA)
    - "tantanganLevelBos": 1 soal terbuka lintas konteks atau meminta siswa mengubah variabel studi kasus lalu memprediksi dampaknya (BUKAN soal rutin berangka besar).
 8. Versi Siswa ("tahapanLkpd") TIDAK BOLEH membocorkan kunci jawaban! Seluruh kunci jawaban, contoh respons ideal, dan panduan penilaian WAJIB diletakkan hanya di objek "peganganGuru".
 
+FITUR PREMIUM LKPD SIAP CETAK (WAJIB DITERAPKAN AGAR SETARA BUKU KERJA PENERBIT):
+A. TABEL PENGAMATAN / TABEL ISIAN NYATA ("observationTable"):
+   - WAJIB sertakan "observationTable" pada Bagian B (Eksplorasi Konkret) berisi header kolom jelas dan 3–6 baris siap diisi siswa (isi kolom jawaban siswa dengan string kosong "" atau ".......... satuan"). Boleh juga menyertakan "observationTable" di Bagian C (tabel Uji Transfer Posisi / Punnett Square) atau Bagian E (tabel pengukuran/analisis data kasus nyata).
+B. DIAGRAM SVG VEKTOR PRESISI ("diagramSvg" & "diagramCaption"):
+   - Jika topik memerlukan ilustrasi visual (Geometri/Trigonometri segitiga berbagai orientasi, lingkaran satuan, grafik fungsi, Diagram Benda Bebas/vektor Fisika, skema percobaan, diagram alir mekanisme Biologi/Kimia, peta alur proses), WAJIB buat SVG vektor bersih pada field "diagramSvg" (mis. di Bagian B, C, atau E)!
+   - Aturan SVG bersih: gunakan \`viewBox="0 0 560 210"\` (atau tinggi proporsional 180–240), HANYA tag geometri standar (\`<svg>\`, \`<g>\`, \`<line>\`, \`<path>\`, \`<circle>\`, \`<rect>\`, \`<polygon>\`, \`<text>\`), palet korporat (\`#1e3a5f\` navy, \`#0f766e\` teal, \`#dc2626\` aksen merah, \`#f0f9ff\` isi lembut), font sans-serif ukuran 12–14px, pastikan koordinat teks TIDAK saling menimpa garis atau huruf lain! Jika topik murni teks/bahasa tanpa butuh gambar, isi \`"diagramSvg": null\`.
+C. 3 POLA SOAL BERKESADARAN ANTI-HAFALAN:
+   - Terapkan secara nyata di Bagian C, D, atau E:
+     1) **Uji Transfer Posisi / Anti-Hafalan Orientasi** (memutar orientasi bangun/konteks agar siswa membuktikan paham definisi, bukan hafal posisi).
+     2) **Analisis Kesalahan ("errorAnalysisBox")**: WAJIB sertakan minimal 1 kotak "errorAnalysisBox" (di Bagian C atau Bagian E) berisi kutipan pekerjaan/kesimpulan siswa fiktif yang mengandung miskonsepsi umum (mis. "Jawaban Dimas..." / "Kesimpulan Rani..."), lalu minta siswa menemukan letak kesalahannya dan menuliskan perbaikan yang benar!
+     3) **Penalaran Batas & Pola (What-If / HOTS)**: sertakan pertanyaan prediksi perubahan variabel atau kemustahilan nilai (mis. "Apakah mungkin ...?", "Jika variabel X diperbesar 2 kali lipat, apa yang berubah?").
+D. RUANG PERHITUNGAN ("showCalculationBox"):
+   - Set \`"showCalculationBox": true\` pada Bagian C atau Bagian E jika kegiatan melibatkan perhitungan bertahap/praktik lapangan agar tercetak kotak kosong lega berlabel "RUANG PERHITUNGAN / SKETSA".
+
 ${modelStageMapping}
 
 ${PPA2025_OFFICIAL_CORE_RULES}
@@ -272,8 +308,19 @@ KEMBALIKAN JSON MURNI (tanpa markdown codefence) dengan skema PERSIS berikut:
       "estimasiMenit": 22,
       "statusPenilaian": "Formatif (Non-Grading)",
       "instruksiSiswa": ["Lakukan pengamatan/simulasi kasus berikut dan catat pola yang kamu temukan (belum menggunakan rumus formal)."],
-      "aktivitasAtauSoal": ["Panduan pengamatan / tabel pencatatan data 1", "Pertanyaan penemuan pola dari data 2"],
-      "ruangJawabanHint": "Catat data pengamatan, sketsa, atau tabel pola yang kamu temukan di ruang ini.",
+      "diagramSvg": "<svg viewBox='0 0 560 200' xmlns='http://www.w3.org/2000/svg'>...</svg> (atau null jika topik murni teks)",
+      "diagramCaption": "Gambar 1. Skema ilustrasi pengamatan konkret (opsional)",
+      "observationTable": {
+        "caption": "Tabel 1. Pencatatan Hasil Pengamatan & Pola",
+        "headers": ["Kasus / Percobaan", "Data A", "Data B", "Pola yang Diamati"],
+        "rows": [
+          ["Percobaan 1", "", "", ""],
+          ["Percobaan 2", "", "", ""],
+          ["Percobaan 3", "", "", ""]
+        ]
+      },
+      "aktivitasAtauSoal": ["Panduan pengamatan / pencatatan data pada Tabel 1", "Pertanyaan penemuan pola dari data yang kamu catat"],
+      "ruangJawabanHint": "Catat data pengamatan pada Tabel 1 dan tuliskan pola yang kamu temukan.",
       "hintBox": {
         "judul": "Kotak Bantuan (Opsional) — Contoh Terisi Sebagian",
         "langkahAwalTerisi": "Langkah awal sudah terisi sebagai contoh pijakan...",
@@ -286,10 +333,19 @@ KEMBALIKAN JSON MURNI (tanpa markdown codefence) dengan skema PERSIS berikut:
       "estimasiMenit": 18,
       "statusPenilaian": "Formatif (Non-Grading)",
       "instruksiSiswa": ["Lengkapi kalimat rumpang terbimbing di bawah untuk merumuskan konsep/rumus formal dari pola Bagian B."],
+      "diagramSvg": null,
+      "diagramCaption": null,
+      "observationTable": null,
+      "errorAnalysisBox": {
+        "judul": "Analisis Kesalahan (Temukan Miskonsepsi!)",
+        "kutipanSiswa": "Contoh pernyataan/langkah siswa fiktif yang mengandung kekeliruan konsep umum pada materi ini...",
+        "pertanyaanAnalisis": "Di mana letak kesalahan penalaran tersebut? Jelaskan mengapa keliru dan tuliskan perbaikan yang benar!"
+      },
+      "showCalculationBox": true,
       "aktivitasAtauSoal": [
         "Kalimat rumpang terbimbing: Dari pola di Bagian B, apabila ... maka konsep/rumusnya dapat ditulis sebagai ______.",
-        "Latihan terbimbing menerapkan rumus/kaidah formal 1",
-        "Latihan terbimbing 2"
+        "Uji Transfer Posisi / Variasi Konteks (anti-hafalan) 1",
+        "Latihan terbimbing menerapkan konsep/rumus formal 2"
       ],
       "ruangJawabanHint": "Lengkapi bagian rumpang dan tuliskan langkah penyelesaianmu secara runtut.",
       "hintBox": {
@@ -328,8 +384,9 @@ KEMBALIKAN JSON MURNI (tanpa markdown codefence) dengan skema PERSIS berikut:
       "instruksiSiswa": ["Bacalah Kriteria Sukses terlebih dahulu, lalu selesaikan Misi Dunia Nyata berikut secara mendalam."],
       "aktivitasAtauSoal": [
         "Studi Kasus Misi Dunia Nyata (terbuka, kontekstual, dengan panduan analisis langkah demi langkah)",
-        "Jelaskan alasan pengambilan keputusanmu berdasarkan bukti/perhitungan."
+        "Penalaran What-If / Batas Pola: Jelaskan apa yang terjadi jika salah satu kondisi utama berubah dan berikan alasan berbasis bukti."
       ],
+      "showCalculationBox": true,
       "ruangJawabanHint": "Tuliskan analisis lengkap, perhitungan/argumen, dan kesimpulan misimu di sini.",
       "refleksiSatuKalimatPrompt": "Tuliskan tepat 1 kalimat yang merangkum pemahaman terpenting atau perubahan cara berpikirmu setelah menyelesaikan misi hari ini:",
       "tantanganLevelBos": {
@@ -439,6 +496,52 @@ export function validateAndNormalizeStructuredLkpd(
         : `${canonical.bagianKode}: ${rawTitle.replace(/^Tahap\s*\d+\s*[:\-–]?\s*/i, '')}`
       : canonical.displayLabelLkpd;
 
+    // Normalize optional safe SVG diagram, observationTable, errorAnalysisBox, and showCalculationBox
+    const safeSvg = sanitizeSafeDiagramSvg(src.diagramSvg);
+    const diagramCaption =
+      safeSvg && src.diagramCaption ? String(src.diagramCaption).trim() : null;
+
+    let observationTable: LkpdObservationTable | null = null;
+    if (
+      src.observationTable &&
+      Array.isArray(src.observationTable.headers) &&
+      src.observationTable.headers.length >= 2 &&
+      Array.isArray(src.observationTable.rows) &&
+      src.observationTable.rows.length >= 1
+    ) {
+      const headers = src.observationTable.headers.map((h: any) => String(h ?? '').trim()).filter(Boolean);
+      if (headers.length >= 2) {
+        const rows = src.observationTable.rows.slice(0, 14).map((row: any) => {
+          const arr = Array.isArray(row) ? row : [];
+          return headers.map((_h: string, colIdx: number) => String(arr[colIdx] ?? ''));
+        });
+        observationTable = {
+          ...(src.observationTable.caption
+            ? { caption: String(src.observationTable.caption).trim() }
+            : {}),
+          headers,
+          rows,
+        };
+      }
+    }
+
+    let errorAnalysisBox: LkpdErrorAnalysisBox | null = null;
+    if (
+      src.errorAnalysisBox &&
+      String(src.errorAnalysisBox.kutipanSiswa || '').trim()
+    ) {
+      errorAnalysisBox = {
+        judul: String(
+          src.errorAnalysisBox.judul || 'Analisis Kesalahan (Temukan Miskonsepsi!)'
+        ).trim(),
+        kutipanSiswa: String(src.errorAnalysisBox.kutipanSiswa).trim(),
+        pertanyaanAnalisis: String(
+          src.errorAnalysisBox.pertanyaanAnalisis ||
+            'Di mana letak kekeliruan penalaran di atas? Jelaskan alasanmu dan tuliskan perbaikan yang tepat!'
+        ).trim(),
+      };
+    }
+
     const item: LkpdStageItem = {
       syncId: canonical.syncId,
       bagianKode: canonical.bagianKode,
@@ -447,6 +550,13 @@ export function validateAndNormalizeStructuredLkpd(
       estimasiMenit: rppDuration,
       statusPenilaian: isSummative ? 'Sumatif (Dinilai)' : 'Formatif (Non-Grading)',
       instruksiSiswa,
+      ...(safeSvg ? { diagramSvg: safeSvg, diagramCaption } : {}),
+      ...(observationTable ? { observationTable } : {}),
+      ...(errorAnalysisBox ? { errorAnalysisBox } : {}),
+      ...(src.showCalculationBox === true ||
+      (isSummative && resolveSubjectDiscipline(rpp.identitas.mataPelajaran).isStemFormula)
+        ? { showCalculationBox: true }
+        : {}),
       aktivitasAtauSoal,
       ruangJawabanHint: String(
         src.ruangJawabanHint ||

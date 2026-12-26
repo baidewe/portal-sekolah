@@ -15,6 +15,7 @@ import {
 import OfficialSchoolLetterhead from '../common/OfficialSchoolLetterhead';
 import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
 import { ScienceRichText } from '../shared/ScienceRichText';
+import { sanitizeSafeDiagramSvg } from '../shared/svgDiagramSanitizer';
 import { RppKktpRowClient, RppPhaseCalibrationClient, RppSyncIdClient } from './StructuredRppDocumentModal';
 
 export interface LkpdHintBoxClient {
@@ -34,6 +35,18 @@ export interface LkpdTantanganLevelBosClient {
   pertanyaanTantangan: string;
 }
 
+export interface LkpdObservationTableClient {
+  caption?: string;
+  headers: string[];
+  rows: string[][];
+}
+
+export interface LkpdErrorAnalysisBoxClient {
+  judul: string;
+  kutipanSiswa: string;
+  pertanyaanAnalisis: string;
+}
+
 export interface LkpdStageItemClient {
   syncId: RppSyncIdClient;
   bagianKode?: 'Bagian A' | 'Bagian B' | 'Bagian C' | 'Bagian D' | 'Bagian E';
@@ -42,8 +55,13 @@ export interface LkpdStageItemClient {
   estimasiMenit: number;
   statusPenilaian: 'Formatif (Non-Grading)' | 'Sumatif (Dinilai)';
   instruksiSiswa: string[];
+  diagramSvg?: string | null;
+  diagramCaption?: string | null;
+  observationTable?: LkpdObservationTableClient | null;
+  errorAnalysisBox?: LkpdErrorAnalysisBoxClient | null;
   aktivitasAtauSoal: string[];
   ruangJawabanHint: string;
+  showCalculationBox?: boolean;
   statusPemanasanChecklist?: boolean;
   compactQuickAnswerMode?: boolean;
   hintBox?: LkpdHintBoxClient | null;
@@ -510,10 +528,12 @@ export const StructuredLkpdDocumentModal: React.FC<StructuredLkpdDocumentModalPr
               </tbody>
             </table>
 
-            {/* TP & Petunjuk Umum */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs avoid-break">
-              <div className="p-3 rounded-lg bg-indigo-50/60 border border-indigo-200 space-y-1">
-                <p className="font-bold text-indigo-950 uppercase text-[11px]">Tujuan Pembelajaran</p>
+            {/* TP & Petunjuk Umum — clean publisher-grade left-accented layout */}
+            <div className="space-y-2.5 text-xs avoid-break">
+              <div className="p-3 rounded-r-lg border-l-4 border-emerald-700 bg-emerald-50/50 border-y border-r border-emerald-100 space-y-1">
+                <p className="font-extrabold text-emerald-950 uppercase text-[11px] tracking-wide">
+                  Tujuan Pembelajaran
+                </p>
                 <ol className="list-decimal pl-4 space-y-1 text-slate-800 leading-relaxed">
                   {lkpd.tujuanPembelajaran.map((tp, idx) => (
                     <li key={idx}><ScienceRichText text={tp} /></li>
@@ -528,7 +548,7 @@ export const StructuredLkpdDocumentModal: React.FC<StructuredLkpdDocumentModalPr
                   ))}
                 </ul>
                 {lkpd.alatDanBahan.length > 0 && (
-                  <p className="text-[11px] text-slate-600 pt-1 border-t border-slate-200">
+                  <p className="text-[11px] text-slate-700 pt-1 border-t border-slate-200">
                     <strong>Alat &amp; Bahan:</strong> {lkpd.alatDanBahan.join(', ')}
                   </p>
                 )}
@@ -595,44 +615,139 @@ export const StructuredLkpdDocumentModal: React.FC<StructuredLkpdDocumentModalPr
                         </div>
                       )}
 
-                      <ol className="list-decimal pl-5 space-y-2 text-slate-900">
-                        {st.aktivitasAtauSoal.map((q, qIdx) => (
-                          <li key={qIdx} className="leading-relaxed">
-                            <ScienceRichText text={q} />
-                          </li>
-                        ))}
-                      </ol>
+                      {/* Safe Vector Diagram SVG Illustration (if present) */}
+                      {(() => {
+                        const safeSvg = sanitizeSafeDiagramSvg(st.diagramSvg);
+                        if (!safeSvg) return null;
+                        return (
+                          <figure className="p-3 rounded-lg border border-slate-200 bg-slate-50/40 avoid-break space-y-1.5">
+                            <div
+                              className="w-full overflow-hidden"
+                              dangerouslySetInnerHTML={{ __html: safeSvg }}
+                            />
+                            {st.diagramCaption && (
+                              <figcaption className="text-center text-[11px] italic text-slate-600">
+                                <ScienceRichText text={st.diagramCaption} className="inline" />
+                              </figcaption>
+                            )}
+                          </figure>
+                        );
+                      })()}
 
-                      {/* Answer Writing Space — tailored per Bagian A..E */}
-                      {st.compactQuickAnswerMode ? (
-                        <div className="border border-dashed border-teal-400 rounded-lg p-3 bg-teal-50/30 avoid-break">
-                          <p className="text-[10px] font-bold text-teal-800 mb-2">
-                            Jawaban Cepat (Tanpa Coretan Panjang) — {st.ruangJawabanHint}
+                      {/* Structured Observation / Measurement / Transfer Table (ready for student writing) */}
+                      {st.observationTable &&
+                        st.observationTable.headers.length >= 2 &&
+                        st.observationTable.rows.length > 0 && (
+                          <div className="space-y-1.5 avoid-break">
+                            {st.observationTable.caption && (
+                              <p className="text-[11px] font-bold text-slate-800">
+                                <ScienceRichText text={st.observationTable.caption} className="inline" />
+                              </p>
+                            )}
+                            <table className="w-full text-[11px] border-collapse border border-slate-400">
+                              <thead>
+                                <tr className="bg-[#1e3a5f] text-white">
+                                  {st.observationTable.headers.map((h, hIdx) => (
+                                    <th
+                                      key={hIdx}
+                                      className="border border-slate-400 px-2.5 py-2 text-center font-bold"
+                                    >
+                                      <ScienceRichText text={h} className="inline" />
+                                    </th>
+                                  ))}
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {st.observationTable.rows.map((row, rIdx) => (
+                                  <tr key={rIdx} className={rIdx % 2 === 1 ? 'bg-slate-50/60' : 'bg-white'}>
+                                    {st.observationTable!.headers.map((_h, cIdx) => {
+                                      const cell = String(row[cIdx] ?? '').trim();
+                                      return (
+                                        <td
+                                          key={cIdx}
+                                          className={`border border-slate-400 px-2.5 py-2.5 align-middle ${
+                                            cIdx === 0 && cell ? 'font-semibold text-slate-900 bg-slate-50/80' : 'text-slate-800'
+                                          }`}
+                                          style={{ minHeight: '30px' }}
+                                        >
+                                          {cell ? <ScienceRichText text={cell} className="inline" /> : '\u00A0'}
+                                        </td>
+                                      );
+                                    })}
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+
+                      {/* Mindful Error Analysis Callout Box (fictional student misconception) */}
+                      {st.errorAnalysisBox && (
+                        <div className="p-3 rounded-lg border border-orange-200 bg-orange-50/40 avoid-break space-y-2">
+                          <p className="font-extrabold text-orange-950 text-[11px] uppercase tracking-wide">
+                            {st.errorAnalysisBox.judul}
                           </p>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            {st.aktivitasAtauSoal.map((_q, qIdx) => (
-                              <div key={qIdx} className="flex items-center gap-2 text-[11px] text-slate-700">
-                                <span className="font-bold">{qIdx + 1}.</span>
-                                <span className="flex-1 border-b border-slate-400 h-4" />
-                              </div>
-                            ))}
+                          <blockquote className="pl-3 py-1.5 border-l-4 border-orange-500 bg-white/80 rounded-r text-slate-800 italic">
+                            <ScienceRichText text={st.errorAnalysisBox.kutipanSiswa} />
+                          </blockquote>
+                          <p className="font-semibold text-slate-900">
+                            <ScienceRichText text={st.errorAnalysisBox.pertanyaanAnalisis} />
+                          </p>
+                          <div className="pt-1 space-y-5">
+                            <div className="border-b border-dashed border-slate-400" />
+                            <div className="border-b border-dashed border-slate-400" />
+                            <div className="border-b border-dashed border-slate-400" />
                           </div>
                         </div>
-                      ) : (
-                        <div className="border border-dashed border-slate-400 rounded-lg p-3 min-h-[78px] bg-slate-50/40 avoid-break">
-                          <p className="text-[10px] font-semibold text-slate-500 mb-3">
-                            Ruang Jawaban — {st.ruangJawabanHint}
-                          </p>
-                          <div className="space-y-4">
-                            <div className="border-b border-dotted border-slate-300" />
-                            <div className="border-b border-dotted border-slate-300" />
-                            {isSummative && (
-                              <>
-                                <div className="border-b border-dotted border-slate-300" />
-                                <div className="border-b border-dotted border-slate-300" />
-                              </>
-                            )}
+                      )}
+
+                      {/* Questions & Per-Question Writing Space (or Compact Quick Answer Grid for Bagian D) */}
+                      {st.compactQuickAnswerMode ? (
+                        <>
+                          <ol className="list-decimal pl-5 space-y-2 text-slate-900">
+                            {st.aktivitasAtauSoal.map((q, qIdx) => (
+                              <li key={qIdx} className="leading-relaxed">
+                                <ScienceRichText text={q} />
+                              </li>
+                            ))}
+                          </ol>
+                          <div className="border border-dashed border-teal-400 rounded-lg p-3 bg-teal-50/30 avoid-break">
+                            <p className="text-[10px] font-bold text-teal-800 mb-2">
+                              Jawaban Cepat (Tanpa Coretan Panjang) — {st.ruangJawabanHint}
+                            </p>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              {st.aktivitasAtauSoal.map((_q, qIdx) => (
+                                <div key={qIdx} className="flex items-center gap-2 text-[11px] text-slate-700">
+                                  <span className="font-bold">{qIdx + 1}.</span>
+                                  <span className="flex-1 border-b border-slate-400 h-4" />
+                                </div>
+                              ))}
+                            </div>
                           </div>
+                        </>
+                      ) : (
+                        <ol className="list-decimal pl-5 space-y-3.5 text-slate-900">
+                          {st.aktivitasAtauSoal.map((q, qIdx) => (
+                            <li key={qIdx} className="leading-relaxed avoid-break">
+                              <ScienceRichText text={q} />
+                              <div className="mt-2.5 space-y-5">
+                                <div className="border-b border-dashed border-slate-400" />
+                                <div className="border-b border-dashed border-slate-400" />
+                                {isSummative && (
+                                  <div className="border-b border-dashed border-slate-400" />
+                                )}
+                              </div>
+                            </li>
+                          ))}
+                        </ol>
+                      )}
+
+                      {/* Spacious Calculation / Scratch Work Box (when enabled for STEM calculation / field work) */}
+                      {st.showCalculationBox && (
+                        <div className="border border-slate-400 rounded-lg p-3 min-h-[115px] bg-white avoid-break">
+                          <p className="text-[10px] font-extrabold uppercase tracking-wide text-slate-600">
+                            Ruang Perhitungan / Sketsa ({st.bagianKode || badge.label})
+                          </p>
                         </div>
                       )}
 

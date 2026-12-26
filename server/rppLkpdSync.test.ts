@@ -27,6 +27,7 @@ import {
   validateAndNormalizeStructuredLkpd,
 } from './lkpdSkillEngine';
 import { extractProtaChapterOptions } from '../src/domains/academic/protaPromesTypes';
+import { sanitizeSafeDiagramSvg } from '../src/components/shared/svgDiagramSanitizer';
 
 const sampleMeta: BuildRppPromptInput = {
   groundingPromptText: 'Sekolah SMA Islam Diponegoro Wagir.',
@@ -479,4 +480,78 @@ test('Multi-meeting Modul Ajar (Pertemuan 1 s.d. 3) builds 3 SOLO-progressive se
   assert.equal(opts[1].startMeeting, 4);
   assert.equal(opts[1].endMeeting, 6);
   assert.equal(opts[1].jpPerMeeting, 2);
+});
+
+test('Publisher-grade LKPD: SVG anti-XSS sanitizer, observationTable, errorAnalysisBox, and showCalculationBox', () => {
+  // 1. Valid geometric SVG passes and becomes print-responsive
+  const cleanSvg = sanitizeSafeDiagramSvg(
+    '<svg viewBox="0 0 560 200"><polygon points="40,160 200,160 200,70" fill="#f0f9ff" stroke="#1e3a5f"/><text x="70" y="150">30°</text></svg>'
+  );
+  assert.ok(cleanSvg);
+  assert.equal(cleanSvg!.includes('<polygon'), true);
+  assert.equal(cleanSvg!.includes('max-height:260px'), true);
+
+  // 2. Malicious SVG with script / onload / foreignObject is neutralized or rejected
+  const xssSvg = sanitizeSafeDiagramSvg(
+    '<svg onload="alert(1)" viewBox="0 0 200 100"><script>alert(2)</script><line x1="0" y1="0" x2="100" y2="100" onclick="evil()"/></svg>'
+  );
+  assert.ok(xssSvg);
+  assert.equal(xssSvg!.includes('script'), false);
+  assert.equal(xssSvg!.includes('onload'), false);
+  assert.equal(xssSvg!.includes('onclick'), false);
+
+  const badHtmlSvg = sanitizeSafeDiagramSvg('<svg><img src="x" onerror="alert(1)"/></svg>');
+  assert.equal(badHtmlSvg, null);
+
+  // 3. LKPD engine normalizes observationTable, diagramSvg, errorAnalysisBox, and showCalculationBox
+  const rpp = validateAndNormalizeStructuredRpp({}, sampleMeta);
+  const lkpdPrompt = buildSyncedLkpdPrompt(rpp);
+  assert.equal(lkpdPrompt.includes('observationTable'), true);
+  assert.equal(lkpdPrompt.includes('diagramSvg'), true);
+  assert.equal(lkpdPrompt.includes('errorAnalysisBox'), true);
+
+  const lkpd = validateAndNormalizeStructuredLkpd(
+    {
+      tahapanLkpd: [
+        { syncId: 'STAGE_1_GATE', aktivitasAtauSoal: ['Cek sudut siku-siku'] },
+        {
+          syncId: 'STAGE_2_CONCRETE',
+          diagramSvg:
+            '<svg viewBox="0 0 400 180"><polygon points="20,150 180,150 180,50" stroke="#1e3a5f" fill="none"/></svg>',
+          diagramCaption: 'Gambar 1. Segitiga siku-siku untuk diukur.',
+          observationTable: {
+            caption: 'Tabel 1. Pengukuran Segitiga',
+            headers: ['Segitiga', 'x (cm)', 'y (cm)', 'r (cm)'],
+            rows: [
+              ['A (Kecil)', '', '', ''],
+              ['B (Sedang)', '', '', ''],
+            ],
+          },
+          aktivitasAtauSoal: ['Ukur sisi segitiga dan lengkapi Tabel 1.'],
+        },
+        {
+          syncId: 'STAGE_3_ABSTRACT',
+          errorAnalysisBox: {
+            judul: 'Analisis Kesalahan Dimas',
+            kutipanSiswa: 'Dimas menulis $\\sin \\theta = \\frac{8}{10}$ padahal sisi depan adalah $6$ cm.',
+            pertanyaanAnalisis: 'Di mana letak kekeliruan Dimas?',
+          },
+          showCalculationBox: true,
+          aktivitasAtauSoal: ['Lengkapi rumus perbandingan sisi.'],
+        },
+        { syncId: 'STAGE_4_REFLEX', aktivitasAtauSoal: ['Tebak cepat nilai $\\sin 30^\\circ$.'] },
+        { syncId: 'STAGE_5_TRANSFER', aktivitasAtauSoal: ['Selesaikan pengukuran lapangan.'] },
+      ],
+    },
+    rpp
+  );
+
+  assert.ok(lkpd.tahapanLkpd[1].diagramSvg?.includes('<polygon'));
+  assert.equal(lkpd.tahapanLkpd[1].diagramCaption, 'Gambar 1. Segitiga siku-siku untuk diukur.');
+  assert.equal(lkpd.tahapanLkpd[1].observationTable?.headers.length, 4);
+  assert.equal(lkpd.tahapanLkpd[1].observationTable?.rows.length, 2);
+  assert.equal(lkpd.tahapanLkpd[2].errorAnalysisBox?.judul, 'Analisis Kesalahan Dimas');
+  assert.equal(lkpd.tahapanLkpd[2].showCalculationBox, true);
+  assert.equal(lkpd.tahapanLkpd[4].showCalculationBox, true);
+  assert.equal(lkpd.syncAudit.formulaTextClean, true);
 });
