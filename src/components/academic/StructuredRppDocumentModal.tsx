@@ -148,11 +148,12 @@ interface StructuredRppDocumentModalProps {
   rpp: StructuredRppDocumentClient;
   letterhead: SchoolLetterheadInfo;
   modelUsed?: string;
+  savingArchive?: boolean;
   generatingSyncedLkpd?: boolean;
   onGenerateSyncedLkpd?: (rpp: StructuredRppDocumentClient) => void;
   onOpenHybridLkpd?: (rpp: StructuredRppDocumentClient) => void;
   onChange: (updated: StructuredRppDocumentClient) => void;
-  onAttachOfficialHtml: (htmlString: string, rpp: StructuredRppDocumentClient) => void;
+  onAttachOfficialHtml: (htmlString: string, rpp: StructuredRppDocumentClient) => void | Promise<void>;
   onClose: () => void;
 }
 
@@ -164,6 +165,7 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
   rpp,
   letterhead,
   modelUsed,
+  savingArchive = false,
   generatingSyncedLkpd = false,
   onGenerateSyncedLkpd,
   onOpenHybridLkpd,
@@ -366,10 +368,12 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
 
           <button
             type="button"
+            disabled={savingArchive}
             onClick={handleAttach}
-            className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+            className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5"
           >
-            <Upload className="w-3.5 h-3.5" /> Jadikan File Arsip RPP
+            <Upload className="w-3.5 h-3.5" />
+            {savingArchive ? 'Menyimpan Arsip RPP...' : 'Simpan ke Arsip RPP'}
           </button>
 
           {onGenerateSyncedLkpd && (

@@ -6,6 +6,7 @@ import {
   renumberProtaChapters,
   reorderProtaChapterWithinSemester,
   reorderProtaTpWithinChapter,
+  resolveMatchingTpsForMeetingRange,
 } from './protaOrderUtils';
 
 function sampleChapters(): ProtaChapterItem[] {
@@ -126,4 +127,50 @@ test('renumberProtaChapters preserves custom chapter titles without Bab prefix a
   const res = renumberProtaChapters(custom);
   assert.equal(res[0].title, 'Proyek Eksplorasi Data Sekolah');
   assert.equal(res[0].tps[0].code, 'P5-1');
+});
+
+test('resolveMatchingTpsForMeetingRange maps Bab 4 Trigonometri meeting ranges to exact Prota TPs', () => {
+  const bab4 = {
+    tps: [
+      {
+        id: 'tp41',
+        code: 'TP 4.1',
+        description: 'Peserta didik mampu memahami perbandingan trigonometri pada segitiga siku-siku dan sudut istimewa.',
+        meetings: 3,
+        startMeeting: 1,
+        endMeeting: 3,
+      },
+      {
+        id: 'tp42',
+        code: 'TP 4.2',
+        description: 'Peserta didik mampu mengaplikasikan aturan sinus dan cosinus dalam pemecahan masalah segitiga sembarang secara kolaboratif.',
+        meetings: 3,
+        startMeeting: 4,
+        endMeeting: 6,
+      },
+      {
+        id: 'tp43',
+        code: 'TP 4.3',
+        description: 'Peserta didik mampu merefleksi grafik fungsi trigonometri dan menyelesaikan asesmen sumatif lingkup materi.',
+        meetings: 2,
+        startMeeting: 7,
+        endMeeting: 8,
+      },
+    ],
+  };
+
+  const singleMeeting1 = resolveMatchingTpsForMeetingRange(bab4, 1, 1);
+  assert.equal(singleMeeting1.codesSummary, 'TP 4.1');
+  assert.deepEqual(singleMeeting1.formattedTps, [
+    'TP 4.1: Peserta didik mampu memahami perbandingan trigonometri pada segitiga siku-siku dan sudut istimewa.',
+  ]);
+
+  const meeting4To6 = resolveMatchingTpsForMeetingRange(bab4, 4, 6);
+  assert.equal(meeting4To6.codesSummary, 'TP 4.2');
+  assert.equal(meeting4To6.formattedTps.length, 1);
+  assert.ok(meeting4To6.combinedTp.includes('aturan sinus dan cosinus'));
+
+  const fullChapter = resolveMatchingTpsForMeetingRange(bab4, 1, 8);
+  assert.equal(fullChapter.codesSummary, 'TP 4.1–TP 4.3');
+  assert.equal(fullChapter.formattedTps.length, 3);
 });

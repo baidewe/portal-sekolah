@@ -26,6 +26,7 @@ import {
   INDONESIAN_EYD_GRAMMAR_RULE,
   buildScienceNotationRule,
   buildRppSkillPrompt,
+  selectRelevantVerbatimCpText,
   validateAndNormalizeStructuredRpp,
 } from './rppSkillEngine';
 import {
@@ -629,8 +630,10 @@ Gunakan Bahasa Indonesia baku sesuai EYD V yang rapi, terstruktur, akurat secara
       classroomMode,
       differentiationMode,
       selectedTp,
+      selectedTps,
       linkedPromesTitle,
       linkedPromesJP,
+      linkedPromesCpElement,
       teacherNotes,
       teacherNameOverride,
     } = body || {};
@@ -660,10 +663,11 @@ Gunakan Bahasa Indonesia baku sesuai EYD V yang rapi, terstruktur, akurat secara
     });
 
     const verbatimCp = findNationalCpReference(String(subject), grounding.phaseInfo.phase);
-    const verbatimCpText =
-      verbatimCp.elementDetails && verbatimCp.elementDetails.length > 0
-        ? verbatimCp.elementDetails.map((el) => `${el.element}: ${el.text}`).join('\n')
-        : verbatimCp.cpSummary;
+    const verbatimCpText = selectRelevantVerbatimCpText(
+      verbatimCp,
+      linkedPromesCpElement ? String(linkedPromesCpElement).trim().slice(0, 120) : undefined,
+      String(topic || '').trim().slice(0, 200)
+    );
 
     let schoolName = 'Satuan Pendidikan';
     let principalName = 'Kepala Sekolah';
@@ -748,9 +752,16 @@ Gunakan Bahasa Indonesia baku sesuai EYD V yang rapi, terstruktur, akurat secara
       pedagogicalModel: safeModel,
       classroomMode: safeFacility,
       differentiationMode: safeDiff,
-      selectedTp: selectedTp ? String(selectedTp).trim().slice(0, 400) : undefined,
+      selectedTp: selectedTp ? String(selectedTp).trim().slice(0, 1500) : undefined,
+      selectedTps: Array.isArray(selectedTps)
+        ? selectedTps
+            .map((t: any) => String(t || '').trim().slice(0, 450))
+            .filter(Boolean)
+            .slice(0, 8)
+        : undefined,
       linkedPromesTitle: linkedPromesTitle ? String(linkedPromesTitle).trim().slice(0, 180) : undefined,
       linkedPromesJP: linkedPromesJP ? Number(linkedPromesJP) : undefined,
+      linkedPromesCpElement: linkedPromesCpElement ? String(linkedPromesCpElement).trim().slice(0, 120) : undefined,
       teacherNotes: teacherNotes ? String(teacherNotes).trim().slice(0, 500) : undefined,
     };
 

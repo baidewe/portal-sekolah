@@ -40,7 +40,12 @@ import {
   resolveSemesterKeyFromMaster,
   formatSemesterDisplayName,
   extractProtaChapterOptions,
+  type ProtaChapterOption,
 } from '../../domains/academic/protaPromesTypes';
+import {
+  formatProtaTpLabel,
+  resolveMatchingTpsForMeetingRange,
+} from '../../domains/academic/protaOrderUtils';
 import {
   isDocInActiveAcademicYear,
   isDocArchivedFromOtherYear,
@@ -1815,7 +1820,8 @@ function MateriPanel({ profile, frozen }: any) {
   const [aiDraftError, setAiDraftError] = useState('');
   const [aiDraftGrounding, setAiDraftGrounding] = useState<any | null>(null);
   const [allMyPromes, setAllMyPromes] = useState<any[]>([]);
-  const [selectedPromesChapter, setSelectedPromesChapter] = useState<{ title: string; targetJP: number } | null>(null);
+  const [selectedPromesChapter, setSelectedPromesChapter] = useState<ProtaChapterOption | null>(null);
+  const [rppTpManualOverride, setRppTpManualOverride] = useState<boolean>(false);
 
   // RPP Specialist Skill Engine state (Default: GASING × BBL × Deep Learning + PPA 2025 + Verbatim BSKAP 046/2025)
   const [rppStyle, setRppStyle] = useState<'gasing_bbl_dl' | 'ppa_standard'>('gasing_bbl_dl');
@@ -1836,6 +1842,7 @@ function MateriPanel({ profile, frozen }: any) {
   const [structuredLkpdSourceDocId, setStructuredLkpdSourceDocId] = useState<string | null>(null);
   const [showLkpdModal, setShowLkpdModal] = useState(false);
   const [generatingSyncedLkpd, setGeneratingSyncedLkpd] = useState(false);
+  const [savingRppArchive, setSavingRppArchive] = useState(false);
   const [savingLkpdArchive, setSavingLkpdArchive] = useState(false);
   const [schoolLetterhead, setSchoolLetterhead] = useState<SchoolLetterheadInfo | null>(null);
   const [hybridMode, setHybridMode] = useState<'rpp' | 'lkpd' | null>(null);
@@ -1848,30 +1855,40 @@ function MateriPanel({ profile, frozen }: any) {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const buildCurrentRppPayload = () => ({
-    tenantId: activeTenant?.id,
-    subject: selectedSubject,
-    className: selectedClass,
-    topic: judul.trim(),
-    pertemuan: Math.max(1, Number(pertemuan) || 1),
-    pertemuanAkhir: Math.max(
-      Math.max(1, Number(pertemuan) || 1),
-      Number(pertemuanAkhir || pertemuan) || 1
-    ),
-    jpCount: rppJpCount,
-    semester: activeSemesterName || 'Ganjil',
-    academicYear: activeYearName || '2026/2027',
-    format: rppFormat,
-    pedagogicalStyle: rppStyle,
-    pedagogicalModel: rppModel,
-    classroomMode: rppFacility,
-    differentiationMode: rppDiff,
-    selectedTp: rppSelectedTp || undefined,
-    linkedPromesTitle: selectedPromesChapter?.title,
-    linkedPromesJP: selectedPromesChapter?.targetJP,
-    teacherNotes: rppTeacherNotes.trim() || undefined,
-    teacherNameOverride: profile?.name || profile?.displayName || undefined,
-  });
+  const buildCurrentRppPayload = () => {
+    const tpLines = rppSelectedTp
+      ? rppSelectedTp
+          .split(/\r?\n+/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+    return {
+      tenantId: activeTenant?.id,
+      subject: selectedSubject,
+      className: selectedClass,
+      topic: judul.trim(),
+      pertemuan: Math.max(1, Number(pertemuan) || 1),
+      pertemuanAkhir: Math.max(
+        Math.max(1, Number(pertemuan) || 1),
+        Number(pertemuanAkhir || pertemuan) || 1
+      ),
+      jpCount: rppJpCount,
+      semester: activeSemesterName || 'Ganjil',
+      academicYear: activeYearName || '2026/2027',
+      format: rppFormat,
+      pedagogicalStyle: rppStyle,
+      pedagogicalModel: rppModel,
+      classroomMode: rppFacility,
+      differentiationMode: rppDiff,
+      selectedTp: rppSelectedTp || undefined,
+      selectedTps: tpLines.length > 0 ? tpLines : undefined,
+      linkedPromesTitle: selectedPromesChapter?.title,
+      linkedPromesJP: selectedPromesChapter?.targetJP,
+      linkedPromesCpElement: selectedPromesChapter?.cpElement,
+      teacherNotes: rppTeacherNotes.trim() || undefined,
+      teacherNameOverride: profile?.name || profile?.displayName || undefined,
+    };
+  };
 
   const handleOpenHybridRpp = async () => {
     if (!selectedClass || !selectedSubject || !judul.trim()) {
@@ -2026,28 +2043,8 @@ function MateriPanel({ profile, frozen }: any) {
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
           body: JSON.stringify({
-            tenantId: activeTenant?.id,
+            ...buildCurrentRppPayload(),
             subject: finalSubject,
-            className: selectedClass,
-            topic: judul.trim(),
-            pertemuan: Math.max(1, Number(pertemuan) || 1),
-            pertemuanAkhir: Math.max(
-              Math.max(1, Number(pertemuan) || 1),
-              Number(pertemuanAkhir || pertemuan) || 1
-            ),
-            jpCount: rppJpCount,
-            semester: activeSemesterName || 'Ganjil',
-            academicYear: activeYearName || '2026/2027',
-            format: rppFormat,
-            pedagogicalStyle: rppStyle,
-            pedagogicalModel: rppModel,
-            classroomMode: rppFacility,
-            differentiationMode: rppDiff,
-            selectedTp: rppSelectedTp || undefined,
-            linkedPromesTitle: selectedPromesChapter?.title,
-            linkedPromesJP: selectedPromesChapter?.targetJP,
-            teacherNotes: rppTeacherNotes.trim() || undefined,
-            teacherNameOverride: profile?.name || profile?.displayName || undefined,
           }),
         }),
       ]);
@@ -2068,16 +2065,135 @@ function MateriPanel({ profile, frozen }: any) {
     }
   };
 
-  const handleAttachStructuredRppHtml = (htmlString: string, docObj: StructuredRppDocumentClient) => {
-    const blob = new Blob([htmlString], { type: 'text/html' });
-    const safeTitle = (docObj.judulRpp || judul || 'RPP').replace(/[^a-zA-Z0-9_\-]+/g, '_').slice(0, 48);
-    const virtualFile = new File([blob], `RPP_DeepLearning_${safeTitle}.html`, { type: 'text/html' });
-    setStructuredRpp(docObj);
-    setPendingDocSourceType('ai_structured');
-    setUploadMode('file');
-    setSelectedFile(virtualFile);
-    setShowRppModal(false);
-    alert('Dokumen RPP resmi ber-kop sekolah telah dilampirkan (beserta blueprint AI agar bisa direvisi lintas tahun)! Klik "Upload & Simpan" untuk menyimpan ke arsip RPP sekolah.');
+  const handleAttachStructuredRppHtml = async (
+    htmlString: string,
+    docObj: StructuredRppDocumentClient,
+  ) => {
+    if (isPeriodLocked || frozen) {
+      alert('Periode akademik sedang dikunci atau berada di mode lihat arsip. Beralih ke Tahun Ajaran Aktif terlebih dahulu.');
+      return;
+    }
+
+    const existingDoc = editingId ? documents.find((d) => d.id === editingId) : null;
+    const fallbackClassFromRpp = String(docObj.identitas?.kelas || '').split('/')[0].trim();
+    const finalClass = (selectedClass || existingDoc?.className || fallbackClassFromRpp).trim();
+    const finalSubject = (selectedSubject || existingDoc?.subject || docObj.identitas?.mataPelajaran || '').trim();
+    if (!finalClass || !finalSubject) {
+      alert('Pilih Kelas dan Mata Pelajaran penugasan resmi terlebih dahulu sebelum mengarsipkan RPP.');
+      return;
+    }
+
+    setSavingRppArchive(true);
+    try {
+      const blob = new Blob([htmlString], { type: 'text/html' });
+      const safeTitle = (docObj.judulRpp || judul || 'RPP').replace(/[^a-zA-Z0-9_\-]+/g, '_').slice(0, 48);
+      const fileName = `RPP_DeepLearning_${safeTitle}.html`;
+      const virtualFile = new File([blob], fileName, { type: 'text/html' });
+
+      const tenantFolder = activeTenant?.id || 'default';
+      const storagePath = `teacher-docs/${tenantFolder}/${profile.uid}/${Date.now()}_${fileName}`;
+      const formData = new FormData();
+      formData.append('file', virtualFile);
+      formData.append('path', storagePath);
+
+      const uploadRes = await fetch('/api/storage/upload', {
+        method: 'POST',
+        credentials: 'include',
+        body: formData,
+      });
+      const uploadJson = await uploadRes.json().catch(() => null);
+      if (!uploadRes.ok || !uploadJson?.success || !uploadJson?.url) {
+        throw new Error(uploadJson?.error || 'Gagal mengunggah file arsip RPP ke server sekolah.');
+      }
+
+      const syncedStructuredRpp = prepareStructuredRppForNewYear(docObj, {
+        academicYearName: activeYearName || undefined,
+        semesterName: activeSemesterName || undefined,
+        className: finalClass,
+        subject: finalSubject,
+      });
+
+      const parsedStart = Math.max(1, Number(pertemuan) || Number(docObj.identitas?.pertemuanKe) || 1);
+      const parsedEnd = Math.max(
+        parsedStart,
+        Number(pertemuanAkhir || pertemuan) || Number(docObj.identitas?.pertemuanAkhir) || parsedStart
+      );
+      const nowMs = Date.now();
+      const persistedAiSetup = {
+        format: rppFormat,
+        pedagogicalStyle: rppStyle,
+        pedagogicalModel: rppModel,
+        classroomMode: rppFacility,
+        differentiationMode: rppDiff,
+        jpCount: rppJpCount,
+        selectedTp: rppSelectedTp || undefined,
+        linkedPromesTitle: selectedPromesChapter?.title,
+        linkedPromesJP: selectedPromesChapter?.targetJP,
+        teacherNotes: rppTeacherNotes.trim() || undefined,
+        modelUsed: structuredRppModel || undefined,
+      };
+
+      const savedRppDoc: TeacherDocRecord = {
+        id: editingId || `tdoc_${nowMs}`,
+        tenantId: activeTenant?.id,
+        teacherId: profile?.uid || '',
+        pertemuan: String(parsedStart),
+        pertemuanAkhir: String(parsedEnd),
+        jenis: 'RPP',
+        judul: (judul.trim() || docObj.judulRpp || 'RPP Pembelajaran Mendalam').trim(),
+        link: uploadJson.url,
+        fileName,
+        fileUrl: uploadJson.url,
+        className: finalClass,
+        subject: finalSubject,
+        academicYearId: existingDoc?.academicYearId || activeYearId || '',
+        academicYearName: existingDoc?.academicYearName || activeYearName || docObj.identitas?.tahunPelajaran || '',
+        semesterId: existingDoc?.semesterId || activeSemesterId || '',
+        semesterKey: existingDoc?.semesterKey || activeSemKey,
+        semesterName: existingDoc?.semesterName || activeSemesterName || docObj.identitas?.semester || '',
+        sourceType: 'ai_structured',
+        aiSetup: persistedAiSetup,
+        structuredRpp: syncedStructuredRpp,
+        ...(reusingFromDoc
+          ? {
+              clonedFromDocId: reusingFromDoc.id,
+              clonedFromAcademicYearName: reusingFromDoc.academicYearName || 'Arsip Sebelumnya',
+            }
+          : existingDoc?.clonedFromDocId
+            ? {
+                clonedFromDocId: existingDoc.clonedFromDocId,
+                clonedFromAcademicYearName: existingDoc.clonedFromAcademicYearName,
+              }
+            : {}),
+        createdAt: existingDoc?.createdAt || nowMs,
+        updatedAt: nowMs,
+      };
+
+      const saveRes = await saveTeacherDocumentResult(savedRppDoc);
+      if (saveRes.isFailure) throw new Error(saveRes.getError());
+
+      setStructuredRpp(syncedStructuredRpp as StructuredRppDocumentClient);
+      setDocuments((prev) => {
+        const exists = prev.some((d) => d.id === savedRppDoc.id);
+        const nextList = exists
+          ? prev.map((d) => (d.id === savedRppDoc.id ? savedRppDoc : d))
+          : [...prev, savedRppDoc];
+        return nextList.sort((a, b) => parseInt(a.pertemuan || '0') - parseInt(b.pertemuan || '0'));
+      });
+      setArchiveScope('active');
+      setShowRppModal(false);
+      resetForm();
+      alert(
+        editingId
+          ? 'Perubahan arsip RPP resmi ber-kop sekolah berhasil disimpan!'
+          : 'RPP resmi ber-kop sekolah (beserta blueprint AI lintas tahun) berhasil diarsipkan dan masuk ke daftar Dokumen Pembelajaran!'
+      );
+    } catch (err: any) {
+      console.error('Error archiving structured RPP:', err);
+      alert(err?.message || 'Gagal mengarsipkan dokumen RPP ke server sekolah.');
+    } finally {
+      setSavingRppArchive(false);
+    }
   };
 
   const handleGenerateSyncedLkpd = async (
@@ -2382,6 +2498,19 @@ function MateriPanel({ profile, frozen }: any) {
       new Set(teacherAssignments.filter((p) => p.className === cls).map((p) => p.subject))
     ) as string[];
     setSelectedSubject(subs[0] || '');
+    setSelectedPromesChapter(null);
+    setRppSelectedTp('');
+    setRppTpManualOverride(false);
+  };
+
+  const syncTpForChapterAndRange = (
+    chapter: ProtaChapterOption | null,
+    startVal: number,
+    endVal: number
+  ) => {
+    if (!chapter) return;
+    const resolved = resolveMatchingTpsForMeetingRange(chapter, startVal, endVal);
+    setRppSelectedTp(resolved.combinedTp);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -2543,6 +2672,8 @@ function MateriPanel({ profile, frozen }: any) {
     setLink('');
     setSelectedFile(null);
     setSelectedPromesChapter(null);
+    setRppSelectedTp('');
+    setRppTpManualOverride(false);
     setAiDraftGrounding(null);
     setReusingFromDoc(null);
     setPendingDocSourceType(null);
@@ -2800,7 +2931,12 @@ function MateriPanel({ profile, frozen }: any) {
                 <label className="text-sm font-semibold text-gray-700">Mata Pelajaran (Penugasan Resmi):</label>
                 <select
                   value={selectedSubject}
-                  onChange={(e) => setSelectedSubject(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedSubject(e.target.value);
+                    setSelectedPromesChapter(null);
+                    setRppSelectedTp('');
+                    setRppTpManualOverride(false);
+                  }}
                   className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500 bg-white"
                   required
                 >
@@ -2822,8 +2958,13 @@ function MateriPanel({ profile, frozen }: any) {
                   onChange={(e) => {
                     const v = e.target.value;
                     setPertemuan(v);
-                    if (Number(pertemuanAkhir || 0) < Number(v || 1)) {
-                      setPertemuanAkhir(v);
+                    const parsedStart = Math.max(1, Number(v) || 1);
+                    const nextEnd = Math.max(parsedStart, Number(pertemuanAkhir || 0) || parsedStart);
+                    if (Number(pertemuanAkhir || 0) < parsedStart) {
+                      setPertemuanAkhir(String(parsedStart));
+                    }
+                    if (selectedPromesChapter && !rppTpManualOverride) {
+                      syncTpForChapterAndRange(selectedPromesChapter, parsedStart, nextEnd);
                     }
                   }}
                   className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500"
@@ -2836,7 +2977,15 @@ function MateriPanel({ profile, frozen }: any) {
                   type="number"
                   min={Math.max(1, Number(pertemuan) || 1)}
                   value={pertemuanAkhir}
-                  onChange={(e) => setPertemuanAkhir(e.target.value)}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setPertemuanAkhir(v);
+                    const parsedStart = Math.max(1, Number(pertemuan) || 1);
+                    const parsedEnd = Math.max(parsedStart, Number(v) || parsedStart);
+                    if (selectedPromesChapter && !rppTpManualOverride) {
+                      syncTpForChapterAndRange(selectedPromesChapter, parsedStart, parsedEnd);
+                    }
+                  }}
                   className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500"
                   required
                 />
@@ -2867,20 +3016,28 @@ function MateriPanel({ profile, frozen }: any) {
                   onChange={(e) => {
                     const ch = promesChaptersForSelection.find((c) => c.title === e.target.value);
                     if (ch) {
-                      setSelectedPromesChapter({ title: ch.title, targetJP: ch.targetJP });
+                      setSelectedPromesChapter(ch);
+                      setRppTpManualOverride(false);
                       setJudul(ch.title);
+                      let nextStart = Math.max(1, Number(pertemuan) || 1);
+                      let nextEnd = nextStart;
                       if (ch.startMeeting && ch.endMeeting && ch.endMeeting >= ch.startMeeting) {
-                        setPertemuan(String(ch.startMeeting));
-                        setPertemuanAkhir(String(ch.endMeeting));
+                        nextStart = ch.startMeeting;
+                        nextEnd = ch.endMeeting;
+                        setPertemuan(String(nextStart));
+                        setPertemuanAkhir(String(nextEnd));
                       } else if (ch.meetings && ch.meetings >= 1) {
-                        const baseStart = Math.max(1, Number(pertemuan) || 1);
-                        setPertemuanAkhir(String(baseStart + ch.meetings - 1));
+                        nextEnd = nextStart + ch.meetings - 1;
+                        setPertemuanAkhir(String(nextEnd));
                       }
                       if (ch.jpPerMeeting && ch.jpPerMeeting >= 1) {
                         setRppJpCount(Math.min(6, Math.max(1, Math.round(ch.jpPerMeeting))));
                       }
+                      syncTpForChapterAndRange(ch, nextStart, nextEnd);
                     } else {
                       setSelectedPromesChapter(null);
+                      setRppSelectedTp('');
+                      setRppTpManualOverride(false);
                     }
                   }}
                   className="flex-1 border border-blue-200 rounded-lg px-3 py-1.5 text-xs bg-white outline-none focus:border-blue-500"
@@ -3073,22 +3230,93 @@ function MateriPanel({ profile, frozen }: any) {
                   </div>
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
-                  {promesTpOptionsForSelection.length > 0 && (
-                    <div>
-                      <label className="block font-semibold text-slate-600 mb-1">Tautkan TP dari Prota/Promes (Opsional)</label>
-                      <select
-                        value={rppSelectedTp}
-                        onChange={(e) => setRppSelectedTp(e.target.value)}
-                        className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
-                      >
-                        <option value="">-- Biarkan AI menurunkan TP dari CP BSKAP 046/2025 --</option>
-                        {promesTpOptionsForSelection.map((tpText, idx) => (
-                          <option key={idx} value={tpText}>{tpText}</option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
-                  <div className={promesTpOptionsForSelection.length > 0 ? '' : 'md:col-span-2'}>
+                  {(promesTpOptionsForSelection.length > 0 || (selectedPromesChapter?.tps?.length || 0) > 0) && (() => {
+                    const pStart = Math.max(1, Number(pertemuan) || 1);
+                    const pEnd = Math.max(pStart, Number(pertemuanAkhir || pertemuan) || pStart);
+                    const autoResolved = selectedPromesChapter
+                      ? resolveMatchingTpsForMeetingRange(selectedPromesChapter, pStart, pEnd)
+                      : null;
+                    const chapterTps = selectedPromesChapter?.tps || [];
+                    const chapterTpLabels = chapterTps.map((tp) => formatProtaTpLabel(tp));
+                    const chapterTpSet = new Set(chapterTpLabels.map((s) => s.toLowerCase()));
+                    const otherTps = promesTpOptionsForSelection.filter(
+                      (tpText) => !chapterTpSet.has(tpText.trim().toLowerCase())
+                    );
+                    const isAutoSynced = Boolean(
+                      autoResolved &&
+                        autoResolved.combinedTp &&
+                        rppSelectedTp.trim() === autoResolved.combinedTp.trim()
+                    );
+                    return (
+                      <div>
+                        <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
+                          <label className="block font-semibold text-slate-600">
+                            Tautkan TP dari Prota/Promes
+                          </label>
+                          {isAutoSynced && autoResolved ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-800">
+                              ✓ Sinkron Prota ({autoResolved.codesSummary} • Pert. {pStart === pEnd ? pStart : `${pStart}–${pEnd}`})
+                            </span>
+                          ) : selectedPromesChapter && autoResolved?.combinedTp ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRppTpManualOverride(false);
+                                setRppSelectedTp(autoResolved.combinedTp);
+                              }}
+                              className="text-[10px] font-bold text-indigo-600 hover:underline"
+                            >
+                              ↺ Sinkronkan otomatis ke {autoResolved.codesSummary}
+                            </button>
+                          ) : null}
+                        </div>
+                        <select
+                          value={rppSelectedTp}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setRppSelectedTp(val);
+                            setRppTpManualOverride(
+                              !(autoResolved && val.trim() === autoResolved.combinedTp.trim())
+                            );
+                          }}
+                          className={`w-full border rounded-lg px-2.5 py-1.5 bg-white ${
+                            rppSelectedTp ? 'border-emerald-400 text-slate-900 font-medium' : 'border-slate-300'
+                          }`}
+                        >
+                          <option value="">-- Biarkan AI menurunkan TP dari CP BSKAP 046/2025 --</option>
+                          {autoResolved && autoResolved.formattedTps.length > 1 && (
+                            <option value={autoResolved.combinedTp}>
+                              ★ Semua TP Sesuai Pertemuan ({autoResolved.codesSummary} • {autoResolved.formattedTps.length} TP Utuh)
+                            </option>
+                          )}
+                          {chapterTps.length > 0 && (
+                            <optgroup label={`TP Bab Terpilih (${selectedPromesChapter?.title || 'Prota'})`}>
+                              {chapterTps.map((tp) => {
+                                const val = formatProtaTpLabel(tp);
+                                const rangeLabel =
+                                  tp.startMeeting === tp.endMeeting
+                                    ? `Pert. ${tp.startMeeting}`
+                                    : `Pert. ${tp.startMeeting}–${tp.endMeeting}`;
+                                return (
+                                  <option key={tp.id} value={val}>
+                                    [{rangeLabel}] {val}
+                                  </option>
+                                );
+                              })}
+                            </optgroup>
+                          )}
+                          {otherTps.length > 0 && (
+                            <optgroup label={chapterTps.length > 0 ? 'TP Bab Lain di Prota/Promes' : 'Daftar TP Prota/Promes'}>
+                              {otherTps.map((tpText, idx) => (
+                                <option key={idx} value={tpText}>{tpText}</option>
+                              ))}
+                            </optgroup>
+                          )}
+                        </select>
+                      </div>
+                    );
+                  })()}
+                  <div className={promesTpOptionsForSelection.length > 0 || (selectedPromesChapter?.tps?.length || 0) > 0 ? '' : 'md:col-span-2'}>
                     <label className="block font-semibold text-slate-600 mb-1">Catatan Khusus Guru (Opsional)</label>
                     <input
                       type="text"
@@ -3191,19 +3419,36 @@ function MateriPanel({ profile, frozen }: any) {
               </div>
 
               {uploadMode === 'file' ? (
-                <div className="flex flex-col space-y-1">
+                <div className="flex flex-col space-y-1.5">
+                  {selectedFile && (
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+                      <span className="font-semibold truncate">
+                        ✓ File siap diunggah: {selectedFile.name} ({Math.max(1, Math.round(selectedFile.size / 1024))} KB)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedFile(null);
+                          if (fileInputRef.current) fileInputRef.current.value = '';
+                        }}
+                        className="text-emerald-700 hover:text-rose-700 font-bold shrink-0"
+                      >
+                        Hapus
+                      </button>
+                    </div>
+                  )}
                   <input
                     type="file"
                     ref={fileInputRef}
-                    accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.jpg,.jpeg,.png"
+                    accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.jpg,.jpeg,.png,.html"
                     onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
                     className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500 text-sm file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
-                    required={!editingId}
+                    required={!editingId && !selectedFile}
                   />
                   {editingId && !selectedFile && (
                     <span className="text-xs text-gray-500">Biarkan kosong jika tidak ingin mengganti file saat ini.</span>
                   )}
-                  <p className="text-xs text-gray-500">Maksimal 20 MB (PDF, Word, PPT, Excel, atau Gambar). Tersimpan aman di folder sekolah ini.</p>
+                  <p className="text-xs text-gray-500">Maksimal 20 MB (PDF, Word, PPT, Excel, HTML, atau Gambar). Tersimpan aman di folder sekolah ini.</p>
                 </div>
               ) : (
                 <div className="flex flex-col space-y-1">
@@ -3539,6 +3784,7 @@ function MateriPanel({ profile, frozen }: any) {
             }
           }
           modelUsed={structuredRppModel}
+          savingArchive={savingRppArchive}
           generatingSyncedLkpd={generatingSyncedLkpd}
           onGenerateSyncedLkpd={(rppDoc) => void handleGenerateSyncedLkpd(rppDoc, editingId || undefined)}
           onOpenHybridLkpd={(rppDoc) => void handleOpenHybridLkpd(rppDoc, editingId || undefined)}

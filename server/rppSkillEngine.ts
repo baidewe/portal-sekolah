@@ -666,9 +666,117 @@ export interface BuildRppPromptInput {
   classroomMode: ClassroomFacilityMode;
   differentiationMode: DifferentiationMode;
   selectedTp?: string;
+  selectedTps?: string[];
   linkedPromesTitle?: string;
   linkedPromesJP?: number;
+  linkedPromesCpElement?: string;
   teacherNotes?: string;
+}
+
+/**
+ * Parses authoritative Prota/Promes TP lines selected by the teacher.
+ * Supports either an explicit `selectedTps` array or a newline-delimited `selectedTp` string.
+ */
+export function parseLockedProtaTps(selectedTp?: string, selectedTps?: string[]): string[] {
+  const rawList: string[] = [];
+  if (Array.isArray(selectedTps)) {
+    for (const item of selectedTps) {
+      const cleaned = String(item || '').trim();
+      if (cleaned) rawList.push(cleaned);
+    }
+  }
+  if (rawList.length === 0 && selectedTp) {
+    const parts = String(selectedTp)
+      .split(/\r?\n+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    rawList.push(...parts);
+  }
+  const seen = new Set<string>();
+  const deduped: string[] = [];
+  for (const tp of rawList) {
+    const key = tp.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      deduped.push(tp);
+    }
+  }
+  return deduped;
+}
+
+/**
+ * Filters national verbatim CP elements (BSKAP 046/2025) to only the element(s)
+ * relevant to the teacher's selected Prota chapter (`cpElement`) or topic title,
+ * preventing unrelated elements (e.g. Statistika/Matriks) from appearing on a Trigonometri RPP.
+ */
+export function selectRelevantVerbatimCpText(
+  verbatimCp: {
+    cpSummary?: string;
+    elementDetails?: Array<{ element: string; text: string }>;
+  },
+  linkedPromesCpElement?: string,
+  topic?: string
+): string {
+  const details = Array.isArray(verbatimCp?.elementDetails) ? verbatimCp.elementDetails : [];
+  if (details.length === 0) {
+    return String(verbatimCp?.cpSummary || '').trim();
+  }
+
+  const normalize = (s: string) =>
+    String(s || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const matchElements = (query: string) => {
+    const qNorm = normalize(query);
+    if (!qNorm) return [];
+    const qTokens = qNorm.split(' ').filter((w) => w.length >= 4 && !['bab', 'dan', 'atau', 'pada', 'yang', 'untuk', 'dalam', 'dengan', 'serta'].includes(w));
+
+    return details.filter((el) => {
+      const elNorm = normalize(el.element);
+      if (!elNorm) return false;
+      if (elNorm === qNorm || elNorm.includes(qNorm) || qNorm.includes(elNorm)) return true;
+      if (qTokens.length > 0) {
+        const elTokens = elNorm.split(' ').filter((w) => w.length >= 4);
+        return elTokens.some((et) => qTokens.some((qt) => et === qt || et.includes(qt) || qt.includes(et)));
+      }
+      return false;
+    });
+  };
+
+  const byCpElement = linkedPromesCpElement ? matchElements(linkedPromesCpElement) : [];
+  if (byCpElement.length > 0) {
+    return byCpElement.map((el) => `${el.element}: ${el.text}`).join('\n');
+  }
+
+  const byTopic = topic ? matchElements(topic) : [];
+  if (byTopic.length > 0) {
+    return byTopic.map((el) => `${el.element}: ${el.text}`).join('\n');
+  }
+
+  return details.map((el) => `${el.element}: ${el.text}`).join('\n');
+}
+
+/**
+ * Guarantees 100% Prota -> RPP TP alignment:
+ * When the teacher links official Prota/Promes TP(s), those verbatim TP(s) are ALWAYS preserved
+ * as the authoritative `tujuanPembelajaran` list so AI cannot drift or drop required sub-topics.
+ */
+export function reconcileProtaTujuanPembelajaran(
+  aiTps: unknown,
+  lockedProtaTps: string[],
+  topic: string
+): string[] {
+  if (lockedProtaTps.length > 0) {
+    return [...lockedProtaTps];
+  }
+  if (Array.isArray(aiTps)) {
+    const cleaned = aiTps.map((t) => String(t || '').trim()).filter(Boolean);
+    if (cleaned.length > 0) return cleaned;
+  }
+  return [`Peserta didik mampu memahami, menerapkan, dan merefleksikan konsep ${topic} secara kontekstual.`];
 }
 
 export function buildRppSkillPrompt(input: BuildRppPromptInput): string {
@@ -683,6 +791,7 @@ export function buildRppSkillPrompt(input: BuildRppPromptInput): string {
   const isMultiMeeting = meetingCount >= 2;
   const progressionPlan = buildMultiMeetingProgressionPlan(startMeeting, meetingCount);
 
+  const lockedProtaTps = parseLockedProtaTps(input.selectedTp, input.selectedTps);
   const style: PedagogicalStyleId = input.pedagogicalStyle || 'gasing_bbl_dl';
   const phaseCal = resolvePhaseCalibration(input.phase);
   const discipline = resolveSubjectDiscipline(input.subject);
@@ -824,8 +933,16 @@ ${progressionPlan
   .join('\n')}`
     : ''
 }
-${input.linkedPromesTitle ? `- Bab Prota/Promes Terkait: ${input.linkedPromesTitle} (${input.linkedPromesJP || 0} JP)` : ''}
-${input.selectedTp ? `- Tujuan Pembelajaran (TP) Pilihan Guru dari Prota/Promes (WAJIB dijadikan acuan utama): "${input.selectedTp}"` : ''}
+${input.linkedPromesTitle ? `- Bab Prota/Promes Terkait: ${input.linkedPromesTitle} (${input.linkedPromesJP || 0} JP${input.linkedPromesCpElement ? ` • Elemen CP: ${input.linkedPromesCpElement}` : ''})` : ''}
+${
+  lockedProtaTps.length > 0
+    ? `- TUJUAN PEMBELAJARAN (TP) RESMI DARI PROTA/PROMES GURU (WAJIB VERBATIM & TERKUNCI):
+${lockedProtaTps.map((tp, idx) => `  ${idx + 1}. "${tp}"`).join('\n')}
+  ATURAN WAJIB SINKRONISASI PROTA → RPP:
+  * Array JSON "desainPembelajaran.tujuanPembelajaran" WAJIB berisi redaksi TP Prota di atas secara UTUH/VERBATIM (dilarang mengganti, mempersempit, atau menghilangkan satu pun cakupan materi di dalamnya!).
+  * Seluruh pertanyaan pemantik, aktivitas Bagian A–E, latihan cepat Bagian D, Misi Dunia Nyata Bagian E, dan Rubrik KKTP WAJIB mencakup SEMUA konten & kompetensi dalam TP Prota di atas secara 100% selaras (Backward Design).`
+    : ''
+}
 ${input.teacherNotes ? `- Catatan Khusus Guru: "${input.teacherNotes}"` : ''}
 
 SKILL PEDAGOGIS YANG DIPILIH:
@@ -1161,11 +1278,12 @@ export function validateAndNormalizeStructuredRpp(
             },
           ];
 
-  const tps = Array.isArray(sanitizedRaw?.desainPembelajaran?.tujuanPembelajaran)
-    ? sanitizedRaw.desainPembelajaran.tujuanPembelajaran.map(String).filter(Boolean)
-    : meta.selectedTp
-      ? [meta.selectedTp]
-      : [`Peserta didik mampu memahami, menerapkan, dan merefleksikan konsep ${meta.topic} secara kontekstual.`];
+  const lockedProtaTps = parseLockedProtaTps(meta.selectedTp, meta.selectedTps);
+  const tps = reconcileProtaTujuanPembelajaran(
+    sanitizedRaw?.desainPembelajaran?.tujuanPembelajaran,
+    lockedProtaTps,
+    meta.topic
+  );
 
   const pengalamanBelajar = normalizeRppTimeline(sanitizedRaw?.pengalamanBelajar, totalMenit, style);
   const pertemuanSesi = isMultiMeeting

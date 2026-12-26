@@ -1,4 +1,4 @@
-import type { ProtaChapterItem } from './protaPromesTypes';
+import type { ProtaChapterItem, ProtaChapterOption, ProtaChapterTpRange } from './protaPromesTypes';
 
 const BAB_PREFIX_RE = /^(Bab\s+)\d+(\s*[:.\-–—]\s*)/i;
 const STANDARD_TP_CODE_RE = /^TP\s*\d+(?:\.\d+)?$/i;
@@ -113,4 +113,73 @@ export function reorderProtaTpWithinChapter(
   });
 
   return changed ? renumberProtaChapters(next) : chapters;
+}
+
+export function formatProtaTpLabel(tp: Pick<ProtaChapterTpRange, 'code' | 'description'>): string {
+  const code = String(tp.code || '').trim();
+  const desc = String(tp.description || '').trim();
+  if (!desc) return code;
+  if (!code) return desc;
+  const escaped = code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (new RegExp(`^${escaped}\\b`, 'i').test(desc)) return desc;
+  return `${code}: ${desc}`;
+}
+
+/**
+ * Resolves the exact Prota TP(s) belonging to a selected chapter for a given
+ * meeting range `[startMeeting, endMeeting]`.
+ * Example: Bab 4 Trigonometri has TP 4.1 (Pert. 1-3), TP 4.2 (Pert. 4-6), TP 4.3 (Pert. 7-8).
+ * - Range 1..1 -> matches TP 4.1
+ * - Range 4..6 -> matches TP 4.2
+ * - Range 1..8 -> matches TP 4.1, TP 4.2, TP 4.3
+ */
+export function resolveMatchingTpsForMeetingRange(
+  chapter: Pick<ProtaChapterOption, 'tps' | 'tpSummaries'> | null | undefined,
+  startMeeting: number,
+  endMeeting?: number
+): {
+  matchedTps: ProtaChapterTpRange[];
+  formattedTps: string[];
+  combinedTp: string;
+  codesSummary: string;
+} {
+  if (!chapter) {
+    return { matchedTps: [], formattedTps: [], combinedTp: '', codesSummary: '' };
+  }
+  const safeStart = Math.max(1, Math.round(Number(startMeeting) || 1));
+  const safeEnd = Math.max(safeStart, Math.round(Number(endMeeting) || safeStart));
+  const allTps = Array.isArray(chapter.tps) ? chapter.tps : [];
+
+  if (allTps.length > 0) {
+    const overlapping = allTps.filter(
+      (tp) => tp.startMeeting <= safeEnd && tp.endMeeting >= safeStart
+    );
+    const chosen = overlapping.length > 0 ? overlapping : [allTps[0]];
+    const formattedTps = chosen.map((tp) => formatProtaTpLabel(tp)).filter(Boolean);
+    const codes = chosen.map((tp) => tp.code).filter(Boolean);
+    const codesSummary =
+      codes.length === 0
+        ? `${chosen.length} TP`
+        : codes.length === 1
+          ? codes[0]
+          : `${codes[0]}–${codes[codes.length - 1]}`;
+    return {
+      matchedTps: chosen,
+      formattedTps,
+      combinedTp: formattedTps.join('\n'),
+      codesSummary,
+    };
+  }
+
+  const summaries = (chapter.tpSummaries || []).map((s) => String(s || '').trim()).filter(Boolean);
+  if (summaries.length > 0) {
+    return {
+      matchedTps: [],
+      formattedTps: [summaries[0]],
+      combinedTp: summaries[0],
+      codesSummary: 'TP Bab',
+    };
+  }
+
+  return { matchedTps: [], formattedTps: [], combinedTp: '', codesSummary: '' };
 }
