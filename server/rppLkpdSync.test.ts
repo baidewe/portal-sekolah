@@ -56,6 +56,12 @@ import {
   buildQualitativeReflectionSummaryPrompt,
   buildDeterministicFallbackSummary,
 } from './reflectionSummaryEngine';
+import {
+  isUploadExtensionAllowed,
+  canUserDeleteStoragePath,
+  sanitizeRelativeStoragePath,
+} from './storageApi';
+import { sanitizeRichHtml } from '../src/components/shared/htmlSanitizer';
 
 const sampleMeta: BuildRppPromptInput = {
   groundingPromptText: 'Sekolah SMA Islam Diponegoro Wagir.',
@@ -919,4 +925,45 @@ test('6-Rule AI Qualitative Reflection Summary Engine: noise filter, self-name s
   assert.ok(fallback.kendalaUtama.length >= 1);
   assert.ok(fallback.aksiPertemuanBerikutnya.length >= 1);
   assert.ok(Boolean(fallback.sorotanPembinaan));
+});
+
+test('Security Hardening: upload allowlist, delete IDOR guard, path sanitization, and rich HTML XSS sanitizer', () => {
+  // Upload extension allowlist
+  assert.equal(isUploadExtensionAllowed('kk_siswa.jpg', false, 'students/u1/kk.jpg').ok, true);
+  assert.equal(isUploadExtensionAllowed('tugas.pdf', false, 'lms/u1/tugas.pdf').ok, true);
+  assert.equal(isUploadExtensionAllowed('shell.php', true, 'teacher-docs/t1/shell.php').ok, false);
+  assert.equal(isUploadExtensionAllowed('evil.js', true, 'teacher-docs/t1/evil.js').ok, false);
+  assert.equal(isUploadExtensionAllowed('xss.svg', false, 'students/u1/xss.svg').ok, false);
+  // HTML allowed ONLY for teachers/staff inside teacher-docs/ or legal-docs/, NEVER for students
+  assert.equal(
+    isUploadExtensionAllowed('RPP_Bab1.html', true, 'teacher-docs/t1/uid_guru/RPP_Bab1.html').ok,
+    true
+  );
+  assert.equal(
+    isUploadExtensionAllowed('phish.html', false, 'teacher-docs/t1/uid_siswa/phish.html').ok,
+    false
+  );
+  assert.equal(
+    isUploadExtensionAllowed('phish.html', true, 'public-uploads/phish.html').ok,
+    false
+  );
+
+  // Path traversal sanitization
+  assert.equal(sanitizeRelativeStoragePath('../../etc/passwd'), 'etc/passwd');
+
+  // Delete IDOR protection
+  assert.equal(canUserDeleteStoragePath('teacher-docs/t1/guru_1/rpp.html', 'siswa_9', false), false);
+  assert.equal(canUserDeleteStoragePath('school-logos/logo.png', 'siswa_9', false), false);
+  assert.equal(canUserDeleteStoragePath('teacher-docs/t1/guru_1/rpp.html', 'guru_1', false), true);
+  assert.equal(canUserDeleteStoragePath('school-logos/logo.png', 'admin_1', true), true);
+
+  // Rich HTML XSS sanitizer
+  const dirty =
+    '<p>Halo <strong>SMA</strong></p><script>alert(1)</script><img src="/uploads/a.jpg" onerror="alert(2)"><a href="javascript:alert(3)">Klik</a><iframe src="https://evil.test"></iframe>';
+  const clean = sanitizeRichHtml(dirty);
+  assert.equal(clean.includes('<script'), false);
+  assert.equal(clean.includes('onerror'), false);
+  assert.equal(clean.includes('javascript:'), false);
+  assert.equal(clean.includes('<iframe'), false);
+  assert.ok(clean.includes('<strong>SMA</strong>'));
 });

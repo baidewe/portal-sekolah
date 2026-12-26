@@ -1089,6 +1089,44 @@ async function enforceCollectionWriteRBAC(
   return { allowed: true };
 }
 
+const PUBLIC_READ_RATE_BUCKETS = new Map<string, { count: number; resetAt: number }>();
+
+function isPublicReadRateLimited(ip: string, maxPerMinute = 180): boolean {
+  const key = String(ip || 'unknown').trim();
+  const now = Date.now();
+  const entry = PUBLIC_READ_RATE_BUCKETS.get(key);
+  if (!entry || now > entry.resetAt) {
+    if (PUBLIC_READ_RATE_BUCKETS.size > 2000) {
+      for (const [k, v] of PUBLIC_READ_RATE_BUCKETS.entries()) {
+        if (now > v.resetAt) PUBLIC_READ_RATE_BUCKETS.delete(k);
+      }
+    }
+    PUBLIC_READ_RATE_BUCKETS.set(key, { count: 1, resetAt: now + 60_000 });
+    return false;
+  }
+  if (entry.count >= maxPerMinute) return true;
+  entry.count += 1;
+  return false;
+}
+
+function scrubSensitiveUserFields(collectionPath: string, data: Record<string, any>): Record<string, any> {
+  if (collectionPath !== 'users' || !data || typeof data !== 'object') return data;
+  if (
+    'password' in data ||
+    'passwordHash' in data ||
+    'resetToken' in data ||
+    'secretKey' in data
+  ) {
+    const clean = { ...data };
+    delete clean.password;
+    delete clean.passwordHash;
+    delete clean.resetToken;
+    delete clean.secretKey;
+    return clean;
+  }
+  return data;
+}
+
 export function createFirestoreRouter(): Router {
   const router = Router();
 
@@ -1101,6 +1139,12 @@ export function createFirestoreRouter(): Router {
       }
 
       const user = getSessionUser(req);
+      if (!user && isPublicReadRateLimited(req.ip || '')) {
+        return res.status(429).json({
+          success: false,
+          error: 'Terlalu banyak permintaan dari perangkat ini. Tunggu sebentar lalu coba lagi.',
+        });
+      }
       const access = checkAccess('read', collectionPath, user);
       if (!access.allowed) {
         return res.status(401).json({ success: false, error: access.error });
@@ -1138,6 +1182,7 @@ export function createFirestoreRouter(): Router {
         }
       }
 
+      finalData = scrubSensitiveUserFields(collectionPath, finalData);
       res.json({ success: true, exists: true, id: finalId, data: finalData });
     } catch (error) {
       console.error('[db/get-doc] Error:', error);
@@ -1154,6 +1199,12 @@ export function createFirestoreRouter(): Router {
       }
 
       const user = getSessionUser(req);
+      if (!user && isPublicReadRateLimited(req.ip || '')) {
+        return res.status(429).json({
+          success: false,
+          error: 'Terlalu banyak permintaan dari perangkat ini. Tunggu sebentar lalu coba lagi.',
+        });
+      }
       const access = checkAccess('read', collectionPath, user);
       if (!access.allowed) {
         return res.status(401).json({ success: false, error: access.error });
@@ -1252,6 +1303,10 @@ export function createFirestoreRouter(): Router {
       // Apply limit
       if (limitClause && typeof limitClause.value === 'number' && limitClause.value >= 0) {
         docs = docs.slice(0, limitClause.value);
+      }
+
+      if (collectionPath === 'users') {
+        docs = docs.map((d) => ({ ...d, data: scrubSensitiveUserFields(collectionPath, d.data) }));
       }
 
       res.json({ success: true, docs });

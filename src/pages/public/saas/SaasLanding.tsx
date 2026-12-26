@@ -5,6 +5,7 @@ import { platformHubService } from '../../../domains/platform/services';
 import { SaasWebsiteConfig, DEFAULT_SAAS_WEBSITE_CONFIG } from '../../../domains/platform/types';
 import { AdCategory, AD_CATEGORY_LABELS } from '../../../foundation/ads/types';
 import { platformAdService } from '../../../foundation/ads/PlatformAdService';
+import { sanitizeRichHtml } from '../../../components/shared/htmlSanitizer';
 
 export default function SaasLanding() {
   const [config, setConfig] = useState<SaasWebsiteConfig>(DEFAULT_SAAS_WEBSITE_CONFIG);
@@ -84,7 +85,7 @@ export default function SaasLanding() {
             <div className="text-center max-w-3xl mx-auto">
               <h1
                 className="text-4xl md:text-5xl lg:text-6xl font-extrabold tracking-tight text-gray-900 mb-6 leading-tight"
-                dangerouslySetInnerHTML={{ __html: config.hero.headline }}
+                dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(config.hero.headline) }}
               />
               <p className="text-lg md:text-xl text-gray-600 mb-10 leading-relaxed">
                 {config.hero.subheadline}
