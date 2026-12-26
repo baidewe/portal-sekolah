@@ -117,16 +117,55 @@ export const ObjectRenderer: React.FC<ObjectRendererProps> = ({
   const isReader = mode === 'reader';
 
   if (obj.type === 'text') {
+    const isTransparent = Boolean(obj.data?.bgTransparent);
+    const borderStyle = obj.data?.borderStyle || (isTransparent ? 'none' : 'subtle');
+    const borderClass =
+      borderStyle === 'none'
+        ? 'border border-transparent'
+        : borderStyle === 'solid'
+          ? 'border border-slate-300 shadow-xs'
+          : borderStyle === 'accent-left'
+            ? 'border border-amber-200/80 border-l-4 border-l-amber-500 shadow-xs'
+            : 'border border-black/10 shadow-xs';
+
+    const fontWeightClass =
+      obj.data?.fontWeight === 'bold'
+        ? 'font-bold'
+        : obj.data?.fontWeight === 'semibold'
+          ? 'font-semibold'
+          : obj.data?.fontWeight === 'normal'
+            ? 'font-normal'
+            : 'font-medium';
+
+    const fontFamilyClass =
+      obj.data?.fontFamily === 'serif'
+        ? 'font-serif'
+        : obj.data?.fontFamily === 'mono'
+          ? 'font-mono'
+          : 'font-sans';
+
+    const lineHeightClass =
+      obj.data?.lineHeight === 'tight'
+        ? 'leading-tight'
+        : obj.data?.lineHeight === 'relaxed'
+          ? 'leading-relaxed'
+          : 'leading-snug';
+
+    const textAlign = obj.data?.textAlign || (obj.data?.fontFamily === 'arabic' ? 'right' : 'left');
+    const dir = obj.data?.textDir || (obj.data?.fontFamily === 'arabic' ? 'rtl' : 'ltr');
+
     return (
       <div
-        className="w-full h-full rounded-lg p-2.5 overflow-auto border border-black/10 shadow-xs leading-snug"
+        dir={dir}
+        className={`w-full h-full rounded-lg overflow-auto ${isTransparent && borderStyle === 'none' ? 'p-1.5' : 'p-2.5'} ${borderClass} ${fontFamilyClass} ${lineHeightClass}`}
         style={{
-          backgroundColor: obj.data?.bgColor || '#eef2ff',
+          backgroundColor: isTransparent ? 'transparent' : obj.data?.bgColor || '#eef2ff',
           color: obj.data?.textColor || '#1e1b4b',
           fontSize: `${obj.data?.fontSize || 13}px`,
+          textAlign,
         }}
       >
-        <ScienceRichText text={obj.data?.text || 'Teks catatan...'} className="font-medium" />
+        <ScienceRichText text={obj.data?.text || 'Teks catatan...'} className={fontWeightClass} />
       </div>
     );
   }

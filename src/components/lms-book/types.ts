@@ -29,8 +29,15 @@ export interface InteractiveObject {
     caption?: string;
     formulaTheme?: 'academic' | 'amber' | 'transparent' | 'dark';
     bgColor?: string;
+    bgTransparent?: boolean;
+    borderStyle?: 'subtle' | 'solid' | 'accent-left' | 'none';
     textColor?: string;
     fontSize?: number;
+    fontWeight?: 'normal' | 'medium' | 'semibold' | 'bold';
+    fontFamily?: 'sans' | 'serif' | 'mono' | 'arabic';
+    textAlign?: 'left' | 'center' | 'right' | 'justify';
+    lineHeight?: 'tight' | 'normal' | 'relaxed';
+    textDir?: 'ltr' | 'rtl';
     url?: string;
     alt?: string;
     label?: string;

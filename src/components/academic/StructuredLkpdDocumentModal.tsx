@@ -62,6 +62,7 @@ export interface LkpdStageItemClient {
   aktivitasAtauSoal: string[];
   ruangJawabanHint: string;
   showCalculationBox?: boolean;
+  workspaceBoxLabel?: string;
   statusPemanasanChecklist?: boolean;
   compactQuickAnswerMode?: boolean;
   hintBox?: LkpdHintBoxClient | null;
@@ -713,7 +714,7 @@ export const StructuredLkpdDocumentModal: React.FC<StructuredLkpdDocumentModalPr
                           </ol>
                           <div className="border border-dashed border-teal-400 rounded-lg p-3 bg-teal-50/30 avoid-break">
                             <p className="text-[10px] font-bold text-teal-800 mb-2">
-                              Jawaban Cepat (Tanpa Coretan Panjang) — {st.ruangJawabanHint}
+                              Jawaban Cepat &amp; Spontan — {st.ruangJawabanHint}
                             </p>
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                               {st.aktivitasAtauSoal.map((_q, qIdx) => (
@@ -742,11 +743,11 @@ export const StructuredLkpdDocumentModal: React.FC<StructuredLkpdDocumentModalPr
                         </ol>
                       )}
 
-                      {/* Spacious Calculation / Scratch Work Box (when enabled for STEM calculation / field work) */}
+                      {/* Spacious Domain-Aware Workspace / Sketch / Draft Box */}
                       {st.showCalculationBox && (
                         <div className="border border-slate-400 rounded-lg p-3 min-h-[115px] bg-white avoid-break">
                           <p className="text-[10px] font-extrabold uppercase tracking-wide text-slate-600">
-                            Ruang Perhitungan / Sketsa ({st.bagianKode || badge.label})
+                            {st.workspaceBoxLabel || 'Ruang Kerja / Sketsa'} ({st.bagianKode || badge.label})
                           </p>
                         </div>
                       )}

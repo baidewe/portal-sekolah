@@ -27,8 +27,21 @@ async function startServer() {
 
   // Trust proxy for cPanel / Passenger / Nginx reverse proxy
   app.set('trust proxy', 1);
+  app.disable('x-powered-by');
 
-  app.use(express.json({ limit: '25mb' }));
+  // Global HTTP Security Headers (preserves SAMEORIGIN iframe PDF printing for RPP/LKPD)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(self)');
+    if (process.env.NODE_ENV === 'production') {
+      res.setHeader('Strict-Transport-Security', 'max-age=15552000; includeSubDomains');
+    }
+    next();
+  });
+
+  app.use(express.json({ limit: '10mb' }));
   app.use(cookieParser());
 
   // Initialize MySQL tables on startup
@@ -45,11 +58,18 @@ async function startServer() {
     res.json({ status: 'ok', database: 'mysql', timestamp: Date.now() });
   });
 
-  // Serve locally uploaded files (persisted in uploads/ on local disk or cPanel) with nosniff security header
+  // Serve locally uploaded files (persisted in uploads/ on local disk or cPanel)
+  // Strictly disables JavaScript execution on uploaded HTML/SVG while keeping RPP/LKPD CSS, KaTeX fonts, and inline SVG intact.
   app.use(
     '/uploads',
-    (_req, res, next) => {
+    (req, res, next) => {
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (/\.(html?|svg)$/i.test(req.path)) {
+        res.setHeader(
+          'Content-Security-Policy',
+          "default-src 'self'; style-src 'self' 'unsafe-inline' https:; font-src 'self' data: https:; img-src 'self' data: blob: https:; script-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'self';"
+        );
+      }
       next();
     },
     express.static(getUploadsRootDir())

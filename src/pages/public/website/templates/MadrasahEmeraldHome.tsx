@@ -24,25 +24,38 @@ export default function MadrasahEmeraldHome({
     <div className="bg-[#f7faf8] text-slate-900">
       {/* Centered Graceful Hero with Geometric Subtle Pattern */}
       <section
-        className="relative overflow-hidden py-24 md:py-32 text-white"
+        className="relative overflow-hidden md:py-32 text-white"
         style={{ backgroundColor: primary }}
       >
         {profile.heroImage && (
-          <img
-            src={profile.heroImage}
-            alt={profile.schoolName}
-            className="absolute inset-0 w-full h-full object-cover opacity-25"
-          />
+          <>
+            <div className="md:hidden relative w-full" style={{ backgroundColor: primary }}>
+              <img
+                src={profile.heroImage}
+                alt={profile.schoolName}
+                className="w-full h-auto block object-contain"
+              />
+              <div
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-8"
+                style={{ background: `linear-gradient(to top, ${primary}, transparent)` }}
+              />
+            </div>
+            <img
+              src={profile.heroImage}
+              alt={profile.schoolName}
+              className="hidden md:block absolute inset-0 w-full h-full object-cover opacity-25"
+            />
+          </>
         )}
         <div
-          className="absolute inset-0 opacity-15"
+          className="absolute inset-0 opacity-15 pointer-events-none"
           style={{
             backgroundImage:
               'radial-gradient(circle at 2px 2px, rgba(255,255,255,0.45) 1px, transparent 0)',
             backgroundSize: '28px 28px',
           }}
         />
-        <div className="relative z-10 max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 text-center">
+        <div className={`relative z-10 max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 text-center ${profile.heroImage ? 'pt-6 pb-16 sm:py-12 sm:pb-20' : 'py-16 sm:py-24'} md:py-0`}>
           {profile.logoUrl && (
             <div className="w-20 h-20 mx-auto mb-6 rounded-2xl bg-white/95 p-2 shadow-lg flex items-center justify-center">
               <img src={profile.logoUrl} alt={profile.shortName} className="w-full h-full object-contain" />

@@ -80,8 +80,9 @@ export interface LkpdStageItem {
   errorAnalysisBox?: LkpdErrorAnalysisBox | null;
   aktivitasAtauSoal: string[];
   ruangJawabanHint: string;
-  /** Dedicated blank calculation/scratch box (ideal for Math/Physics/Chemistry practice & real-world mission) */
+  /** Dedicated blank workspace box (e.g. "Ruang Perhitungan / Sketsa", "Ruang Draf / Kerangka Tulisan", "Ruang Sketsa Formasi / Catatan Teknik Gerak") */
   showCalculationBox?: boolean;
+  workspaceBoxLabel?: string;
   /** Bagian A: status cek kesiapan ('Siap Lanjut' / 'Perlu Review') tanpa skor */
   statusPemanasanChecklist?: boolean;
   /** Bagian D: mode jawaban cepat tanpa ruang coretan panjang ('Tantangan 60 Detik') */
@@ -232,7 +233,7 @@ RPP SUMBER (WAJIB DISINKRONKAN 1-TO-1 — JANGAN MENYIMPANG DARI RPP INI):
 - Mata Pelajaran / Kelas / Fase: ${rpp.identitas.mataPelajaran} / ${rpp.identitas.kelas} / Fase ${rpp.identitas.fase}
 - Kalibrasi Jenjang (${phaseCal.label}) & Disiplin Ilmu (${discipline.label}):
   * Tahap Konkret (Bagian B): ${phaseCal.concreteType}
-  * Tantangan Cepat (Bagian D): ${discipline.stage4NameOverride} (${phaseCal.mencongakMode})
+  * Tantangan Cepat (Bagian D): ${discipline.stage4NameOverride}${discipline.isStemFormula ? ` (${phaseCal.mencongakMode})` : ''} — dilakukan ${discipline.stage4ToolNote}
   * Aturan BBL_01 Teradaptasi: ${discipline.bbl01AdaptedRule}
 - Semester / Tahun Pelajaran: ${rpp.identitas.semester} / ${rpp.identitas.tahunPelajaran}
 ${multiMeetingInfo}
@@ -253,10 +254,10 @@ ${teacherNotes ? `- Catatan Tambahan Guru untuk LKPD: "${teacherNotes}"` : ''}
 GUARDRAILS & ATURAN SINKRONISASI KETAT v1.2-COMPLETE (WAJIB DIPENUHI SELURUHNYA):
 1. SYNC_01_STRICT_MAPPING: DILARANG membuat LKPD yang hanya berupa kumpulan soal pilihan ganda! Setiap bagian harus menyajikan ruang eksplorasi, pencatatan pola, kalimat rumpang, estimasi cepat, dan studi kasus terbuka.
 2. SYNC_ID_RENDERING: JANGAN pernah menulis kode mentah seperti "STAGE_1_GATE" atau "DIFF_SUPPORT" di teks yang dibaca siswa! Gunakan judul formal yang ramah baca: "Bagian A: Pemanasan Cepat", "Bagian B: Eksplorasi Konkret", "Bagian C: Temukan Polanya", "Bagian D: Tantangan 60 Detik", "Bagian E: Misi Dunia Nyata". Kode "syncId" hanya diisi pada properti JSON "syncId".
-3. Bagian A (syncId: "STAGE_1_GATE" — Formatif Non-Grading): Kotak 'Pemanasan Cepat' berisi MAKSIMAL 3 soal mini / cek prasyarat tanpa kolom skor (peserta didik cukup menandai status 'Siap Lanjut' atau 'Perlu Review'). BBL_01 & GASING_01: DILARANG memunculkan rumus formal maupun istilah teknis/jargon!
-4. Bagian B (syncId: "STAGE_2_CONCRETE" — Formatif Non-Grading): Aktivitas 'Eksplorasi Konkret' sesuai kalibrasi fase (${phaseCal.concreteType}) berupa panduan tabel observasi, ruang sketsa/diagram, atau alur pencatatan data hasil simulasi agar siswa melihat pola sendiri. BBL_01 & GASING_01: DILARANG membocorkan rumus formal maupun jargon teknis! WAJIB menyertakan "hintBox" (Kotak Bantuan berisi 1 contoh awal terisi sebagian).
-5. Bagian C (syncId: "STAGE_3_ABSTRACT" — Formatif Non-Grading): Bagian 'Temukan Polanya' WAJIB menyertakan kalimat rumpang (fill-in-the-blank, mis. "Berdasarkan tabel di Bagian B, hubungan antara ... dan ... dapat dituliskan sebagai ______") agar siswa merumuskan sendiri definisi/istilah teknis/rumus formalnya (rumus BARU muncul di sini!), diikuti 1–2 latihan terbimbing + WAJIB menyertakan "hintBox" (Kotak Bantuan berisi langkah awal terisi sebagian).
-6. Bagian D (syncId: "STAGE_4_REFLEX" — Formatif Non-Grading): Kotak 'Tantangan 60 Detik' berisi 3–5 soal tebak pola atau estimasi cepat (${phaseCal.mencongakMode}) tanpa memerlukan coretan panjang atau kalkulator + WAJIB menyertakan "cekMandiri" (self-assessment 3 pernyataan sadar belajar — DL: Mindful).
+3. Bagian A (syncId: "STAGE_1_GATE" — Formatif Non-Grading): Kotak 'Pemanasan Cepat' berisi MAKSIMAL 3 soal/pemantik mini tanpa kolom skor (peserta didik cukup menandai status 'Siap Lanjut' atau 'Perlu Review'). BBL_01 & GASING_01: DILARANG memunculkan jargon teknis formal/abstrak di bagian ini!
+4. Bagian B (syncId: "STAGE_2_CONCRETE" — Formatif Non-Grading): Aktivitas 'Eksplorasi Konkret' sesuai kalibrasi fase (${phaseCal.concreteType}) dan karakter ${discipline.label} berupa panduan tabel observasi, ruang sketsa/analisis, atau pencatatan pola agar siswa menemukan pola sendiri. BBL_01 & GASING_01: DILARANG membocorkan jargon teknis abstrak! WAJIB menyertakan "hintBox" (Kotak Bantuan berisi 1 contoh awal terisi sebagian).
+5. Bagian C (syncId: "STAGE_3_ABSTRACT" — Formatif Non-Grading): Bagian 'Temukan Polanya' WAJIB menyertakan kalimat rumpang (fill-in-the-blank, mis. "Berdasarkan pengamatan di Bagian B, ...") agar siswa merumuskan sendiri ${discipline.abstractionNoun}, diikuti 1–2 latihan terbimbing + WAJIB menyertakan "hintBox" (Kotak Bantuan berisi langkah awal terisi sebagian).
+6. Bagian D (syncId: "STAGE_4_REFLEX" — Formatif Non-Grading): Kotak 'Tantangan 60 Detik' berisi 3–5 soal/identifikasi cepat (${discipline.stage4NameOverride}) yang dikerjakan ${discipline.stage4ToolNote} + WAJIB menyertakan "cekMandiri" (self-assessment 3 pernyataan sadar belajar — DL: Mindful).
 7. Bagian E (syncId: "STAGE_5_TRANSFER" — Sumatif Dinilai): 1 halaman 'Misi Dunia Nyata' (studi kasus terbuka lintas konteks dengan panduan analisis) + WAJIB menyertakan:
    - "kriteriaSukses": 3 poin versi ringkas berbahasa ramah siswa yang diturunkan langsung dari 3 kriteria Rubrik Sumatif RPP (ditampilkan tepat di atas Misi Dunia Nyata).
    - "refleksiSatuKalimatPrompt": pertanyaan pemantik khusus untuk kotak 'Refleksi 1 Kalimat' di bagian paling bawah Misi Dunia Nyata.
@@ -269,13 +270,13 @@ A. TABEL PENGAMATAN / TABEL ISIAN NYATA ("observationTable"):
 B. DIAGRAM SVG VEKTOR PRESISI ("diagramSvg" & "diagramCaption"):
    - Jika topik memerlukan ilustrasi visual (Geometri/Trigonometri segitiga berbagai orientasi, lingkaran satuan, grafik fungsi, Diagram Benda Bebas/vektor Fisika, skema percobaan, diagram alir mekanisme Biologi/Kimia, peta alur proses), WAJIB buat SVG vektor bersih pada field "diagramSvg" (mis. di Bagian B, C, atau E)!
    - Aturan SVG bersih: gunakan \`viewBox="0 0 560 210"\` (atau tinggi proporsional 180–240), HANYA tag geometri standar (\`<svg>\`, \`<g>\`, \`<line>\`, \`<path>\`, \`<circle>\`, \`<rect>\`, \`<polygon>\`, \`<text>\`), palet korporat (\`#1e3a5f\` navy, \`#0f766e\` teal, \`#dc2626\` aksen merah, \`#f0f9ff\` isi lembut), font sans-serif ukuran 12–14px, pastikan koordinat teks TIDAK saling menimpa garis atau huruf lain! Jika topik murni teks/bahasa tanpa butuh gambar, isi \`"diagramSvg": null\`.
-C. 3 POLA SOAL BERKESADARAN ANTI-HAFALAN:
+C. 3 POLA SOAL BERKESADARAN ANTI-HAFALAN (SESUAI DISIPLIN ${discipline.label.toUpperCase()}):
    - Terapkan secara nyata di Bagian C, D, atau E:
-     1) **Uji Transfer Posisi / Anti-Hafalan Orientasi** (memutar orientasi bangun/konteks agar siswa membuktikan paham definisi, bukan hafal posisi).
-     2) **Analisis Kesalahan ("errorAnalysisBox")**: WAJIB sertakan minimal 1 kotak "errorAnalysisBox" (di Bagian C atau Bagian E) berisi kutipan pekerjaan/kesimpulan siswa fiktif yang mengandung miskonsepsi umum (mis. "Jawaban Dimas..." / "Kesimpulan Rani..."), lalu minta siswa menemukan letak kesalahannya dan menuliskan perbaikan yang benar!
-     3) **Penalaran Batas & Pola (What-If / HOTS)**: sertakan pertanyaan prediksi perubahan variabel atau kemustahilan nilai (mis. "Apakah mungkin ...?", "Jika variabel X diperbesar 2 kali lipat, apa yang berubah?").
-D. RUANG PERHITUNGAN ("showCalculationBox"):
-   - Set \`"showCalculationBox": true\` pada Bagian C atau Bagian E jika kegiatan melibatkan perhitungan bertahap/praktik lapangan agar tercetak kotak kosong lega berlabel "RUANG PERHITUNGAN / SKETSA".
+     1) **Uji Transfer Konteks / Anti-Hafalan**: ${discipline.transferPatternExample}.
+     2) **Analisis Kesalahan ("errorAnalysisBox")**: WAJIB sertakan minimal 1 kotak "errorAnalysisBox" (di Bagian C atau Bagian E) berisi kutipan pekerjaan/kesimpulan/teknik siswa fiktif yang mengandung miskonsepsi umum pada ${discipline.label}, lalu minta siswa menemukan letak kesalahannya dan menuliskan perbaikan yang benar!
+     3) **Penalaran Batas & Pola (What-If / HOTS)**: sertakan pertanyaan prediksi perubahan situasi/variabel atau keputusan kritis (mis. "Apa dampaknya jika ... diubah?", "Mengapa pilihan A tidak tepat pada situasi ini?").
+D. RUANG KERJA / SKETSA LEGA ("showCalculationBox"):
+   - Set \`"showCalculationBox": true\` pada Bagian C atau Bagian E jika kegiatan memerlukan kotak kosong lega (${discipline.workspaceBoxLabel}).
 
 ${modelStageMapping}
 
@@ -542,6 +543,11 @@ export function validateAndNormalizeStructuredLkpd(
       };
     }
 
+    const discipline = resolveSubjectDiscipline(rpp.identitas.mataPelajaran);
+    const shouldShowWorkspaceBox =
+      src.showCalculationBox === true ||
+      (isSummative && (discipline.isStemFormula || discipline.id === 'seni_prakarya' || discipline.id === 'pjok'));
+
     const item: LkpdStageItem = {
       syncId: canonical.syncId,
       bagianKode: canonical.bagianKode,
@@ -553,17 +559,19 @@ export function validateAndNormalizeStructuredLkpd(
       ...(safeSvg ? { diagramSvg: safeSvg, diagramCaption } : {}),
       ...(observationTable ? { observationTable } : {}),
       ...(errorAnalysisBox ? { errorAnalysisBox } : {}),
-      ...(src.showCalculationBox === true ||
-      (isSummative && resolveSubjectDiscipline(rpp.identitas.mataPelajaran).isStemFormula)
-        ? { showCalculationBox: true }
+      ...(shouldShowWorkspaceBox
+        ? {
+            showCalculationBox: true,
+            workspaceBoxLabel: String(src.workspaceBoxLabel || discipline.workspaceBoxLabel).trim(),
+          }
         : {}),
       aktivitasAtauSoal,
       ruangJawabanHint: String(
         src.ruangJawabanHint ||
           (isSummative
-            ? 'Tuliskan analisis, penyelesaian lengkap, dan alasan pengambilan keputusanmu di sini.'
+            ? 'Tuliskan analisis, karya/penyelesaian lengkap, dan alasan pengambilan keputusanmu di sini.'
             : canonical.syncId === 'STAGE_4_REFLEX'
-              ? 'Tuliskan jawaban cepat secara langsung tanpa coretan panjang.'
+              ? 'Isi jawaban singkat dan spontan secara langsung pada lembar kerja ini.'
               : 'Tuliskan hasil pengamatan atau jawabanmu secara ringkas dan jelas.')
       ),
     };

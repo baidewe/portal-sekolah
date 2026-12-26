@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useOutletContext, useParams, useNavigate } from 'react-router-dom';
 import { TenantPublicProfile, CmsContent } from '../../../domains/website/types';
 import { websiteService } from '../../../domains/website/services/WebsiteService';
+import { sanitizeRichHtml } from '../../../components/shared/htmlSanitizer';
 
 export default function PublicArticle({ profile, type }: { profile: TenantPublicProfile, type?: CmsContent }) {
   const { slug } = useParams<{ slug: string }>();
@@ -81,7 +82,7 @@ export default function PublicArticle({ profile, type }: { profile: TenantPublic
       {/* Article Body */}
       <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 -mt-12 relative z-20">
         <div className="bg-white rounded-2xl shadow-xl border border-gray-100 p-8 md:p-12 prose prose-lg max-w-none text-gray-700 prose-a:text-blue-600 hover:prose-a:text-blue-500 prose-img:rounded-xl">
-          <div dangerouslySetInnerHTML={{ __html: content.content }} />
+          <div dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(content.content) }} />
         </div>
       </div>
     </article>

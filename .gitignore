@@ -6,6 +6,8 @@ uploads/
 backups/
 .aistudio/
 .agents/
+.antigravity/
+.superpowers/
 .DS_Store
 *.log
 .env*

@@ -39,6 +39,29 @@ import {
   extractJsonObjectFromRawText,
   wrapPromptForExternalGeminiChat,
 } from './teacherAiApi';
+import {
+  isStudentPresentInAttendanceRecord,
+  isWithinReflectionWindow,
+  anonymizeLessonReflectionForReader,
+} from './firestoreApi';
+import {
+  summarizeReflectionsBySession,
+  summarizeMonthlyTeacherSatisfaction,
+  isMeaningfulReflectionNote,
+  groupAnonymousNotes,
+  type LessonReflection,
+} from '../src/domains/student/studentEngagementService';
+import {
+  sanitizeAndShuffleQualitativePool,
+  buildQualitativeReflectionSummaryPrompt,
+  buildDeterministicFallbackSummary,
+} from './reflectionSummaryEngine';
+import {
+  isUploadExtensionAllowed,
+  canUserDeleteStoragePath,
+  sanitizeRelativeStoragePath,
+} from './storageApi';
+import { sanitizeRichHtml } from '../src/components/shared/htmlSanitizer';
 
 const sampleMeta: BuildRppPromptInput = {
   groundingPromptText: 'Sekolah SMA Islam Diponegoro Wagir.',
@@ -675,4 +698,272 @@ test('extractProtaTpOptions extracts TPs from modern chapters[].tps[], legacy ma
   const genapOnly = extractProtaTpOptions(modernProta, 'Genap');
   assert.equal(genapOnly.length, 1);
   assert.equal(genapOnly[0].id, 'tp_2a');
+});
+
+test('Non-MIPA BSKAP 046/2025 Discipline Adapters (PJOK, Seni Budaya, Bahasa, PAI/PPKn, IPS, Informatika) have zero Math/Calculator bias', () => {
+  const pjok = resolveSubjectDiscipline('PJOK');
+  assert.equal(pjok.id, 'pjok');
+  assert.equal(pjok.isStemFormula, false);
+  assert.ok(pjok.disciplinePromptRules.includes('Terampil Bergerak'));
+  assert.equal(pjok.workspaceBoxLabel, 'Ruang Sketsa Formasi / Catatan Teknik Gerak');
+
+  const seni = resolveSubjectDiscipline('SENBUD');
+  assert.equal(seni.id, 'seni_prakarya');
+  assert.equal(seni.isStemFormula, false);
+  assert.ok(seni.disciplinePromptRules.includes('Mengalami (Experiencing)'));
+  assert.equal(seni.workspaceBoxLabel, 'Ruang Sketsa / Komposisi & Rancangan Karya');
+
+  const pai = resolveSubjectDiscipline('PAI');
+  assert.equal(pai.id, 'agama_pancasila');
+  assert.ok(pai.disciplinePromptRules.includes('Fikih'));
+
+  const inf = resolveSubjectDiscipline('Informatika');
+  assert.equal(inf.id, 'informatika');
+  assert.ok(inf.disciplinePromptRules.includes('Berpikir Komputasional'));
+
+  // Validate PJOK RPP + LKPD visible content contains zero "kalkulator" or "mencongak"
+  const pjokMeta = { ...sampleMeta, subject: 'PJOK', topic: 'Permainan Bola Basket: Passing & Strategi Tim' };
+  const pjokRpp = validateAndNormalizeStructuredRpp({}, pjokMeta);
+  const pjokLkpd = validateAndNormalizeStructuredLkpd({}, pjokRpp);
+  const pjokVisible = JSON.stringify({
+    rppStages: pjokRpp.pengalamanBelajar,
+    rppObs: pjokRpp.observasiFormatif,
+    rppRubrik: pjokRpp.asesmen.rubrikKktp,
+    lkpdStages: pjokLkpd.tahapanLkpd,
+  }).toLowerCase();
+  assert.equal(pjokVisible.includes('kalkulator'), false);
+  assert.equal(pjokVisible.includes('mencongak'), false);
+  assert.equal(pjokLkpd.tahapanLkpd[4].workspaceBoxLabel, 'Ruang Sketsa Formasi / Catatan Teknik Gerak');
+
+  // Validate Seni Budaya LKPD workspace label & zero calculator bias
+  const seniMeta = { ...sampleMeta, subject: 'Seni Budaya', topic: 'Komposisi Lukisan Ekspresionis' };
+  const seniRpp = validateAndNormalizeStructuredRpp({}, seniMeta);
+  const seniLkpd = validateAndNormalizeStructuredLkpd({}, seniRpp);
+  const seniVisible = JSON.stringify({
+    rppStages: seniRpp.pengalamanBelajar,
+    rppObs: seniRpp.observasiFormatif,
+    rppRubrik: seniRpp.asesmen.rubrikKktp,
+    lkpdStages: seniLkpd.tahapanLkpd,
+  }).toLowerCase();
+  assert.equal(seniVisible.includes('kalkulator'), false);
+  assert.equal(seniVisible.includes('mencongak'), false);
+  assert.equal(seniLkpd.tahapanLkpd[4].workspaceBoxLabel, 'Ruang Sketsa / Komposisi & Rancangan Karya');
+
+  // Validate Bahasa Indonesia RPP + LKPD zero calculator/mencongak bias
+  const bhsMeta = { ...sampleMeta, subject: 'BHS. INDONESIA', topic: 'Teks Negosiasi Kontekstual' };
+  const bhsRpp = validateAndNormalizeStructuredRpp({}, bhsMeta);
+  const bhsLkpd = validateAndNormalizeStructuredLkpd({}, bhsRpp);
+  const bhsVisible = JSON.stringify({
+    rppStages: bhsRpp.pengalamanBelajar,
+    rppObs: bhsRpp.observasiFormatif,
+    rppRubrik: bhsRpp.asesmen.rubrikKktp,
+    lkpdStages: bhsLkpd.tahapanLkpd,
+  }).toLowerCase();
+  assert.equal(bhsVisible.includes('kalkulator'), false);
+  assert.equal(bhsVisible.includes('mencongak'), false);
+});
+
+test('Student Reflection Security & Anonymity: blocks Sakit/Izin/Alpa, enforces 7-day window, redacts names, and computes monthly Principal recap', () => {
+  const sampleAttLog = {
+    date: '2026-12-26',
+    students: [
+      { uid: 'stu_hadir', name: 'Budi', status: 'H' },
+      { uid: 'stu_telat', name: 'Siti', status: 'T' },
+      { uid: 'stu_sakit', name: 'Andi', status: 'S' },
+      { uid: 'stu_izin', name: 'Dewi', status: 'I' },
+      { uid: 'stu_alpa', name: 'Riko', status: 'A' },
+    ],
+  };
+
+  // Only Hadir (H) & Terlambat (T) may submit reflections
+  assert.equal(isStudentPresentInAttendanceRecord(sampleAttLog, 'stu_hadir'), true);
+  assert.equal(isStudentPresentInAttendanceRecord(sampleAttLog, 'stu_telat'), true);
+  assert.equal(isStudentPresentInAttendanceRecord(sampleAttLog, 'stu_sakit'), false);
+  assert.equal(isStudentPresentInAttendanceRecord(sampleAttLog, 'stu_izin'), false);
+  assert.equal(isStudentPresentInAttendanceRecord(sampleAttLog, 'stu_alpa'), false);
+  assert.equal(isStudentPresentInAttendanceRecord(sampleAttLog, 'stu_outsider'), false);
+
+  // 7-day reflection window check
+  const nowDec26 = Date.parse('2026-12-26T12:00:00Z');
+  assert.equal(isWithinReflectionWindow('2026-12-26', nowDec26, 7), true);
+  assert.equal(isWithinReflectionWindow('2026-12-20', nowDec26, 7), true);
+  assert.equal(isWithinReflectionWindow('2026-12-10', nowDec26, 7), false);
+
+  // Strict server-side anonymization strips studentId, studentName, and hashes docId
+  const redacted = anonymizeLessonReflectionForReader('att_01_stu_hadir', {
+    attendanceLogId: 'att_01',
+    studentId: 'stu_hadir',
+    studentName: 'Budi Santoso',
+    isAnonymous: false,
+    understanding: 4,
+    satisfactionClarity: 4,
+  });
+  assert.equal(redacted.data.studentId, '');
+  assert.equal(redacted.data.studentName, 'Siswa (Anonim)');
+  assert.equal(redacted.data.isAnonymous, true);
+  assert.equal(redacted.id.includes('stu_hadir'), false);
+  assert.ok(redacted.id.startsWith('anon_'));
+
+  // Session & Monthly Principal summary with Minimum Sample Guard (>= 3 responses)
+  const makeRef = (
+    id: string,
+    teacherId: string,
+    teacherName: string,
+    clarity: 1 | 2 | 3 | 4,
+    atmo: 1 | 2 | 3 | 4,
+    rel: 1 | 2 | 3 | 4,
+    und: 1 | 2 | 3 | 4
+  ): LessonReflection => ({
+    id,
+    tenantId: 't1',
+    attendanceLogId: `att_${teacherId}`,
+    date: '2026-12-26',
+    className: 'X',
+    subject: 'MATEMATIKA',
+    teacherId,
+    teacherName,
+    studentId: '',
+    studentName: 'Siswa (Anonim)',
+    isAnonymous: true,
+    understanding: und,
+    satisfactionClarity: clarity,
+    satisfactionAtmosphere: atmo,
+    satisfactionRelevance: rel,
+    pace: 'menyenangkan',
+    createdAt: 1,
+    updatedAt: 1,
+  });
+
+  const refs: LessonReflection[] = [
+    makeRef('a1', 't_a', 'Bu Ririn', 4, 4, 4, 4), // 100%
+    makeRef('a2', 't_a', 'Bu Ririn', 4, 3, 4, 3), // 92%
+    makeRef('a3', 't_a', 'Bu Ririn', 3, 4, 3, 4), // 83%
+    makeRef('b1', 't_b', 'Pak Budi', 2, 2, 2, 2), // 50%, only 1 response -> insufficient_sample
+  ];
+
+  const bySession = summarizeReflectionsBySession(refs);
+  assert.equal(bySession.length, 2);
+  const ririnSess = bySession.find((s) => s.attendanceLogId === 'att_t_a')!;
+  assert.equal(ririnSess.responseCount, 3);
+  assert.equal(ririnSess.avgSatisfactionPercent, 92);
+
+  const monthly = summarizeMonthlyTeacherSatisfaction(refs, '2026-12');
+  assert.equal(monthly.totalResponses, 4);
+  const ririnRow = monthly.rows.find((r) => r.teacherId === 't_a')!;
+  const budiRow = monthly.rows.find((r) => r.teacherId === 't_b')!;
+  assert.equal(ririnRow.hasEnoughSample, true);
+  assert.equal(ririnRow.status, 'sangat_baik');
+  assert.equal(budiRow.hasEnoughSample, false);
+  assert.equal(budiRow.status, 'insufficient_sample');
+});
+
+test('6-Rule AI Qualitative Reflection Summary Engine: noise filter, self-name scrubbing, duplicate grouping, deterministic fallback & coaching prompt', () => {
+  // Noise filter drops '-', 'tidak ada', 'aman', 'ok'
+  assert.equal(isMeaningfulReflectionNote('-'), false);
+  assert.equal(isMeaningfulReflectionNote('Tidak ada'), false);
+  assert.equal(isMeaningfulReflectionNote('aman kok'), false);
+  assert.equal(isMeaningfulReflectionNote('Perbanyak contoh soal latihan'), true);
+
+  // Duplicate grouping collapses identical suggestions case-insensitively
+  const grouped = groupAnonymousNotes([
+    'Perbanyak contoh soal',
+    'perbanyak contoh soal!',
+    'tidak ada',
+    'Suara sedikit diperjelas di belakang',
+  ]);
+  assert.equal(grouped.length, 2);
+  assert.equal(grouped[0].count, 2);
+
+  // Zero-identity sanitizer scrubs accidental self-names & NISN and computes stable contentHash
+  const refs: Partial<LessonReflection>[] = [
+    {
+      studentId: 'stu_1',
+      studentName: 'Budi',
+      easiestPartNote: 'Contoh gambar segitiga sangat mudah dipahami',
+      confusionNote: 'Nama saya Budi, NISN 0012345678, agak cepat di bagian soal cerita',
+      nextMeetingSuggestion: 'Perbanyak contoh soal bertahap',
+      helpfulMethodTags: ['diskusi_kelompok', 'latihan_lkpd'],
+      barrierTags: ['terlalu_cepat'],
+    },
+    {
+      studentId: 'stu_2',
+      studentName: 'Siti',
+      easiestPartNote: 'Diskusi kelompok membuat lebih paham',
+      confusionNote: 'Agak cepat di bagian soal cerita',
+      nextMeetingSuggestion: 'perbanyak contoh soal bertahap',
+      helpfulMethodTags: ['diskusi_kelompok'],
+      barrierTags: ['terlalu_cepat', 'kurang_contoh'],
+    },
+  ];
+
+  const pool = sanitizeAndShuffleQualitativePool(refs, 't1:att_1');
+  assert.equal(pool.totalMeaningfulNotes, 6);
+  assert.ok(pool.contentHash.length === 24);
+  assert.equal(pool.confusionNotes.some((n) => /Budi|0012345678/i.test(n)), false);
+  assert.equal(pool.topMethods[0].label, 'Diskusi Kelompok');
+  assert.equal(pool.topMethods[0].count, 2);
+
+  // Coaching prompt includes all 6 mandatory rules and zero student names
+  const prompt = buildQualitativeReflectionSummaryPrompt(pool, {
+    scope: 'monthly_principal',
+    subjectLabel: 'MATEMATIKA',
+    classLabel: 'X',
+    periodLabel: 'Bulan 2026-12',
+    avgSatisfactionPercent: 86,
+    avgUnderstandingPercent: 82,
+  });
+  assert.equal(prompt.includes('Budi'), false);
+  assert.equal(prompt.includes('Siti'), false);
+  assert.ok(prompt.includes('ANONIMITAS MUTLAK'));
+  assert.ok(prompt.includes('NADA COACHING KONSTRUKTIF'));
+  assert.ok(prompt.includes('ANTI-HALUSINASI'));
+
+  // Graceful deterministic fallback produces valid structured output
+  const fallback = buildDeterministicFallbackSummary(pool, 'monthly_principal');
+  assert.equal(fallback.source, 'deterministic_fallback');
+  assert.ok(fallback.kekuatanHariIni.length >= 1);
+  assert.ok(fallback.kendalaUtama.length >= 1);
+  assert.ok(fallback.aksiPertemuanBerikutnya.length >= 1);
+  assert.ok(Boolean(fallback.sorotanPembinaan));
+});
+
+test('Security Hardening: upload allowlist, delete IDOR guard, path sanitization, and rich HTML XSS sanitizer', () => {
+  // Upload extension allowlist
+  assert.equal(isUploadExtensionAllowed('kk_siswa.jpg', false, 'students/u1/kk.jpg').ok, true);
+  assert.equal(isUploadExtensionAllowed('tugas.pdf', false, 'lms/u1/tugas.pdf').ok, true);
+  assert.equal(isUploadExtensionAllowed('shell.php', true, 'teacher-docs/t1/shell.php').ok, false);
+  assert.equal(isUploadExtensionAllowed('evil.js', true, 'teacher-docs/t1/evil.js').ok, false);
+  assert.equal(isUploadExtensionAllowed('xss.svg', false, 'students/u1/xss.svg').ok, false);
+  // HTML allowed ONLY for teachers/staff inside teacher-docs/ or legal-docs/, NEVER for students
+  assert.equal(
+    isUploadExtensionAllowed('RPP_Bab1.html', true, 'teacher-docs/t1/uid_guru/RPP_Bab1.html').ok,
+    true
+  );
+  assert.equal(
+    isUploadExtensionAllowed('phish.html', false, 'teacher-docs/t1/uid_siswa/phish.html').ok,
+    false
+  );
+  assert.equal(
+    isUploadExtensionAllowed('phish.html', true, 'public-uploads/phish.html').ok,
+    false
+  );
+
+  // Path traversal sanitization
+  assert.equal(sanitizeRelativeStoragePath('../../etc/passwd'), 'etc/passwd');
+
+  // Delete IDOR protection
+  assert.equal(canUserDeleteStoragePath('teacher-docs/t1/guru_1/rpp.html', 'siswa_9', false), false);
+  assert.equal(canUserDeleteStoragePath('school-logos/logo.png', 'siswa_9', false), false);
+  assert.equal(canUserDeleteStoragePath('teacher-docs/t1/guru_1/rpp.html', 'guru_1', false), true);
+  assert.equal(canUserDeleteStoragePath('school-logos/logo.png', 'admin_1', true), true);
+
+  // Rich HTML XSS sanitizer
+  const dirty =
+    '<p>Halo <strong>SMA</strong></p><script>alert(1)</script><img src="/uploads/a.jpg" onerror="alert(2)"><a href="javascript:alert(3)">Klik</a><iframe src="https://evil.test"></iframe>';
+  const clean = sanitizeRichHtml(dirty);
+  assert.equal(clean.includes('<script'), false);
+  assert.equal(clean.includes('onerror'), false);
+  assert.equal(clean.includes('javascript:'), false);
+  assert.equal(clean.includes('<iframe'), false);
+  assert.ok(clean.includes('<strong>SMA</strong>'));
 });

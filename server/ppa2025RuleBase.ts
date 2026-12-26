@@ -30,6 +30,10 @@ export type SubjectDisciplineId =
   | 'kimia'
   | 'biologi'
   | 'bahasa'
+  | 'seni_prakarya'
+  | 'pjok'
+  | 'agama_pancasila'
+  | 'informatika'
   | 'ips_humaniora';
 
 export interface PedagogicalModelSpec {
@@ -249,13 +253,18 @@ export interface SubjectDisciplineProfile {
   label: string;
   isStemFormula: boolean;
   stage4NameOverride: string;
+  abstractionNoun: string;
+  stage4ToolNote: string;
+  workspaceBoxLabel: string;
+  transferPatternExample: string;
   bbl01AdaptedRule: string;
   disciplinePromptRules: string;
 }
 
 /**
  * Resolves the exact pedagogical & notational discipline for any Indonesian school subject
- * (including abbreviated school names like "MAT WAJIB", "MAT. LANJUT", "BHS.INGGRIS", "SENBUD", "PAI").
+ * (including abbreviated school names like "MAT WAJIB", "MAT. LANJUT", "BHS.INGGRIS", "SENBUD", "PAI", "PJOK", "PKWU").
+ * Grounded directly in official BSKAP 046/2025 subject elements & PPA Revisi 2025.
  */
 export function resolveSubjectDiscipline(subject: string): SubjectDisciplineProfile {
   const s = String(subject || '').toLowerCase();
@@ -266,11 +275,16 @@ export function resolveSubjectDiscipline(subject: string): SubjectDisciplineProf
       label: 'Matematika',
       isStemFormula: true,
       stage4NameOverride: 'Mencongak / Rapid Intuition & Estimasi Matematis',
+      abstractionNoun: 'konsep, istilah teknis, dan rumus formal',
+      stage4ToolNote: 'tanpa kalkulator dan tanpa coretan panjang',
+      workspaceBoxLabel: 'Ruang Perhitungan / Sketsa',
+      transferPatternExample:
+        'memutar orientasi bangun/grafik atau mengubah titik sudut acuan agar siswa membuktikan paham definisi, bukan hafal posisi gambar',
       bbl01AdaptedRule:
         'DILARANG mengenalkan rumus atau simbol abstrak sebelum Tahap Konkret (Bagian B) selesai.',
-      disciplinePromptRules: `ADAPTOR DISIPLIN ILMU — MATEMATIKA:
+      disciplinePromptRules: `ADAPTOR DISIPLIN ILMU — MATEMATIKA (BSKAP 046/2025 IV.1–IV.2):
 - Kebijakan Alat Bantu: DILARANG menggunakan kalkulator pada Bagian D (Tantangan 60 Detik) agar intuisi angka & estimasi terlatih. Penggunaan GeoGebra/Desmos/simulasi grafik diperbolehkan pada Bagian B (Eksplorasi Konkret) atau Bagian E (verifikasi Misi Dunia Nyata) jika sarana kelas mendukung.
-- Visualisasi Grafik & Geometri: Sertakan panduan sketsa grafik/bangun datar/ruang bila relevan (menggunakan blok [VISUAL_SPEC] bila membutuhkan grafik presisi, bukan ASCII rusak).
+- Visualisasi Grafik & Geometri: Sertakan panduan sketsa grafik/bangun datar/ruang bila relevan (menggunakan blok [VISUAL_SPEC] atau SVG vektor bersih, bukan ASCII rusak).
 - Operator Baku: WAJIB pakai perintah baku agar tercetak tegak: \`\\sin\`, \`\\cos\`, \`\\tan\`, \`\\log\`, \`\\ln\`, \`\\lim\`, \`\\det\`, \`\\bmod\`. Jangan menulis \`sin x\` mentah di math mode.
 - Koordinat & Himpunan: Jika memuat desimal koma, pisahkan koordinat/interval dengan titik koma: \`$(0{,}5;\\ 1{,}2)$\`. Gunakan \`\\mathbb{R}\`, \`\\mathbb{Z}\`, \`\\in\`, \`\\notin\`, \`\\cup\`, \`\\cap\`.
 - Sistem Persamaan & Matriks: Gunakan environment \`cases\` / \`aligned\` di dalam \`$$...$$\` untuk sistem persamaan/fungsi sepotong-sepotong, serta \`pmatrix\`/\`bmatrix\`/\`vmatrix\` untuk matriks (dilarang menggambar matriks dengan spasi manual).
@@ -284,14 +298,19 @@ export function resolveSubjectDiscipline(subject: string): SubjectDisciplineProf
       label: 'Fisika',
       isStemFormula: true,
       stage4NameOverride: 'Rapid Intuition Proporsi, Satuan & Estimasi Fisis',
+      abstractionNoun: 'hukum fisis, analisis dimensi, dan persamaan matematis',
+      stage4ToolNote: 'tanpa kalkulator (fokus estimasi proporsi & satuan)',
+      workspaceBoxLabel: 'Ruang Perhitungan / Sketsa Diagram Benda Bebas',
+      transferPatternExample:
+        'mengubah sudut kemiringan bidang, arah gaya, atau menggandakan salah satu variabel fisis untuk menguji intuisi proporsi',
       bbl01AdaptedRule:
         'DILARANG mengenalkan rumus matematis sebelum konsep fisis konkret & arah fenomena dipahami di Bagian B.',
-      disciplinePromptRules: `ADAPTOR DISIPLIN ILMU — FISIKA:
+      disciplinePromptRules: `ADAPTOR DISIPLIN ILMU — FISIKA (BSKAP 046/2025 VIII):
 - Satuan SI & Spasi Tegak: Satuan SI WAJIB tercetak tegak dengan \`\\mathrm{...}\` dan spasi dari angka. BENAR: \`$v = 10\\ \\mathrm{m/s}$\`, \`$F = 25\\ \\mathrm{N}$\` | SALAH: \`$v = 10 m/s$\`.
 - Suhu & Sudut: Gunakan \`$30^\\circ$\` (sudut) dan \`$25^\\circ\\mathrm{C}$\` (Celcius). Kelvin TANPA simbol derajat: \`$298\\ \\mathrm{K}$\`.
 - Konsistensi Vektor: Gunakan SATU notasi vektor konsisten di seluruh dokumen (default kurikulum Indonesia: \`\\vec{F}\`, \`\\vec{v}\`, \`\\vec{a}\`; jangan mencampur \`\\vec{F}\` dan \`\\mathbf{F}\`).
 - Analisis Dimensi, Angka Penting & Ketidakpastian: Terapkan analisis dimensi saat penurunan rumus di Bagian C; pertahankan nol signifikan angka penting (mis. \`$2{,}50\\ \\mathrm{s}$\`); tulis notasi ilmiah baku \`$3{,}0 \\times 10^8\\ \\mathrm{m/s}$\` (jangan pakai \`3e8\`); tulis ketidakpastian \`$(12{,}4 \\pm 0{,}2)\\ \\mathrm{cm}$\`.
-- Diagram Benda Bebas (FBD) & Rangkaian: DILARANG menggambar vektor 2D/FBD/rangkaian/sinar optik dengan ASCII rusak — wajib tuliskan blok \`[VISUAL_SPEC]\` (tipe diagram, label gaya/komponen wajib) serta ruang sketsa siswa di LKPD Bagian B.
+- Diagram Benda Bebas (FBD) & Rangkaian: DILARANG menggambar vektor 2D/FBD/rangkaian/sinar optik dengan ASCII rusak — wajib tuliskan blok \`[VISUAL_SPEC]\` atau SVG vektor bersih serta ruang sketsa siswa di LKPD Bagian B.
 - Analisis Galat (*Error Analysis*): Khusus eksperimen/praktikum, sertakan pertanyaan analisis sumber galat sistematis/acak di Bagian E.`,
     };
   }
@@ -302,9 +321,14 @@ export function resolveSubjectDiscipline(subject: string): SubjectDisciplineProf
       label: 'Kimia',
       isStemFormula: true,
       stage4NameOverride: 'Rapid Intuition Stoikiometri, Muatan & Sifat Zat',
+      abstractionNoun: 'rumus kimia, persamaan reaksi setara, dan prinsip stoikiometri',
+      stage4ToolNote: 'tanpa kalkulator (fokus perbandingan mol, muatan & sifat zat)',
+      workspaceBoxLabel: 'Ruang Persamaan Reaksi / Sketsa Partikel',
+      transferPatternExample:
+        'mengubah wujud zat, konsentrasi pereaksi, atau suhu sistem untuk memprediksi pergeseran reaksi/sifat zat',
       bbl01AdaptedRule:
         'DILARANG langsung melompat ke persamaan reaksi simbolik sebelum fenomena Makroskopis & model Submikroskopis/Partikel diamati di Bagian B (Segitiga Johnstone).',
-      disciplinePromptRules: `ADAPTOR DISIPLIN ILMU — KIMIA (SEGITIGA JOHNSTONE + IUPAC + K3):
+      disciplinePromptRules: `ADAPTOR DISIPLIN ILMU — KIMIA (BSKAP 046/2025 IX • SEGITIGA JOHNSTONE + IUPAC + K3):
 - Jembatan Segitiga Johnstone (WAJIB):
   * Bagian B (Eksplorasi Konkret): mulai dari level **Makroskopis** (fenomena teramati: warna, gas, endapan, suhu, pH) lalu jembatani ke level **Submikroskopis** (gambaran gerak/tumbukan/ikatan partikel/ion/molekul).
   * Bagian C (Temukan Polanya): baru masuk ke level **Simbolik** (rumus kimia, persamaan reaksi setara, perhitungan mol/konsentrasi).
@@ -315,7 +339,7 @@ export function resolveSubjectDiscipline(subject: string): SubjectDisciplineProf
   * Muatan Ion IUPAC (angka DULU baru tanda): BENAR \`$\\mathrm{Fe^{3+}}$\`, \`$\\mathrm{SO_4^{2-}}$\` | SALAH \`$\\mathrm{Fe^{+3}}$\`, \`$\\mathrm{SO_4^{-2}}$\`.
   * Termokimia & Elektrokimia: \`$\\Delta H^\\circ = -285{,}8\\ \\mathrm{kJ/mol}$\`, \`$E^\\circ_{\\mathrm{sel}} = +1{,}10\\ \\mathrm{V}$\`.
 - Keselamatan Kerja Laboratorium (K3): Wajib cantumkan pengingat APD (jas lab, sarung tangan, kacamata pelindung), kewaspadaan bahan korosif/mudah terbakar, dan tata cara pembuangan limbah bila melibatkan praktikum/eksperimen.
-- Struktur Lewis / Benzena / Isomer: DILARANG menggambar pakai ASCII — wajib gunakan blok \`[VISUAL_SPEC]\`.`,
+- Struktur Lewis / Benzena / Isomer: DILARANG menggambar pakai ASCII — wajib gunakan blok \`[VISUAL_SPEC]\` atau SVG bersih.`,
     };
   }
 
@@ -325,19 +349,24 @@ export function resolveSubjectDiscipline(subject: string): SubjectDisciplineProf
       label: 'Biologi',
       isStemFormula: true,
       stage4NameOverride: 'Rapid Association & Identifikasi Cepat Struktur–Fungsi',
+      abstractionNoun: 'istilah ilmiah, hubungan struktur–fungsi, dan mekanisme biologis',
+      stage4ToolNote: 'secara spontan/lisan tanpa membuka catatan (Rapid Association)',
+      workspaceBoxLabel: 'Ruang Sketsa / Diagram Alir Mekanisme',
+      transferPatternExample:
+        'mengubah satu komponen organel/spesies/faktor lingkungan lalu memprediksi dampak berantai pada sistem hayati',
       bbl01AdaptedRule:
         'ADAPTASI BIOLOGI (BBL_01): DILARANG langsung membombardir istilah Latin, anatomi teknis, atau jalur biokimia rumit di Bagian A–B sebelum siswa mengamati fenomena biologis nyata dan hubungan struktur–fungsi dengan bahasa sehari-hari.',
-      disciplinePromptRules: `ADAPTOR DISIPLIN ILMU — BIOLOGI:
+      disciplinePromptRules: `ADAPTOR DISIPLIN ILMU — BIOLOGI (BSKAP 046/2025 X):
 - Fokus Struktur–Fungsi & Mekanisme: Pada Bagian B, fokuskan pengamatan pada hubungan **struktur–fungsi** organ/sel/ekosistem. Pada Bagian C, gunakan **diagram alir mekanisme biologis** (alur sebab-akibat berurutan) untuk memformalkan proses & istilah ilmiah.
 - Adaptasi Bagian D (Bukan Mencongak Hitung!): Untuk bab non-hitungan, ubah "Tantangan 60 Detik" menjadi **Rapid Association / Identifikasi Cepat** (tebak cepat pasangan struktur→fungsi, organel→peran, atau prediksi cepat dampak gangguan 1 komponen sistem biologis).
 - Nomenklatur Binomial (WAJIB): Tulis nama ilmiah di LUAR \`$...$\` memakai italic Markdown (\`*Genus spesies*\`), huruf pertama genus kapital dan spesies kecil; singkatan \`sp.\`, \`spp.\`, \`var.\`, \`subsp.\` tetap tegak. Contoh: \`*Homo sapiens*\`, \`*Oryza sativa*\`, \`*Bacillus* sp.\`.
 - Genetika & Biologi Molekuler:
   * Generasi pakai subskrip tegak: \`$\\mathrm{P_1}$\`, \`$\\mathrm{F_1}$\`, \`$\\mathrm{F_2}$\`; alel miring (\`*AaBb*\` atau \`$I^A I^B$\`).
-  * **Punnett Square**: WAJIB disajikan dalam format tabel teks/Markdown biasa (BUKAN matriks/array LaTeX) agar mudah dibaca dan diisi siswa.
+  * **Punnett Square**: WAJIB disajikan dalam format tabel observasi/Markdown biasa (BUKAN matriks/array LaTeX) agar mudah dibaca dan diisi siswa.
   * **Sekuens DNA/RNA**: WAJIB gunakan inline code monospace dengan kutip lurus di luar math mode, contoh: \`\\\`5'-AUG-CGA-UAA-3'\\\`\`.
   * Biologi Kuantitatif (Hardy-Weinberg \`$p^2 + 2pq + q^2 = 1$\`, chi-square \`$\\chi^2 = \\sum \\frac{(O - E)^2}{E}$\`, fotosintesis \`$6\\mathrm{CO_2(g)} + 6\\mathrm{H_2O(l)} \\xrightarrow{\\text{cahaya}} \\mathrm{C_6H_{12}O_6(aq)} + 6\\mathrm{O_2(g)}$\`) mengikuti aturan Matematika & Kimia.
 - Etika Penggunaan Spesimen & Keselamatan Hayati: Bila melibatkan pengamatan makhluk hidup/mikroskop/spesimen, wajib cantumkan etika perlakuan organisme, higiene tangan, dan keamanan kaca preparat.
-- Pedigree / Jaring Makanan / Anatomi Sel: DILARANG menggambar pakai ASCII — wajib gunakan blok \`[VISUAL_SPEC]\`.`,
+- Pedigree / Jaring Makanan / Anatomi Sel: DILARANG menggambar pakai ASCII — wajib gunakan blok \`[VISUAL_SPEC]\` atau SVG bersih.`,
     };
   }
 
@@ -347,39 +376,145 @@ export function resolveSubjectDiscipline(subject: string): SubjectDisciplineProf
       label: 'IPA Terpadu',
       isStemFormula: true,
       stage4NameOverride: 'Rapid Intuition & Asosiasi Cepat Konsep IPA',
+      abstractionNoun: 'konsep, prinsip ilmiah, dan persamaan dasar IPA',
+      stage4ToolNote: 'secara cepat tanpa kalkulator maupun membuka catatan',
+      workspaceBoxLabel: 'Ruang Perhitungan / Sketsa Pengamatan',
+      transferPatternExample:
+        'mengubah variabel pengamatan atau konteks fenomena alam untuk menguji pemahaman prinsip sebab-akibat IPA',
       bbl01AdaptedRule:
         'DILARANG mengenalkan rumus maupun istilah ilmiah rumit sebelum pengamatan fenomena konkret di Bagian B selesai.',
-      disciplinePromptRules: `ADAPTOR DISIPLIN ILMU — IPA TERPADU (FISIKA–KIMIA–BIOLOGI):
+      disciplinePromptRules: `ADAPTOR DISIPLIN ILMU — IPA TERPADU (BSKAP 046/2025 VI–VII):
 - Sesuaikan notasi dengan domain topik: satuan SI tegak \`\\mathrm{...}\` untuk Fisika, unsur/fase tegak \`\\mathrm{H_2O(l)}\` & muatan IUPAC \`\\mathrm{SO_4^{2-}}\` untuk Kimia, serta binomial miring \`*Oryza sativa*\` & hubungan struktur–fungsi untuk Biologi.
 - Utamakan keselamatan eksperimen (K3/etika spesimen) serta analisis pengamatan nyata sebelum abstraksi hukum/konsep.
-- Gunakan blok \`[VISUAL_SPEC]\` untuk diagram/rangkaian/anatomi, jangan menggambar dengan ASCII rusak.`,
+- Gunakan blok \`[VISUAL_SPEC]\` atau SVG bersih untuk diagram/rangkaian/anatomi, jangan menggambar dengan ASCII rusak.`,
     };
   }
 
-  if (/(bahasa|bhs|inggris|indonesia|arab|jawa|sastra)/i.test(s)) {
+  if (/(pjok|penjas|jasmani|olahraga)/i.test(s)) {
+    return {
+      id: 'pjok',
+      label: 'PJOK (Pendidikan Jasmani, Olahraga & Kesehatan)',
+      isStemFormula: false,
+      stage4NameOverride: 'Rapid Movement & Tactical Reflex (Cek Cepat Teknik, Aturan & Taktik)',
+      abstractionNoun: 'prinsip biomekanika gerak, teknik dasar, aturan, dan taktik permainan',
+      stage4ToolNote: 'secara spontan/lisan atau peragaan cepat di lapangan tanpa catatan',
+      workspaceBoxLabel: 'Ruang Sketsa Formasi / Catatan Teknik Gerak',
+      transferPatternExample:
+        'mengubah situasi permainan, posisi lawan/rekan, atau kondisi ruang lapangan sehingga siswa memilih teknik/taktik gerak yang tepat secara sadar',
+      bbl01AdaptedRule:
+        'ADAPTASI PJOK (BBL_01): DILARANG memulai kelas dengan ceramah panjang aturan/teori olahraga; mulai dengan pemanasan dinamis, permainan pemantik aman, dan pengalaman gerak konkret (Bagian A–B) sebelum memformalkan prinsip biomekanika/teknik & strategi di Bagian C.',
+      disciplinePromptRules: `ADAPTOR DISIPLIN ILMU — PJOK (BSKAP 046/2025 XXI):
+- Selaraskan dengan 4 Elemen Resmi BSKAP 046/2025 PJOK: **Terampil Bergerak**, **Belajar Melalui Gerak**, **Bergaya Hidup Aktif**, dan **Memilih Hidup yang Menyehatkan**.
+- Keselamatan & Kesiapan Fisik (WAJIB): Sertakan pemanasan dinamis / peregangan di Bagian A, cek keamanan area/alat, dan pendinginan (*cooling down*) di akhir sesi untuk mencegah cedera.
+- DILARANG keras menggunakan istilah "rumus", "mencongak", atau "tanpa kalkulator"! Ganti Bagian C dengan **analisis teknik gerak, aturan main, & strategi**, dan Bagian D dengan **Cek Cepat Taktik / Identifikasi Gerak 60 Detik**.
+- Asesmen Sumatif (Bagian E): WAJIB berbentuk **unjuk kerja gerak / modifikasi permainan / proyek kebugaran nyata** lengkap dengan rubrik observasi performa motorik, sportivitas, kerja sama, dan keselamatan.
+- Diagram SVG di LKPD: Sangat bagus untuk skema lapangan, arah lintasan lari/umpan, atau posisi formasi sederhana (\`viewBox\` bersih); jika tidak diperlukan isi \`null\`.`,
+    };
+  }
+
+  if (/(seni|senbud|musik|rupa|tari|teater|prakarya|pkwu|kerajinan|budi daya|pengolahan|rekayasa)/i.test(s)) {
+    return {
+      id: 'seni_prakarya',
+      label: 'Seni Budaya & Prakarya / Kewirausahaan',
+      isStemFormula: false,
+      stage4NameOverride: 'Rapid Artistic & Craft Intuition (Kepekaan Unsur, Prinsip & Teknik)',
+      abstractionNoun: 'unsur artistik, prinsip komposisi/desain, dan teknik berkarya',
+      stage4ToolNote: 'secara spontan/lisan melalui pengamatan cepat contoh karya tanpa catatan',
+      workspaceBoxLabel: 'Ruang Sketsa / Komposisi & Rancangan Karya',
+      transferPatternExample:
+        'mengubah medium, nuansa emosi, atau target audiens/fungsi karya sehingga siswa membuktikan paham prinsip estetika/desain, bukan meniru mentah contoh',
+      bbl01AdaptedRule:
+        'ADAPTASI SENI & PRAKARYA (BBL_01): DILARANG memulai dengan hafalan teori sejarah/definisi seni yang kaku di Bagian A–B; mulai dengan **Mengalami (Experiencing)** — mengamati/mendengar/merasakan karya nyata & bereksperimen langsung dengan alat/medium — baru memformalkan unsur & prinsip artistik di Bagian C.',
+      disciplinePromptRules: `ADAPTOR DISIPLIN ILMU — SENI BUDAYA & PRAKARYA (BSKAP 046/2025 XVIII.1–XVIII.4 & XIX–XX):
+- Selaraskan dengan Elemen Resmi BSKAP 046/2025:
+  * Seni (Musik/Rupa/Tari/Teater): **Mengalami (Experiencing)** → **Merefleksikan (Reflecting)** → **Berpikir dan Bekerja Artistik** → **Menciptakan (Creating)** → **Berdampak (Impacting)**.
+  * Prakarya/PKWU: **Observasi & Eksplorasi** → **Desain/Perencanaan** → **Produksi** → **Refleksi & Evaluasi**.
+- DILARANG keras menggunakan istilah "rumus", "mencongak", atau "tanpa kalkulator"! Ganti Bagian C dengan **abstraksi unsur/prinsip komposisi/teknik/desain**, dan Bagian D dengan **Kepekaan Unsur & Kritik Cepat 60 Detik**.
+- Asesmen Sumatif (Bagian E): WAJIB berbentuk **penciptaan karya/produk autentik, pertunjukan, atau kurasi kritik karya** yang berdampak bagi lingkungan sekolah/masyarakat, bukan ujian hafalan definisi.
+- Di LKPD, aktifkan \`showCalculationBox: true\` saat siswa perlu ruang sketsa/komposisi/rancangan (akan tercetak otomatis sebagai **"Ruang Sketsa / Komposisi & Rancangan Karya"**).`,
+    };
+  }
+
+  if (/(agama|\bpai\b|aswaja|akidah|aqidah|fikih|fiqih|quran|qur'an|hadis|hadits|pancasila|ppkn|\bpkn\b|budi pekerti)/i.test(s)) {
+    return {
+      id: 'agama_pancasila',
+      label: 'Pendidikan Agama, Budi Pekerti & Pendidikan Pancasila',
+      isStemFormula: false,
+      stage4NameOverride: 'Rapid Value & Case Judgment (Kepekaan Dalil, Norma & Sikap Etis)',
+      abstractionNoun: 'dalil, norma, prinsip nilai, dan landasan hukum/akhlak',
+      stage4ToolNote: 'secara spontan/lisan untuk melatih kepekaan nurani dan ketepatan norma tanpa membuka catatan',
+      workspaceBoxLabel: 'Ruang Refleksi Nilai / Analisis Kasus & Dalil',
+      transferPatternExample:
+        'mengubah konteks dilema sosial/digital/sekolah sehari-hari agar siswa membuktikan mampu menerapkan nilai/dalil/norma secara kontekstual, bukan sekadar hafal teks',
+      bbl01AdaptedRule:
+        'ADAPTASI AGAMA & PANCASILA (BBL_01): DILARANG memulai dengan ceramah normatif/hafalan pasal atau dalil secara kering di Bagian A–B; mulai dari kisah nyata, fenomena sosial/keagamaan, atau dilema keseharian siswa, baru kaitkan ke dalil/norma/pasal utama di Bagian C.',
+      disciplinePromptRules: `ADAPTOR DISIPLIN ILMU — PENDIDIKAN AGAMA & PENDIDIKAN PANCASILA (BSKAP 046/2025 I.1–I.6 & II):
+- Selaraskan dengan Elemen Resmi BSKAP 046/2025:
+  * PAI & Budi Pekerti: **Al-Qur'an Hadis**, **Akidah**, **Akhlak**, **Fikih**, **Sejarah Peradaban Islam** (termasuk muatan Aswaja/Ke-NU-an bila relevan dengan identitas sekolah).
+  * Pendidikan Pancasila: **Pancasila**, **UUD NRI Tahun 1945**, **Bhinneka Tunggal Ika**, **NKRI**.
+- DILARANG keras menggunakan istilah "rumus", "mencongak", atau "tanpa kalkulator"! Fokus pada **penalaran moral, pemahaman makna dalil/norma, moderasi beragama, toleransi, dan aksi nyata kebajikan**.
+- Pada Bagian E (Misi Dunia Nyata): sajikan dilema etis/kasus aktual (media sosial, pergaulan, kewarganegaraan, ibadah kontekstual) yang menuntut keputusan berlandaskan dalil/norma + aksi nyata + Refleksi 1 Kalimat yang menyentuh kesadaran batin.`,
+    };
+  }
+
+  if (/(informatika|\btik\b|koding|coding|kecerdasan artifisial|komputer|pemrograman)/i.test(s)) {
+    return {
+      id: 'informatika',
+      label: 'Informatika, Koding & Kecerdasan Artifisial',
+      isStemFormula: false,
+      stage4NameOverride: 'Rapid Computational Thinking (Tebak Output, Tracing & Deteksi Bug Cepat)',
+      abstractionNoun: 'pola algoritmik, struktur data, dan prinsip berpikir komputasional',
+      stage4ToolNote: 'secara cepat tanpa menjalankan komputer (mental tracing / unplugged)',
+      workspaceBoxLabel: 'Ruang Algoritma / Flowchart & Pseudocode',
+      transferPatternExample:
+        'mengubah kondisi input batas (edge case) atau urutan instruksi untuk menguji pemahaman logika algoritma, bukan hafalan sintaks',
+      bbl01AdaptedRule:
+        'ADAPTASI INFORMATIKA (BBL_01): DILARANG langsung menjejali sintaks kode rumit di Bagian A–B; mulai dengan simulasi *unplugged* / dekomposisi masalah nyata sehari-hari dulu, baru abstraksikan menjadi algoritma/flowchart/kode di Bagian C.',
+      disciplinePromptRules: `ADAPTOR DISIPLIN ILMU — INFORMATIKA & KODING/KA (BSKAP 046/2025 XI & XXVIII):
+- Selaraskan dengan Elemen Resmi BSKAP 046/2025: **Berpikir Komputasional**, **Literasi Digital**, **Algoritma Pemrograman**, **Analisis Data**, serta **Literasi & Etika Kecerdasan Artifisial**.
+- Penulisan Kode/Pseudocode: Gunakan inline code monospace (\`if x > 0\`) untuk potongan sintaks, dan gunakan tabel pelacakan (*trace table*) pada \`observationTable\` atau diagram alir SVG bersih pada \`diagramSvg\`.
+- Bagian D (*Tantangan 60 Detik*): fokus pada *mental tracing* (tebak output cepat, identifikasi *logic bug*, atau keputusan etika digital) tanpa kalkulator/komputer.
+- Sertakan aspek **etika digital, keamanan data, dan tanggung jawab penggunaan AI** pada konteks Misi Dunia Nyata (Bagian E).`,
+    };
+  }
+
+  if (/(bahasa|bhs|inggris|indonesia|arab|jawa|jepang|jerman|korea|mandarin|prancis|sastra)/i.test(s)) {
     return {
       id: 'bahasa',
       label: 'Bahasa & Sastra',
       isStemFormula: false,
-      stage4NameOverride: 'Rapid Language Reflex (Kepekaan Diksi, Struktur & Makna)',
+      stage4NameOverride: 'Rapid Language Reflex (Kepekaan Diksi, Struktur Teks & Makna)',
+      abstractionNoun: 'pola struktur teks, ciri kebahasaan, dan kaidah komunikasi',
+      stage4ToolNote: 'secara spontan/lisan tanpa membuka catatan (fokus kepekaan bahasa)',
+      workspaceBoxLabel: 'Ruang Draf / Kerangka Tulisan',
+      transferPatternExample:
+        'mengubah audiens, tujuan komunikasi, atau sudut pandang teks sehingga siswa membuktikan mampu menyesuaikan register bahasa dan struktur teks secara sadar',
       bbl01AdaptedRule:
         'ADAPTASI BAHASA (BBL_01): DILARANG memulai dengan definisi teori tata bahasa yang kaku di Bagian A–B; mulai dari konteks komunikasi nyata & teks model autentik dulu, baru abstraksi struktur teks dan kaidah kebahasaan di Bagian C.',
-      disciplinePromptRules: `ADAPTOR DISIPLIN ILMU — BAHASA & SASTRA:
-- JANGAN menggunakan istilah "rumus" atau "mencongak hitung". Ganti dengan "pola struktur teks / kaidah kebahasaan" (Bagian C) dan "Latihan Refleks Kebahasaan / Kepekaan Diksi 60 Detik" (Bagian D).
-- Selaraskan dengan alur teks autentik (BKOF → MOT → konstruksi terbimbing → produksi teks nyata di Bagian E) sesuai PPA 2025 Hal. 11.`,
+      disciplinePromptRules: `ADAPTOR DISIPLIN ILMU — BAHASA & SASTRA (BSKAP 046/2025 III, V, XXII–XXVII):
+- Selaraskan dengan Elemen Resmi BSKAP 046/2025: **Menyimak**, **Membaca dan Memirsa**, **Berbicara dan Mempresentasikan**, dan **Menulis**.
+- DILARANG keras menggunakan istilah "rumus", "mencongak", atau "tanpa kalkulator"! Ganti dengan **"pola struktur teks / kaidah kebahasaan"** (Bagian C) dan **"Refleks Kebahasaan & Kepekaan Diksi 60 Detik"** (Bagian D).
+- Selaraskan dengan alur teks autentik (BKOF → MOT → konstruksi terbimbing → produksi/penyuntingan teks nyata di Bagian E) sesuai PPA 2025 Hal. 11.
+- Pada LKPD, isi \`"diagramSvg": null\` kecuali memang membutuhkan peta pikiran/alur cerita visual; gunakan \`observationTable\` untuk pembedahan struktur paragraf & ciri kebahasaan teks model.`,
     };
   }
 
   return {
     id: 'ips_humaniora',
-    label: 'IPS, Humaniora, Agama, Seni & Keterampilan',
+    label: 'IPS & Humaniora (Sejarah, Geografi, Ekonomi, Sosiologi, Antropologi)',
     isStemFormula: false,
-    stage4NameOverride: 'Rapid Concept Recall & Intuisi Kritis/Nilai',
+    stage4NameOverride: 'Rapid Concept & Critical Intuition (Keterkaitan Sebab–Akibat & Konsep)',
+    abstractionNoun: 'konsep kunci, teori sosial, dan pola hubungan sebab–akibat',
+    stage4ToolNote: 'secara spontan/lisan tanpa membuka catatan (fokus logika sebab–akibat)',
+    workspaceBoxLabel: 'Ruang Analisis / Peta Konsep & Argumen',
+    transferPatternExample:
+      'mengubah konteks wilayah, periode sejarah, atau kondisi sosial-ekonomi agar siswa membuktikan paham pola sebab–akibat, bukan hafal tanggal/definisi',
     bbl01AdaptedRule:
-      'ADAPTASI NON-EKSAKTA (BBL_01): DILARANG langsung menjejali hafalan definisi/teori/istilah abstrak di Bagian A–B; mulai dari fenomena kehidupan nyata, kasus lokal, karya, atau pengalaman konkret dulu, baru abstraksi konsep/teori/dalil/prinsip di Bagian C.',
-    disciplinePromptRules: `ADAPTOR DISIPLIN ILMU — IPS / HUMANIORA / AGAMA / SENI / PJOK / INFORMATIKA:
-- JANGAN memaksakan kata "rumus" atau "mencongak aritmetika" jika materi tidak bersifat hitungan. Gunakan istilah "prinsip/konsep kunci/dalil/prosedur" pada Bagian C dan "Rapid Concept Recall / Cek Intuisi Konsep & Nilai 60 Detik" pada Bagian D.
-- Jika materi memiliki data kuantitatif (mis. elastisitas Ekonomi, skala peta Geografi, kompleksitas Informatika), terapkan penulisan angka & rumus LaTeX yang bersih.`,
+      'ADAPTASI IPS & HUMANIORA (BBL_01): DILARANG langsung menjejali hafalan definisi/teori/tahun di Bagian A–B; mulai dari fenomena sosial nyata, kasus lokal/aktual, peta/data, atau sumber primer dulu, baru abstraksi konsep/teori di Bagian C.',
+    disciplinePromptRules: `ADAPTOR DISIPLIN ILMU — IPS & HUMANIORA (BSKAP 046/2025 XII–XVII):
+- Selaraskan dengan 2 Elemen Resmi BSKAP 046/2025 IPS (Sejarah, Geografi, Ekonomi, Sosiologi, Antropologi): **Pemahaman Konsep** dan **Keterampilan Proses** (mengamati, menanya, mengumpulkan informasi, mengorganisasikan, menarik kesimpulan, mengomunikasikan, merefleksikan).
+- DILARANG keras menggunakan istilah "mencongak" atau "tanpa kalkulator" (kecuali bila topik khusus hitung Ekonomi/Geografi kuantitatif). Gunakan istilah **"konsep kunci / pola sebab–akibat / prinsip sosial"** pada Bagian C dan **"Cek Intuisi Konsep & Sebab–Akibat 60 Detik"** pada Bagian D.
+- Jika materi Ekonomi/Geografi memuat data kuantitatif (mis. kurva permintaan, elastisitas, indeks harga, skala peta), terapkan penulisan angka/rumus bersih dan boleh menyertakan diagram kurva SVG rapi pada LKPD.`,
   };
 }
 
@@ -476,7 +611,15 @@ export function buildPpa2025ProtaPromesRuleBlock(subject: string, phase: string)
           ? 'Khusus Fisika: urutkan prasyarat besaran/satuan & kinematika sebelum dinamika/energi lanjutan; gunakan satuan SI baku.'
           : discipline.id === 'matematika'
             ? 'Khusus Matematika: jaga ketat urutan prasyarat hierarkis (konsep fondasi lebih dulu sebelum bab lanjutan yang bergantung padanya); hindari simbol LaTeX rusak pada teks TP.'
-            : `Khusus ${discipline.label}: rumuskan TP kontekstual, komunikatif, dan autentik sesuai karakteristik disiplin ilmu tanpa memaksakan istilah rumus/hitungan.`;
+            : discipline.id === 'pjok'
+              ? 'Khusus PJOK (BSKAP XXI): urutkan dari keterampilan gerak dasar & keselamatan menuju variasi kombinasi gerak, taktik permainan, dan gaya hidup aktif/sehat; jangan memaksakan istilah rumus/hitungan.'
+              : discipline.id === 'seni_prakarya'
+                ? 'Khusus Seni & Prakarya (BSKAP XVIII–XX): urutkan dari apresiasi/mengalami karya & eksplorasi unsur/medium menuju perancangan, penciptaan karya/produk, dan refleksi dampak; jangan memaksakan istilah rumus/hitungan.'
+                : discipline.id === 'agama_pancasila'
+                  ? 'Khusus Agama & Pendidikan Pancasila (BSKAP I–II): tekankan keseimbangan pemahaman dalil/norma, penalaran moral, moderasi, dan praktik karakter/kewarganegaraan nyata tanpa memaksakan istilah rumus/hitungan.'
+                  : discipline.id === 'informatika'
+                    ? 'Khusus Informatika & Koding/KA (BSKAP XI & XXVIII): urutkan dari berpikir komputasional & literasi digital menuju algoritma, analisis data, dan etika pemanfaatan KA.'
+                    : `Khusus ${discipline.label}: rumuskan TP kontekstual, komunikatif, dan autentik sesuai karakteristik disiplin ilmu tanpa memaksakan istilah rumus/hitungan.`;
 
   return `ATURAN PERUMUSAN TP & PENGURUTAN ATP RESMI (PPA BSKAP REVISI 2025 HAL. 21–24):
 1. DUA KOMPONEN WAJIB TP (PPA 2025 Hal. 21): Setiap deskripsi TP WAJIB memuat (a) Kompetensi dengan kata kerja operasional (KKO) terukur berbasis Taksonomi SOLO (Multistruktural → Relasional → Abstrak yang Diperluas: menganalisis, memodelkan, menerapkan, membandingkan, merancang, mengevaluasi — HINDARI kata pasif seperti "mengetahui" atau "mengerti") + (b) Lingkup Materi esensial.

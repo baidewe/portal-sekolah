@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Activity,
   RefreshCw,
@@ -11,12 +11,21 @@ import {
   ChevronDown,
   ChevronUp,
   ArrowUpRight,
+  MessageSquareHeart,
+  Sparkles,
 } from 'lucide-react';
 import type {
   PrincipalExecutiveSnapshot,
   ExecutiveHealthStatus,
   ExecutivePriorityAlert,
 } from '../../domains/academic/principalExecutiveAnalytics';
+import {
+  listLessonReflections,
+  summarizeMonthlyTeacherSatisfaction,
+  PRINCIPAL_MIN_SAMPLE_RESPONSES,
+  type LessonReflection,
+  type QualitativeReflectionAiSummaryClient,
+} from '../../domains/student/studentEngagementService';
 import PrincipalExecutiveAiPanel from './PrincipalExecutiveAiPanel';
 
 interface PrincipalExecutiveHealthCardProps {
@@ -106,9 +115,51 @@ export default function PrincipalExecutiveHealthCard({
   onNavigateTab,
 }: PrincipalExecutiveHealthCardProps) {
   const [snapshot, setSnapshot] = useState<PrincipalExecutiveSnapshot | null>(null);
+  const [monthlyReflections, setMonthlyReflections] = useState<LessonReflection[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [expandedDetail, setExpandedDetail] = useState(false);
+  const [monthlyAiMap, setMonthlyAiMap] = useState<
+    Record<string, QualitativeReflectionAiSummaryClient>
+  >({});
+  const [loadingMonthlyAiKey, setLoadingMonthlyAiKey] = useState<string | null>(null);
+  const [openCoachingTeacherKey, setOpenCoachingTeacherKey] = useState<string | null>(null);
+
+  const handleToggleMonthlyCoachingAi = async (row: {
+    teacherKey: string;
+    teacherId: string;
+    teacherName: string;
+  }) => {
+    const cacheKey = `${row.teacherKey}::${monthYm}`;
+    if (openCoachingTeacherKey === cacheKey) {
+      setOpenCoachingTeacherKey(null);
+      return;
+    }
+    setOpenCoachingTeacherKey(cacheKey);
+    if (monthlyAiMap[cacheKey]) return;
+    setLoadingMonthlyAiKey(cacheKey);
+    try {
+      const res = await fetch('/api/ai/teacher/summarize-monthly-teacher-reflections', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          tenantId,
+          teacherId: row.teacherId,
+          teacherName: row.teacherName,
+          monthYm,
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success && json?.summary) {
+        setMonthlyAiMap((prev) => ({ ...prev, [cacheKey]: json.summary }));
+      }
+    } catch {
+      // ignore
+    } finally {
+      setLoadingMonthlyAiKey(null);
+    }
+  };
 
   const loadSnapshot = useCallback(async () => {
     setLoading(true);
@@ -117,20 +168,29 @@ export default function PrincipalExecutiveHealthCard({
       const qs = new URLSearchParams();
       if (tenantId) qs.set('tenantId', tenantId);
       if (monthYm) qs.set('month', monthYm);
-      const res = await fetch(`/api/principal/analytics/snapshot?${qs.toString()}`, {
-        credentials: 'include',
-      });
+      const [res, refs] = await Promise.all([
+        fetch(`/api/principal/analytics/snapshot?${qs.toString()}`, {
+          credentials: 'include',
+        }),
+        listLessonReflections(tenantId).catch(() => [] as LessonReflection[]),
+      ]);
       const json = await res.json();
       if (!res.ok || !json?.success || !json?.snapshot) {
         throw new Error(json?.error || 'Gagal memuat ringkasan operasional.');
       }
       setSnapshot(json.snapshot);
+      setMonthlyReflections(refs);
     } catch (err: any) {
       setError(err?.message || 'Gagal memuat ringkasan operasional.');
     } finally {
       setLoading(false);
     }
   }, [tenantId, monthYm]);
+
+  const teacherSatisfactionSummary = useMemo(
+    () => summarizeMonthlyTeacherSatisfaction(monthlyReflections, monthYm),
+    [monthlyReflections, monthYm]
+  );
 
   useEffect(() => {
     loadSnapshot();
@@ -594,6 +654,203 @@ export default function PrincipalExecutiveHealthCard({
                     <p className="text-gray-500">Belum ada mapel di bawah KKTP.</p>
                   )}
                 </div>
+              </div>
+            )}
+          </div>
+
+          {/* Rekap Bulanan Kepuasan & Pemahaman Pembelajaran per Guru (100% Anonim, Terverifikasi Hadir) */}
+          <div className="px-6 py-4 border-t border-gray-100 bg-slate-50/40">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div className="flex items-center gap-2">
+                <MessageSquareHeart className="w-4 h-4 text-indigo-600" />
+                <div>
+                  <h4 className="text-xs font-bold uppercase tracking-wide text-gray-800">
+                    Rekap Bulanan Kepuasan Pembelajaran per Guru ({formatMonthLabel(monthYm)})
+                  </h4>
+                  <p className="text-[11px] text-gray-500">
+                    100% Anonim · Terverifikasi hanya dari siswa Hadir · Bahan supervisi &amp; coaching mutu KBM
+                  </p>
+                </div>
+              </div>
+              {teacherSatisfactionSummary.totalResponses > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 font-bold">
+                    Kepuasan Sekolah: {teacherSatisfactionSummary.schoolAvgSatisfactionPercent}%
+                  </span>
+                  <span className="px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-800 border border-blue-200 font-semibold">
+                    Pemahaman: {teacherSatisfactionSummary.schoolAvgUnderstandingPercent}%
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-white text-gray-600 border border-gray-200">
+                    {teacherSatisfactionSummary.totalResponses} respon · {teacherSatisfactionSummary.totalSessions} sesi
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {teacherSatisfactionSummary.rows.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-gray-200 bg-white px-4 py-4 text-center text-xs text-gray-500">
+                Belum ada refleksi kepuasan siswa masuk pada bulan {formatMonthLabel(monthYm)}.
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-xl border border-gray-200 bg-white">
+                <table className="min-w-full divide-y divide-gray-100 text-xs">
+                  <thead className="bg-gray-50 text-[11px] uppercase text-gray-500">
+                    <tr>
+                      <th className="px-3.5 py-2.5 text-left font-bold">Guru &amp; Mapel</th>
+                      <th className="px-3 py-2.5 text-center font-bold">Sesi / Respon</th>
+                      <th className="px-3 py-2.5 text-center font-bold">Jelas · Suasana · Manfaat</th>
+                      <th className="px-3 py-2.5 text-center font-bold">Pemahaman</th>
+                      <th className="px-3 py-2.5 text-center font-bold">Kepuasan</th>
+                      <th className="px-3.5 py-2.5 text-center font-bold">Status &amp; Coaching AI</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {teacherSatisfactionSummary.rows.map((row) => {
+                      const cacheKey = `${row.teacherKey}::${monthYm}`;
+                      const isCoachingOpen = openCoachingTeacherKey === cacheKey;
+                      const coachingAi = monthlyAiMap[cacheKey];
+                      const isLoadingCoaching = loadingMonthlyAiKey === cacheKey;
+                      const badge =
+                        row.status === 'insufficient_sample'
+                          ? {
+                              label: `Sampel < ${PRINCIPAL_MIN_SAMPLE_RESPONSES}`,
+                              cls: 'bg-slate-100 text-slate-600 border-slate-200',
+                            }
+                          : row.status === 'sangat_baik'
+                            ? {
+                                label: 'Sangat Baik',
+                                cls: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+                              }
+                            : row.status === 'baik'
+                              ? {
+                                  label: 'Baik',
+                                  cls: 'bg-blue-50 text-blue-700 border-blue-200',
+                                }
+                              : {
+                                  label: 'Perlu Coaching',
+                                  cls: 'bg-amber-50 text-amber-800 border-amber-200',
+                                };
+                      return (
+                        <React.Fragment key={row.teacherKey}>
+                          <tr className="hover:bg-gray-50/70">
+                            <td className="px-3.5 py-2.5">
+                              <div className="font-bold text-gray-900">{row.teacherName}</div>
+                              <div className="text-[11px] text-gray-500">
+                                {row.subjects.join(', ') || '-'}
+                                {row.classes.length > 0 ? ` · Kelas ${row.classes.join(', ')}` : ''}
+                              </div>
+                              {(row.topMethodLabel || row.topBarrierLabel) && (
+                                <div className="mt-1 flex flex-wrap gap-1 text-[10px]">
+                                  {row.topMethodLabel && (
+                                    <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-100 font-semibold">
+                                      Unggul: {row.topMethodLabel}
+                                    </span>
+                                  )}
+                                  {row.topBarrierLabel && (
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-100 font-semibold">
+                                      Kendala: {row.topBarrierLabel}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 text-center text-gray-700 font-semibold whitespace-nowrap">
+                              {row.sessionCount} sesi · {row.responseCount} respon
+                            </td>
+                            <td className="px-3 py-2.5 text-center text-[11px] text-gray-600 whitespace-nowrap">
+                              {row.avgClarityPercent}% · {row.avgAtmospherePercent}% · {row.avgRelevancePercent}%
+                            </td>
+                            <td className="px-3 py-2.5 text-center font-bold text-gray-800">
+                              {row.avgUnderstandingPercent}%
+                            </td>
+                            <td className="px-3 py-2.5 text-center font-extrabold text-indigo-700">
+                              {row.avgSatisfactionPercent}%
+                            </td>
+                            <td className="px-3.5 py-2.5 text-center whitespace-nowrap">
+                              <div className="flex flex-col items-center gap-1">
+                                <span
+                                  className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-bold border ${badge.cls}`}
+                                >
+                                  {badge.label}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleToggleMonthlyCoachingAi(row)}
+                                  className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-700 hover:text-indigo-900"
+                                >
+                                  <Sparkles className="w-3 h-3" />
+                                  <span>{isCoachingOpen ? 'Tutup AI' : 'Ringkasan AI'}</span>
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                          {isCoachingOpen && (
+                            <tr className="bg-indigo-50/40">
+                              <td colSpan={6} className="px-4 py-3 text-xs">
+                                {isLoadingCoaching ? (
+                                  <div className="text-indigo-700 flex items-center gap-2">
+                                    <Sparkles className="w-3.5 h-3.5 animate-pulse" />
+                                    <span>Menyusun ringkasan coaching bulanan berbasis masukan anonim...</span>
+                                  </div>
+                                ) : coachingAi ? (
+                                  <div className="space-y-2">
+                                    {coachingAi.sorotanPembinaan && (
+                                      <p className="text-indigo-950 font-medium leading-relaxed">
+                                        <strong>Sorotan Coaching Bulanan:</strong> {coachingAi.sorotanPembinaan}
+                                      </p>
+                                    )}
+                                    <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                                      <div className="rounded-lg bg-white border border-emerald-200 p-2">
+                                        <p className="text-[10px] font-bold text-emerald-800 mb-1">Kekuatan</p>
+                                        {coachingAi.kekuatanHariIni.length > 0 ? (
+                                          coachingAi.kekuatanHariIni.map((k, idx) => (
+                                            <p key={idx} className="text-[11px] text-gray-700">
+                                              • {k.tema} ({k.frekuensiLabel})
+                                            </p>
+                                          ))
+                                        ) : (
+                                          <p className="text-[11px] text-gray-400">-</p>
+                                        )}
+                                      </div>
+                                      <div className="rounded-lg bg-white border border-amber-200 p-2">
+                                        <p className="text-[10px] font-bold text-amber-900 mb-1">Peta Kendala</p>
+                                        {coachingAi.kendalaUtama.length > 0 ? (
+                                          coachingAi.kendalaUtama.map((k, idx) => (
+                                            <p key={idx} className="text-[11px] text-gray-700">
+                                              • {k.tema} ({k.frekuensiLabel})
+                                            </p>
+                                          ))
+                                        ) : (
+                                          <p className="text-[11px] text-emerald-700">Tidak ada kendala dominan.</p>
+                                        )}
+                                      </div>
+                                      <div className="rounded-lg bg-white border border-indigo-200 p-2">
+                                        <p className="text-[10px] font-bold text-indigo-900 mb-1">Rekomendasi Aksi</p>
+                                        {coachingAi.aksiPertemuanBerikutnya.length > 0 ? (
+                                          coachingAi.aksiPertemuanBerikutnya.map((a, idx) => (
+                                            <p key={idx} className="text-[11px] text-gray-700">
+                                              • {a}
+                                            </p>
+                                          ))
+                                        ) : (
+                                          <p className="text-[11px] text-gray-400">-</p>
+                                        )}
+                                      </div>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <span className="text-gray-500">
+                                    Ringkasan AI belum tersedia untuk guru ini pada bulan terpilih.
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
             )}
           </div>
