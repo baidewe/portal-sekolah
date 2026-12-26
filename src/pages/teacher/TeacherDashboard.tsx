@@ -102,16 +102,19 @@ export default function TeacherDashboard() {
   const tabGroups = [
     {
       title: 'Tugas Harian',
+      cols: 2,
+      rows: 2,
       items: [
         { id: 'absensi', label: 'Absensi & Jurnal', icon: <Users className="w-4 h-4" /> },
         { id: 'nilai', label: 'Input Nilai', icon: <Award className="w-4 h-4" /> },
         { id: 'interaksi', label: 'Siswa & Ekskul', icon: <MessageSquare className="w-4 h-4" /> },
         { id: 'piket', label: 'Guru Piket', icon: <AlertCircle className="w-4 h-4" /> },
-        ...(homeroomClass ? [{ id: 'walikelas', label: 'Wali Kelas', icon: <Users className="w-4 h-4" /> }] : []),
       ],
     },
     {
-      title: 'Perangkat & Kelas',
+      title: 'Perangkat',
+      cols: 3,
+      rows: 1,
       items: [
         { id: 'promes', label: 'Prota & Promes', icon: <BookOpen className="w-4 h-4" /> },
         { id: 'materi', label: 'RPP & LKPD', icon: <FileText className="w-4 h-4" /> },
@@ -119,8 +122,11 @@ export default function TeacherDashboard() {
       ],
     },
     {
-      title: 'Administrasi & Lainnya',
+      title: 'Administrasi',
+      cols: 3,
+      rows: 2,
       items: [
+        ...(homeroomClass ? [{ id: 'walikelas', label: 'Wali Kelas', icon: <Users className="w-4 h-4" /> }] : []),
         { id: 'supervisi', label: 'Supervisi Admin', icon: <CheckCircle className="w-4 h-4" /> },
         { id: 'legal', label: 'Berkas Legal', icon: <ShieldCheck className="w-4 h-4" /> },
         { id: 'catatan', label: 'Catatan Khusus', icon: <MessageSquare className="w-4 h-4" /> },
@@ -150,70 +156,63 @@ export default function TeacherDashboard() {
       <div className="bg-white rounded-xl border border-slate-200/80 overflow-hidden">
         <nav
           aria-label="Navigasi Dashboard Guru"
-          className="border-b border-slate-200/80 bg-[#F6F8F7]/70 p-3 sm:p-4"
+          className="border-b border-slate-200/80 bg-[#F6F8F7]/70 p-2.5 sm:p-3 lg:p-3.5"
         >
-          {/* Mobile Compact Active Menu Bar */}
-          <div className="md:hidden bg-white border border-slate-200/80 rounded-xl p-2.5 flex items-center justify-between gap-3 shadow-sm">
-            <div className="min-w-0">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                MENU AKTIF
-              </div>
-              <div className="flex items-center gap-2 text-sm font-semibold text-emerald-800 mt-0.5">
-                <span className="text-emerald-700 shrink-0">{activeTabItem.icon}</span>
-                <span className="truncate">{activeTabItem.label}</span>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setIsMobileMenuOpen((v) => !v)}
-              className="px-3 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-medium flex items-center gap-1.5 shrink-0 min-h-[38px] transition-colors"
-            >
-              <span>{isMobileMenuOpen ? 'Tutup' : 'Ganti Menu'}</span>
-              <ChevronDown
-                className={`w-4 h-4 transition-transform duration-200 ${
-                  isMobileMenuOpen ? 'rotate-180' : ''
-                }`}
-              />
-            </button>
+          <div className="flex items-center justify-between mb-1.5 px-0.5 lg:hidden">
+            <span className="text-[11px] font-medium text-slate-500">Menu Navigasi</span>
+            <span className="text-[11px] font-semibold text-emerald-700">Geser →</span>
           </div>
 
-          {/* Grouped Menu Grid (Collapsible on Mobile, Always Open on Desktop) */}
-          <div className={`${isMobileMenuOpen ? 'block mt-3' : 'hidden'} md:block space-y-3 sm:space-y-4`}>
+          <div className="flex flex-nowrap items-stretch overflow-x-auto snap-x snap-mandatory gap-2.5 pb-1 thin-scrollbar lg:grid lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)_minmax(0,3fr)] lg:items-stretch lg:gap-3 lg:overflow-visible lg:pb-0">
             {tabGroups.map((group) => (
-              <div key={group.title}>
-                <div className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold mb-1.5">
+              <div
+                key={group.title}
+                className={`flex flex-col self-stretch shrink-0 snap-start lg:w-auto lg:min-w-0 lg:h-full ${
+                  group.cols === 2
+                    ? 'w-[228px] sm:w-[260px]'
+                    : 'w-[308px] sm:w-[360px]'
+                }`}
+              >
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-600 mb-1.5 px-0.5 truncate">
                   {group.title}
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2 sm:gap-2.5">
-                  {group.items.map((tab, idx) => {
-                    const isActive = activeTab === tab.id;
-                    const isOddLastMobile =
-                      group.items.length % 2 === 1 && idx === group.items.length - 1;
-                    return (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        onClick={() => {
-                          setActiveTab(tab.id);
-                          setIsMobileMenuOpen(false);
-                        }}
-                        className={`min-h-[44px] h-full flex items-center gap-2 px-3 py-2 rounded-xl border text-left text-[13px] leading-tight font-medium transition-all ${
-                          isOddLastMobile ? 'col-span-2 sm:col-span-1' : ''
-                        } ${
-                          isActive
-                            ? 'bg-emerald-700 border-emerald-700 text-white shadow-sm'
-                            : 'bg-white border-slate-200/80 text-slate-700 hover:border-emerald-300 hover:bg-emerald-50/40'
-                        }`}
-                      >
-                        <span className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-slate-500'}`}>
-                          {tab.icon}
-                        </span>
-                        <span className="leading-tight">
-                          {tab.label}
-                        </span>
-                      </button>
-                    );
-                  })}
+                <div className="flex-1 bg-white border border-slate-200/80 rounded-xl p-2.5 lg:p-3 flex flex-col justify-center">
+                  <div
+                    className={`grid gap-1.5 ${
+                      group.cols === 2
+                        ? 'grid-cols-2 h-full auto-rows-fr'
+                        : group.rows === 1
+                          ? 'grid-cols-3 w-full'
+                          : 'grid-cols-3 h-full auto-rows-fr'
+                    }`}
+                  >
+                    {group.items.map((tab) => {
+                      const isActive = activeTab === tab.id;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setActiveTab(tab.id)}
+                          className={`group flex flex-col items-center justify-center gap-1 px-1.5 py-2 rounded-lg border text-[11px] font-medium leading-tight text-center whitespace-normal transition-all min-h-[52px] ${
+                            isActive
+                              ? 'bg-emerald-700 border-emerald-700 text-white shadow-sm'
+                              : 'bg-white text-slate-700 border-slate-200/70 hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200'
+                          }`}
+                        >
+                          <span
+                            className={`shrink-0 [&>svg]:w-4 [&>svg]:h-4 ${
+                              isActive
+                                ? 'text-white [&>svg]:!text-white'
+                                : 'text-slate-500 group-hover:text-emerald-700 [&>svg]:!text-current'
+                            }`}
+                          >
+                            {tab.icon}
+                          </span>
+                          <span className="leading-tight">{tab.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             ))}

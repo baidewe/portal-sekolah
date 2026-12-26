@@ -345,24 +345,95 @@ export default function CurriculumDashboard() {
       />
 
       <div className="bg-white rounded-xl shadow-none sm:shadow-sm border border-slate-200 overflow-hidden">
-        <div className="border-b border-slate-200">
-          <nav className="flex -mb-px overflow-x-auto no-scrollbar">
-            {tabs.map((tab) => (
-              <button
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
-                className={`whitespace-nowrap py-3.5 px-4 sm:px-5 border-b-2 font-semibold text-sm flex items-center space-x-2 transition-colors ${
-                  activeTab === tab.id
-                    ? 'border-emerald-700 text-emerald-800 bg-emerald-50/50'
-                    : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
-                }`}
-              >
-                {tab.icon}
-                <span>{tab.label}</span>
-              </button>
-            ))}
-          </nav>
-        </div>
+        <nav
+          aria-label="Navigasi Dashboard Kurikulum"
+          className="border-b border-slate-200/80 bg-[#F6F8F7]/70 p-2.5 sm:p-3 lg:p-3.5"
+        >
+          <div className="flex items-center justify-between mb-1.5 px-0.5 lg:hidden">
+            <span className="text-[11px] font-medium text-slate-500">Menu Navigasi</span>
+            <span className="text-[11px] font-semibold text-emerald-700">Geser →</span>
+          </div>
+
+          <div className="flex flex-nowrap items-stretch overflow-x-auto snap-x snap-mandatory gap-2.5 pb-1 thin-scrollbar lg:grid lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)_minmax(0,3fr)] lg:items-stretch lg:gap-3 lg:overflow-visible lg:pb-0">
+            {[
+              {
+                title: 'Struktur & Data',
+                cols: 2,
+                rows: 2,
+                ids: ['waktu', 'master', 'kalender', 'siswa'],
+              },
+              {
+                title: 'Guru & Jadwal',
+                cols: 3,
+                rows: 1,
+                ids: ['guru', 'beban', 'otomatisasi'],
+              },
+              {
+                title: 'Ujian & Akademik',
+                cols: 3,
+                rows: 2,
+                ids: ['exam', 'prota_verif', 'ekskul_minat', 'supervisi', 'kb_kurikulum', 'rollover'],
+              },
+            ].map((group) => {
+              const groupTabs = group.ids
+                .map((id) => tabs.find((t) => t.id === id))
+                .filter((t): t is (typeof tabs)[number] => Boolean(t));
+
+              return (
+                <div
+                  key={group.title}
+                  className={`flex flex-col self-stretch shrink-0 snap-start lg:w-auto lg:min-w-0 lg:h-full ${
+                    group.cols === 2
+                      ? 'w-[228px] sm:w-[260px]'
+                      : 'w-[308px] sm:w-[360px]'
+                  }`}
+                >
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-600 mb-1.5 px-0.5 truncate">
+                    {group.title}
+                  </div>
+                  <div className="flex-1 bg-white border border-slate-200/80 rounded-xl p-2.5 lg:p-3 flex flex-col justify-center">
+                    <div
+                      className={`grid gap-1.5 ${
+                        group.cols === 2
+                          ? 'grid-cols-2 h-full auto-rows-fr'
+                          : group.rows === 1
+                            ? 'grid-cols-3 w-full'
+                            : 'grid-cols-3 h-full auto-rows-fr'
+                      }`}
+                    >
+                      {groupTabs.map((tab) => {
+                        const isActive = activeTab === tab.id;
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => setActiveTab(tab.id)}
+                            className={`group flex flex-col items-center justify-center gap-1 px-1.5 py-2 rounded-lg border text-[11px] font-medium leading-tight text-center whitespace-normal transition-all min-h-[52px] ${
+                              isActive
+                                ? 'bg-emerald-700 border-emerald-700 text-white shadow-sm'
+                                : 'bg-white text-slate-700 border-slate-200/70 hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200'
+                            }`}
+                          >
+                            <span
+                              className={`shrink-0 [&>svg]:w-4 [&>svg]:h-4 ${
+                                isActive
+                                  ? 'text-white [&>svg]:!text-white'
+                                  : 'text-slate-500 group-hover:text-emerald-700 [&>svg]:!text-current'
+                              }`}
+                            >
+                              {tab.icon}
+                            </span>
+                            <span className="leading-tight">{tab.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </nav>
         <div className="p-4 sm:p-6">
           {activeTab === 'waktu' && (
             <StrukturWaktuPanel 
