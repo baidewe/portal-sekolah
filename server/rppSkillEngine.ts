@@ -114,8 +114,8 @@ export const CANONICAL_SYNC_STAGES: Array<{
     displayLabelRpp: 'Sinkron LKPD: Bagian B',
     displayLabelLkpd: 'Bagian B: Eksplorasi Konkret',
     tahap: 'Memahami',
-    namaFaseGasing: 'Eksplorasi Konkret & Observasi Pola (Tanpa Rumus & Jargon)',
-    aturanPenilaian: 'Formatif (Non-Grading — observasi pola + scaffolding Bantuan)',
+    namaFaseGasing: 'Eksplorasi Konkret & Observasi Pola',
+    aturanPenilaian: 'Formatif (Non-Grading — observasi pola + Kotak Bantuan)',
     defaultRatioGasing: 0.25,
     defaultRatioPpa: 0.28,
     defaultPrinsip: ['Berkesadaran', 'Bermakna'],
@@ -127,8 +127,8 @@ export const CANONICAL_SYNC_STAGES: Array<{
     displayLabelRpp: 'Sinkron LKPD: Bagian C',
     displayLabelLkpd: 'Bagian C: Temukan Polanya',
     tahap: 'Mengaplikasi',
-    namaFaseGasing: 'Penemuan Pola & Abstraksi Konsep/Rumus Formal',
-    aturanPenilaian: 'Formatif (Non-Grading — rumus & istilah teknis baru muncul di sini)',
+    namaFaseGasing: 'Penemuan Pola & Abstraksi Konsep',
+    aturanPenilaian: 'Formatif (Non-Grading — abstraksi konsep & kaidah formal)',
     defaultRatioGasing: 0.20,
     defaultRatioPpa: 0.35,
     defaultPrinsip: ['Bermakna', 'Berkesadaran'],
@@ -140,8 +140,8 @@ export const CANONICAL_SYNC_STAGES: Array<{
     displayLabelRpp: 'Sinkron LKPD: Bagian D',
     displayLabelLkpd: 'Bagian D: Tantangan 60 Detik',
     tahap: 'Merefleksi',
-    namaFaseGasing: 'Mencongak / Rapid Intuition & Cek Mandiri',
-    aturanPenilaian: 'Formatif (Non-Grading — drill cepat tanpa kalkulator + Cek Mandiri)',
+    namaFaseGasing: 'Latihan Cepat (Rapid Intuition) & Cek Mandiri',
+    aturanPenilaian: 'Formatif (Non-Grading — latihan cepat spontan + Cek Mandiri)',
     defaultRatioGasing: 0.15,
     defaultRatioPpa: 0.15,
     defaultPrinsip: ['Berkesadaran', 'Menggembirakan'],
@@ -711,32 +711,32 @@ export function buildRppSkillPrompt(input: BuildRppPromptInput): string {
       ? `
 PEDAGOGY RULE ENGINE v1.2-COMPLETE (STANDAR SEKOLAH — GASING × BBL × DEEP LEARNING):
 
-1. KALIBRASI FASE OTOMATIS (${phaseCal.label}):
-   - Mode Mencongak / Tahap 4: ${phaseCal.mencongakMode} (WAJIB sesuai jenjang, hindari soal terlalu kekanak-kanakan pada jenjang SMA/Fase E–F).
+1. KALIBRASI FASE OTOMATIS (${phaseCal.label}) & DISIPLIN ILMU (${discipline.label}):
+   - Fokus Bagian D (Latihan Cepat): ${discipline.stage4NameOverride}${discipline.isStemFormula ? ` (${phaseCal.mencongakMode})` : ''} — WAJIB sesuai jenjang, hindari soal terlalu kekanak-kanakan pada jenjang SMA/Fase E–F.
    - Bentuk Tahap Konkret / Tahap 2: ${phaseCal.concreteType}.
 
 2. GUARDRAILS NEUROSAINS & PEDAGOGI (LARANGAN KERAS AI):
    - BBL_01_COGNITIVE_LOAD: ${discipline.bbl01AdaptedRule}
    - BBL_02_EMOTIONAL_SAFETY: Asesmen Titik Kritis (Bagian A) hingga Latihan Cepat (Bagian D) WAJIB non-grading (tidak masuk nilai rapor) untuk mencegah aktivasi stres/amygdala (selaras PPA 2025 Hal. 36).
-   - GASING_01_NO_JARGON_FIRST: Gunakan bahasa sehari-hari dulu di Bagian A & B; istilah teknis/jargon dan konsep/rumus formal BARU BOLEH muncul di Bagian C (Tahap 3 Abstrak).
+   - GASING_01_NO_JARGON_FIRST: Gunakan bahasa sehari-hari dulu di Bagian A & B; ${discipline.abstractionNoun} BARU BOLEH muncul di Bagian C (Tahap 3 Abstrak).
    - SYNC_01_STRICT_MAPPING: Setiap aktivitas peserta didik di RPP WAJIB selaras 1-to-1 dengan ruang kerja pada LKPD (Bagian A s.d. Bagian E). Dilarang merancang LKPD yang hanya berupa kumpulan soal pilihan ganda.
-   - ADAPTASI TAHAP 4 UNTUK ${discipline.label.toUpperCase()}: Fokus Bagian D adalah "${discipline.stage4NameOverride}".
+   - ADAPTASI TAHAP 4 UNTUK ${discipline.label.toUpperCase()}: Fokus Bagian D adalah "${discipline.stage4NameOverride}" (${discipline.stage4ToolNote}).
    - FORMATTING (SYNC_ID_RENDERING): Jangan menulis kode mentah seperti "STAGE_1_GATE" atau "DIFF_SUPPORT" di dalam narasi prose guru/murid! Gunakan istilah formal yang ramah baca seperti "(Sinkron LKPD: Bagian A)" s.d. "(Sinkron LKPD: Bagian E)", "Kotak Bantuan", dan "Tantangan Level Bos". Kode "syncId" hanya diisi pada properti JSON "syncId".
 
 ${modelStageMapping}
 
 3. BLUEPRINT 5 TAHAP & ALOKASI WAKTU RESMI (15% / 25% / 20% / 15% / 25% = ${totalMinutes} menit):
-   - Bagian A (syncId: "STAGE_1_GATE", tahap: "Pendahuluan", ~${minStage1} menit / 15%): Hook & Cek Titik Kritis (GASING Titik Kritis • DL Joyful • BBL Dopamin & Safe Space). Buat 1 pertanyaan pemantik yang menimbulkan rasa ingin tahu + 2–3 soal diagnostik lisan cepat untuk mengecek prasyarat + skenario remedial 2 menit jika peserta didik lupa. Tanpa rumus formal & tanpa skor rapor.
-   - Bagian B (syncId: "STAGE_2_CONCRETE", tahap: "Memahami", ~${minStage2} menit / 25%): Eksplorasi Konkret (GASING Konkret • DL Meaningful • BBL Multisensori). Rancang aktivitas konkret sesuai kalibrasi fase (${phaseCal.concreteType}). Guru memandu observasi pola tanpa membocorkan rumus maupun jargon teknis; sinkron dengan tabel observasi/pencatatan data pada LKPD Bagian B dan siapkan intervensi langkah mikro 3–5 menit.
-   - Bagian C (syncId: "STAGE_3_ABSTRACT", tahap: "Mengaplikasi", ~${minStage3} menit / 20%): Penemuan Pola & Abstraksi (GASING Abstrak • DL Mindful • BBL Chunking). Sediakan pertanyaan penuntun (scaffolding) untuk menghubungkan hasil observasi Bagian B menjadi definisi, istilah teknis, dan rumus/konsep umum (rumus BARU muncul di sini), sinkron dengan kalimat rumpang terbimbing "Temukan Polanya" pada LKPD Bagian C.
-   - Bagian D (syncId: "STAGE_4_REFLEX", tahap: "Merefleksi", ~${minStage4} menit / 15%): Mencongak / Rapid Intuition (GASING Mencongak/Refleks • BBL Otomatisasi Memori). Siapkan 5 soal drill cepat sesuai kalibrasi fase (${phaseCal.mencongakMode}) untuk dilakukan secara lisan/interaktif tanpa kalkulator, sinkron dengan "Tantangan 60 Detik" & "Cek Mandiri" pada LKPD Bagian D.
-   - Bagian E (syncId: "STAGE_5_TRANSFER", tahap: "Penutup", ~${minStage5} menit / 25%): Aplikasi Mendalam & Refleksi (DL Meaningful & Mindful • BBL Konsolidasi Memori). Berikan 1 studi kasus nyata/lintas konteks untuk diskusi kelompok ("Misi Dunia Nyata") + panduan menutup kelas dengan refleksi metakognitif 1 kalimat. Ini adalah SATU-SATUNYA tahap asesmen sumatif (grading).
+   - Bagian A (syncId: "STAGE_1_GATE", tahap: "Pendahuluan", ~${minStage1} menit / 15%): Hook & Cek Titik Kritis (DL Joyful • BBL Dopamin & Safe Space). Buat 1 pertanyaan pemantik yang menimbulkan rasa ingin tahu + 2–3 cek prasyarat cepat + skenario penguatan 2 menit jika peserta didik belum siap. Tanpa jargon teknis formal & tanpa skor rapor.
+   - Bagian B (syncId: "STAGE_2_CONCRETE", tahap: "Memahami", ~${minStage2} menit / 25%): Eksplorasi Konkret (DL Meaningful • BBL Multisensori). Rancang aktivitas konkret sesuai kalibrasi fase (${phaseCal.concreteType}) dan karakter ${discipline.label}. Guru memandu observasi pola/pengalaman nyata tanpa membocorkan istilah teknis abstrak; sinkron dengan tabel observasi/pencatatan pada LKPD Bagian B dan siapkan intervensi langkah mikro 3–5 menit.
+   - Bagian C (syncId: "STAGE_3_ABSTRACT", tahap: "Mengaplikasi", ~${minStage3} menit / 20%): Penemuan Pola & Abstraksi (DL Mindful • BBL Chunking). Sediakan pertanyaan penuntun (scaffolding) untuk menghubungkan hasil eksplorasi Bagian B menjadi ${discipline.abstractionNoun}, sinkron dengan kalimat rumpang terbimbing "Temukan Polanya" pada LKPD Bagian C.
+   - Bagian D (syncId: "STAGE_4_REFLEX", tahap: "Merefleksi", ~${minStage4} menit / 15%): ${discipline.stage4NameOverride} (BBL Otomatisasi Memori). Siapkan 5 latihan/pertanyaan cepat yang dilakukan ${discipline.stage4ToolNote}, sinkron dengan "Tantangan 60 Detik" & "Cek Mandiri" pada LKPD Bagian D.
+   - Bagian E (syncId: "STAGE_5_TRANSFER", tahap: "Penutup", ~${minStage5} menit / 25%): Aplikasi Mendalam & Refleksi (DL Meaningful & Mindful • BBL Konsolidasi Memori). Berikan 1 misi autentik / studi kasus / unjuk kerja dunia nyata untuk diskusi atau praktik ("Misi Dunia Nyata") + panduan menutup kelas dengan refleksi metakognitif 1 kalimat. Ini adalah SATU-SATUNYA tahap asesmen sumatif (grading).
 
 4. MESIN RUBRIK PENILAIAN (FORMATIF & SUMATIF):
    - Asesmen Formatif (Bagian A s.d. Bagian D): MURNI NON-GRADING (BBL_02). WAJIB menghasilkan array "observasiFormatif" berupa checklist observasi cepat 3 level ("Belum Muncul" | "Mulai Muncul" | "Konsisten") untuk memantau proses berpikir saat eksplorasi dan latihan cepat.
    - Asesmen Sumatif (KHUSUS Bagian E / STAGE_5_TRANSFER): GRADING (masuk penilaian capaian pembelajaran). WAJIB menyusun "rubrikKktp" analitik 4 level ("1 - Perlu Bimbingan" = baruMemulai, "2 - Cukup" = berkembang, "3 - Baik" = cakap, "4 - Sangat Baik" = mahir) dengan 3 kriteria WAJIB berikut secara formal (tanpa singkatan internal AI):
-     1) "Ketepatan Konsep & Pola" — akurasi penerapan konsep/rumus dari Tahap 3 tanpa kesalahan prosedural mendasar.
-     2) "Transfer & Analisis Konteks Nyata" — kemampuan menggunakan konsep untuk memecahkan studi kasus dunia nyata di Tahap 5.
+     1) "Ketepatan Konsep & Pola" — akurasi penerapan ${discipline.abstractionNoun} dari Tahap 3 tanpa kesalahan prosedural mendasar.
+     2) "Transfer & Analisis Konteks Nyata" — kemampuan menggunakan pemahaman untuk memecahkan studi kasus / menghasilkan karya atau performa nyata di Tahap 5.
      3) "Kesadaran Proses Berpikir" — kejelasan argumen, alasan pengambilan keputusan, dan kualitas refleksi 1 kalimat.
 
 5. MESIN DIFERENSIASI (SCAFFOLDING VS PENGAYAAN):
@@ -765,14 +765,14 @@ ${modelStageMapping}
     },
     {
       "stageId": "STAGE_3_ABSTRACT",
-      "indikator": "Ketepatan merumuskan pola menjadi konsep/rumus formal (Bagian C)",
+      "indikator": "Ketepatan merumuskan pola menjadi ${discipline.abstractionNoun} (Bagian C)",
       "belumMuncul": "...",
       "mulaiMuncul": "...",
       "konsisten": "..."
     },
     {
       "stageId": "STAGE_4_REFLEX",
-      "indikator": "Kelancaran Rapid Intuition/Mencongak & kejujuran Cek Mandiri (Bagian D)",
+      "indikator": "Kelancaran ${discipline.stage4NameOverride} & kejujuran Cek Mandiri (Bagian D)",
       "belumMuncul": "...",
       "mulaiMuncul": "...",
       "konsisten": "..."
@@ -874,7 +874,7 @@ KEMBALIKAN JSON MURNI (tanpa markdown codefence) dengan skema PERSIS berikut:
       "prinsip": ["Berkesadaran", "Menggembirakan"],
       "levelSolo": "Unistruktural",
       "durasiMenit": ${minStage1},
-      "aktivitasGuru": ["... (termasuk 2–3 soal diagnostik lisan cepat & skenario remedial 2 menit, tanpa rumus/jargon)"],
+      "aktivitasGuru": ["... (termasuk 2–3 cek prasyarat cepat & skenario penguatan 2 menit, tanpa jargon abstrak)"],
       "aktivitasMurid": ["... (sinkron dengan LKPD Bagian A: Pemanasan Cepat)"]
     },
     {
@@ -885,7 +885,7 @@ KEMBALIKAN JSON MURNI (tanpa markdown codefence) dengan skema PERSIS berikut:
       "prinsip": ["Berkesadaran", "Bermakna"],
       "levelSolo": "Multistruktural",
       "durasiMenit": ${minStage2},
-      "aktivitasGuru": ["... (memandu simulasi/studi kasus sesuai kalibrasi fase tanpa membocorkan rumus)"],
+      "aktivitasGuru": ["... (memandu eksplorasi konkret sesuai karakter ${discipline.label} tanpa membocorkan istilah teknis abstrak)"],
       "aktivitasMurid": ["... (mengisi tabel observasi / pencatatan pola pada LKPD Bagian B)"]
     },
     {
@@ -896,18 +896,18 @@ KEMBALIKAN JSON MURNI (tanpa markdown codefence) dengan skema PERSIS berikut:
       "prinsip": ["Bermakna", "Berkesadaran"],
       "levelSolo": "Relasional",
       "durasiMenit": ${minStage3},
-      "aktivitasGuru": ["... (pertanyaan penuntun menghubungkan tabel Bagian B ke istilah teknis & rumus formal)"],
+      "aktivitasGuru": ["... (pertanyaan penuntun menghubungkan hasil Bagian B ke ${discipline.abstractionNoun})"],
       "aktivitasMurid": ["... (melengkapi kalimat rumpang 'Temukan Polanya' pada LKPD Bagian C)"]
     },
     {
       "tahap": "Merefleksi",
       "syncId": "STAGE_4_REFLEX",
-      "namaFaseGasing": "Mencongak / Rapid Intuition",
+      "namaFaseGasing": "${discipline.stage4NameOverride}",
       "aturanPenilaian": "Formatif (Non-Grading)",
       "prinsip": ["Berkesadaran", "Menggembirakan"],
       "levelSolo": "Relasional",
       "durasiMenit": ${minStage4},
-      "aktivitasGuru": ["... (memandu 5 soal drill lisan cepat tanpa kalkulator sesuai kalibrasi fase)"],
+      "aktivitasGuru": ["... (memandu 5 latihan cepat ${discipline.stage4ToolNote})"],
       "aktivitasMurid": ["... (mengerjakan Tantangan 60 Detik & mengisi Cek Mandiri pada LKPD Bagian D)"]
     },
     {
@@ -988,7 +988,12 @@ ${observasiFormatifSchema}
 PENTING: Total semua "durasiMenit" pada "pengalamanBelajar" HARUS tepat berjumlah ${totalMinutes} menit.`;
 }
 
-function buildDefaultObservasiFormatif(rawObs: any[], topic: string): RppObservasiFormatifRow[] {
+function buildDefaultObservasiFormatif(
+  rawObs: any[],
+  topic: string,
+  subject: string
+): RppObservasiFormatifRow[] {
+  const discipline = resolveSubjectDiscipline(subject);
   const defaults: RppObservasiFormatifRow[] = [
     {
       stageId: 'STAGE_1_GATE',
@@ -1001,7 +1006,7 @@ function buildDefaultObservasiFormatif(rawObs: any[], topic: string): RppObserva
     {
       stageId: 'STAGE_2_CONCRETE',
       bagianLabel: 'Bagian B (Eksplorasi Konkret)',
-      indikator: 'Kemampuan mengamati simulasi/studi kasus konkret dan mencatat pola',
+      indikator: 'Kemampuan mengamati pengalaman/kasus konkret dan mencatat pola',
       belumMuncul: 'Masih kesulitan membaca pola konkret sehingga memerlukan intervensi langkah mikro 3–5 menit.',
       mulaiMuncul: 'Mengenali sebagian pola dengan panduan pertanyaan guru atau Kotak Bantuan.',
       konsisten: 'Menemukan pola secara mandiri dan menjelaskannya dengan bahasa sehari-hari yang jelas.',
@@ -1009,18 +1014,18 @@ function buildDefaultObservasiFormatif(rawObs: any[], topic: string): RppObserva
     {
       stageId: 'STAGE_3_ABSTRACT',
       bagianLabel: 'Bagian C (Temukan Polanya)',
-      indikator: 'Ketepatan merumuskan pola konkret ke konsep, istilah teknis, atau rumus formal',
-      belumMuncul: 'Belum dapat melengkapi kalimat rumpang untuk merumuskan konsep/rumus formal.',
-      mulaiMuncul: 'Mampu merumuskan dan menerapkan rumus formal setelah melihat contoh terisi sebagian.',
-      konsisten: 'Merumuskan dan menerapkan rumus/kaidah formal secara tepat, runtut, dan minim kesalahan.',
+      indikator: `Ketepatan merumuskan pola konkret ke ${discipline.abstractionNoun}`,
+      belumMuncul: `Belum dapat melengkapi kalimat rumpang untuk merumuskan ${discipline.abstractionNoun}.`,
+      mulaiMuncul: `Mampu merumuskan dan menerapkan ${discipline.abstractionNoun} setelah melihat contoh terisi sebagian.`,
+      konsisten: `Merumuskan dan menerapkan ${discipline.abstractionNoun} secara tepat, runtut, dan minim kesalahan.`,
     },
     {
       stageId: 'STAGE_4_REFLEX',
       bagianLabel: 'Bagian D (Tantangan 60 Detik)',
-      indikator: 'Kelancaran intuisi cepat (mencongak/estimasi) dan kejujuran Cek Mandiri',
-      belumMuncul: 'Masih sangat ragu merespons soal cepat dan belum menyadari bagian yang belum dipahami.',
-      mulaiMuncul: 'Cukup lancar pada soal dasar dan mulai menyadari bagian yang perlu diulang.',
-      konsisten: 'Respons cepat dan akurat tanpa kalkulator serta menilai pemahaman diri secara objektif.',
+      indikator: `Kelancaran ${discipline.stage4NameOverride} dan kejujuran Cek Mandiri`,
+      belumMuncul: 'Masih sangat ragu merespons latihan cepat dan belum menyadari bagian yang belum dipahami.',
+      mulaiMuncul: 'Cukup lancar pada latihan dasar dan mulai menyadari bagian yang perlu diulang.',
+      konsisten: `Respons cepat dan tepat (${discipline.stage4ToolNote}) serta menilai pemahaman diri secara objektif.`,
     },
   ];
 
@@ -1045,14 +1050,20 @@ function buildDefaultObservasiFormatif(rawObs: any[], topic: string): RppObserva
   });
 }
 
-function buildDefaultGasingRubrik(rawRubrik: any[], topic: string): RppKktpRow[] {
+function buildDefaultGasingRubrik(
+  rawRubrik: any[],
+  topic: string,
+  subject: string
+): RppKktpRow[] {
+  const discipline = resolveSubjectDiscipline(subject);
+  const conceptPhrase = discipline.isStemFormula ? 'konsep dan rumus' : 'konsep dan kaidah';
   const mandatoryDefaults: RppKktpRow[] = [
     {
       aspek: 'Ketepatan Konsep & Pola',
-      baruMemulai: `1 - Perlu Bimbingan: Masih melakukan kesalahan prosedural mendasar dalam menerapkan konsep atau rumus ${topic} dari Bagian C.`,
-      berkembang: `2 - Cukup: Menerapkan sebagian besar langkah konsep ${topic} dengan benar, namun masih terdapat kekeliruan prosedural kecil.`,
-      cakap: `3 - Baik (Tuntas): Menerapkan konsep dan rumus ${topic} dari Bagian C secara tepat tanpa kesalahan prosedural mendasar.`,
-      mahir: `4 - Sangat Baik: Menerapkan konsep dan rumus ${topic} secara tepat, efisien, dan mampu memverifikasi kebenaran langkahnya secara mandiri.`,
+      baruMemulai: `1 - Perlu Bimbingan: Masih melakukan kesalahan mendasar dalam menerapkan ${conceptPhrase} ${topic} dari Bagian C.`,
+      berkembang: `2 - Cukup: Menerapkan sebagian besar langkah ${conceptPhrase} ${topic} dengan benar, namun masih terdapat kekeliruan kecil.`,
+      cakap: `3 - Baik (Tuntas): Menerapkan ${conceptPhrase} ${topic} dari Bagian C secara tepat tanpa kesalahan mendasar.`,
+      mahir: `4 - Sangat Baik: Menerapkan ${conceptPhrase} ${topic} secara tepat, efektif, dan mampu memverifikasi kebenaran langkahnya secara mandiri.`,
     },
     {
       aspek: 'Transfer & Analisis Konteks Nyata',
@@ -1131,7 +1142,7 @@ export function validateAndNormalizeStructuredRpp(
 
   const rubrikKktp: RppKktpRow[] =
     style === 'gasing_bbl_dl'
-      ? buildDefaultGasingRubrik(rawRubrik, meta.topic)
+      ? buildDefaultGasingRubrik(rawRubrik, meta.topic, meta.subject)
       : rawRubrik.length > 0
         ? rawRubrik.map((r: any, idx: number) => ({
             aspek: String(r?.aspek || `Aspek Kompetensi ${idx + 1}`),
@@ -1167,7 +1178,7 @@ export function validateAndNormalizeStructuredRpp(
     : undefined;
   const observasiFormatif =
     style === 'gasing_bbl_dl'
-      ? buildDefaultObservasiFormatif(sanitizedRaw?.observasiFormatif, meta.topic)
+      ? buildDefaultObservasiFormatif(sanitizedRaw?.observasiFormatif, meta.topic, meta.subject)
       : undefined;
 
   const doc: StructuredRppDocument = {

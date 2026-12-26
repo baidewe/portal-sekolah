@@ -676,3 +676,66 @@ test('extractProtaTpOptions extracts TPs from modern chapters[].tps[], legacy ma
   assert.equal(genapOnly.length, 1);
   assert.equal(genapOnly[0].id, 'tp_2a');
 });
+
+test('Non-MIPA BSKAP 046/2025 Discipline Adapters (PJOK, Seni Budaya, Bahasa, PAI/PPKn, IPS, Informatika) have zero Math/Calculator bias', () => {
+  const pjok = resolveSubjectDiscipline('PJOK');
+  assert.equal(pjok.id, 'pjok');
+  assert.equal(pjok.isStemFormula, false);
+  assert.ok(pjok.disciplinePromptRules.includes('Terampil Bergerak'));
+  assert.equal(pjok.workspaceBoxLabel, 'Ruang Sketsa Formasi / Catatan Teknik Gerak');
+
+  const seni = resolveSubjectDiscipline('SENBUD');
+  assert.equal(seni.id, 'seni_prakarya');
+  assert.equal(seni.isStemFormula, false);
+  assert.ok(seni.disciplinePromptRules.includes('Mengalami (Experiencing)'));
+  assert.equal(seni.workspaceBoxLabel, 'Ruang Sketsa / Komposisi & Rancangan Karya');
+
+  const pai = resolveSubjectDiscipline('PAI');
+  assert.equal(pai.id, 'agama_pancasila');
+  assert.ok(pai.disciplinePromptRules.includes('Fikih'));
+
+  const inf = resolveSubjectDiscipline('Informatika');
+  assert.equal(inf.id, 'informatika');
+  assert.ok(inf.disciplinePromptRules.includes('Berpikir Komputasional'));
+
+  // Validate PJOK RPP + LKPD visible content contains zero "kalkulator" or "mencongak"
+  const pjokMeta = { ...sampleMeta, subject: 'PJOK', topic: 'Permainan Bola Basket: Passing & Strategi Tim' };
+  const pjokRpp = validateAndNormalizeStructuredRpp({}, pjokMeta);
+  const pjokLkpd = validateAndNormalizeStructuredLkpd({}, pjokRpp);
+  const pjokVisible = JSON.stringify({
+    rppStages: pjokRpp.pengalamanBelajar,
+    rppObs: pjokRpp.asesmen.observasiFormatif,
+    rppRubrik: pjokRpp.asesmen.rubrikKktp,
+    lkpdStages: pjokLkpd.tahapanLkpd,
+  }).toLowerCase();
+  assert.equal(pjokVisible.includes('kalkulator'), false);
+  assert.equal(pjokVisible.includes('mencongak'), false);
+  assert.equal(pjokLkpd.tahapanLkpd[4].workspaceBoxLabel, 'Ruang Sketsa Formasi / Catatan Teknik Gerak');
+
+  // Validate Seni Budaya LKPD workspace label & zero calculator bias
+  const seniMeta = { ...sampleMeta, subject: 'Seni Budaya', topic: 'Komposisi Lukisan Ekspresionis' };
+  const seniRpp = validateAndNormalizeStructuredRpp({}, seniMeta);
+  const seniLkpd = validateAndNormalizeStructuredLkpd({}, seniRpp);
+  const seniVisible = JSON.stringify({
+    rppStages: seniRpp.pengalamanBelajar,
+    rppObs: seniRpp.asesmen.observasiFormatif,
+    rppRubrik: seniRpp.asesmen.rubrikKktp,
+    lkpdStages: seniLkpd.tahapanLkpd,
+  }).toLowerCase();
+  assert.equal(seniVisible.includes('kalkulator'), false);
+  assert.equal(seniVisible.includes('mencongak'), false);
+  assert.equal(seniLkpd.tahapanLkpd[4].workspaceBoxLabel, 'Ruang Sketsa / Komposisi & Rancangan Karya');
+
+  // Validate Bahasa Indonesia RPP + LKPD zero calculator/mencongak bias
+  const bhsMeta = { ...sampleMeta, subject: 'BHS. INDONESIA', topic: 'Teks Negosiasi Kontekstual' };
+  const bhsRpp = validateAndNormalizeStructuredRpp({}, bhsMeta);
+  const bhsLkpd = validateAndNormalizeStructuredLkpd({}, bhsRpp);
+  const bhsVisible = JSON.stringify({
+    rppStages: bhsRpp.pengalamanBelajar,
+    rppObs: bhsRpp.asesmen.observasiFormatif,
+    rppRubrik: bhsRpp.asesmen.rubrikKktp,
+    lkpdStages: bhsLkpd.tahapanLkpd,
+  }).toLowerCase();
+  assert.equal(bhsVisible.includes('kalkulator'), false);
+  assert.equal(bhsVisible.includes('mencongak'), false);
+});
