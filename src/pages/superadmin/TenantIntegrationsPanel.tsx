@@ -94,10 +94,13 @@ export default function TenantIntegrationsPanel() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [supportedModels, setSupportedModels] = useState<SupportedModel[]>([
-    { id: 'auto', label: 'Otomatis (Disarankan — Fallback Pintar)' },
-    { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite (Paling Hemat & Cepat)' },
-    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Seimbang & Akurat)' },
-    { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash (Stabil & Kompatibel Luas)' },
+    { id: 'auto', label: 'Otomatis Pintar (Disarankan — Pro/Flash untuk RPP & LKPD, Flash-Lite untuk ringan)' },
+    { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (Penalaran Tertinggi — SVG, HOTS & MIPA Presisi)' },
+    { id: 'gemini-pro-latest', label: 'Gemini Pro Terbaru (Alias Resmi Google)' },
+    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Cepat & Akurat — Seimbang)' },
+    { id: 'gemini-flash-latest', label: 'Gemini Flash Terbaru (Alias Resmi Google)' },
+    { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite (Paling Hemat Kuota)' },
+    { id: 'gemini-flash-lite-latest', label: 'Gemini Flash-Lite Terbaru (Alias Resmi Google)' },
   ]);
 
   // AI form states

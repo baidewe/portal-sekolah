@@ -27,7 +27,11 @@ export interface ProtaChapterOption {
   semester: ProtaSemesterKey | '';
   targetJP: number;
   meetings: number;
+  startMeeting?: number;
+  endMeeting?: number;
+  jpPerMeeting?: number;
   cpElement?: string;
+  tpSummaries?: string[];
 }
 
 /**
@@ -61,6 +65,7 @@ export function extractProtaChapterOptions(
         : Math.max(1, Number(doc.jpPerWeek) || 2);
 
     if (Array.isArray(doc.chapters) && doc.chapters.length > 0) {
+      const semMeetingCursor: Record<ProtaSemesterKey, number> = { ganjil: 1, genap: 1 };
       for (const ch of doc.chapters) {
         const title = String(ch?.title || '').trim();
         if (!title) continue;
@@ -71,9 +76,16 @@ export function extractProtaChapterOptions(
         seen.add(dedupKey);
 
         const tps = Array.isArray(ch?.tps) ? ch.tps : [];
-        const meetings = tps.reduce((sum: number, tp: any) => sum + Math.max(1, Number(tp?.meetings || 1)), 0);
+        const meetings = Math.max(
+          1,
+          tps.reduce((sum: number, tp: any) => sum + Math.max(1, Number(tp?.meetings || 1)), 0)
+        );
+        const startMeeting = semMeetingCursor[sem];
+        const endMeeting = startMeeting + meetings - 1;
+        semMeetingCursor[sem] = endMeeting + 1;
+
         const matchedLegacy = legacyById.get(String(ch?.id || '')) || legacyByTitle.get(title.toLowerCase());
-        const jpPerMeeting = sem === 'genap' ? genapJpPerMeeting : ganjilJpPerMeeting;
+        const jpPerMeeting = Math.max(1, Math.round(sem === 'genap' ? genapJpPerMeeting : ganjilJpPerMeeting));
         const targetJP =
           matchedLegacy && Number(matchedLegacy.targetJP) > 0
             ? Number(matchedLegacy.targetJP)
@@ -85,7 +97,13 @@ export function extractProtaChapterOptions(
           semester: sem,
           targetJP,
           meetings,
+          startMeeting,
+          endMeeting,
+          jpPerMeeting,
           cpElement: ch?.cpElement ? String(ch.cpElement) : undefined,
+          tpSummaries: tps
+            .map((tp: any) => String(tp?.description || tp?.tp || '').trim())
+            .filter(Boolean),
         });
       }
     } else if (legacyList.length > 0) {

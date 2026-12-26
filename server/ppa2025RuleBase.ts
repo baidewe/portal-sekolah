@@ -450,3 +450,40 @@ PEMETAAN WAJIB KE 5 BAGIAN (${target.toUpperCase()}):
 - Bagian D (Tantangan 60 Detik / Rapid Intuition): ${map.bagianD}
 - Bagian E (Misi Dunia Nyata & Refleksi 1 Kalimat): ${map.bagianE}`;
 }
+
+/**
+ * Compact, high-precision macro curriculum rule block for Prota & Promes (/suggest-promes),
+ * strictly grounded in PPA BSKAP Revisi 2025 Hal. 21–24 (TP formulation + Table 3.3 ATP sequencing),
+ * Lampiran 1 SOLO Taxonomy, Phase Calibration, Subject Discipline context, and EYD V.
+ * Intentionally omits micro per-meeting RPP/LKPD stage rules to keep Prota/Promes concise and accurate.
+ */
+export function buildPpa2025ProtaPromesRuleBlock(subject: string, phase: string): string {
+  const discipline = resolveSubjectDiscipline(subject);
+  const p = String(phase || 'E').trim().toUpperCase();
+  const phaseDepthHint =
+    p === 'A' || p === 'B' || p === 'C'
+      ? `Fase ${p} (SD/MI): rumusan TP konkret, bertahap, dekat pengalaman keseharian anak.`
+      : p === 'D'
+        ? 'Fase D (SMP/MTs): rumusan TP transisi dari konkret menuju penalaran pola & analisis sederhana.'
+        : `Fase ${p} (SMA/MA/SMK): rumusan TP analitis, relasional, pemodelan, dan transfer ke studi kasus dunia nyata (finansial, sains, teknologi, sosial).`;
+
+  const disciplineHint =
+    discipline.id === 'kimia'
+      ? 'Khusus Kimia: urutkan konsep dari fenomena makroskopis & sifat zat dasar sebelum stoikiometri/kesetimbangan kompleks; bila menyebut rumus zat pada teks TP gunakan notasi bersih (mis. H2O atau $\\mathrm{H_2O}$).'
+      : discipline.id === 'biologi'
+        ? 'Khusus Biologi: tekankan hubungan struktur–fungsi, mekanisme proses hayati, dan konteks ekosistem/kesehatan nyata; tulis nama ilmiah binomial miring (*Genus spesies*) bila muncul.'
+        : discipline.id === 'fisika'
+          ? 'Khusus Fisika: urutkan prasyarat besaran/satuan & kinematika sebelum dinamika/energi lanjutan; gunakan satuan SI baku.'
+          : discipline.id === 'matematika'
+            ? 'Khusus Matematika: jaga ketat urutan prasyarat hierarkis (konsep fondasi lebih dulu sebelum bab lanjutan yang bergantung padanya); hindari simbol LaTeX rusak pada teks TP.'
+            : `Khusus ${discipline.label}: rumuskan TP kontekstual, komunikatif, dan autentik sesuai karakteristik disiplin ilmu tanpa memaksakan istilah rumus/hitungan.`;
+
+  return `ATURAN PERUMUSAN TP & PENGURUTAN ATP RESMI (PPA BSKAP REVISI 2025 HAL. 21–24):
+1. DUA KOMPONEN WAJIB TP (PPA 2025 Hal. 21): Setiap deskripsi TP WAJIB memuat (a) Kompetensi dengan kata kerja operasional (KKO) terukur berbasis Taksonomi SOLO (Multistruktural → Relasional → Abstrak yang Diperluas: menganalisis, memodelkan, menerapkan, membandingkan, merancang, mengevaluasi — HINDARI kata pasif seperti "mengetahui" atau "mengerti") + (b) Lingkup Materi esensial.
+2. KEDALAMAN & KETERSEDIAAN WAKTU (PPA 2025 Hal. 22): Sesuaikan jumlah dan kedalaman TP secara realistis dengan kuota pertemuan riil yang tersedia.
+3. PENGURUTAN BAB & ATP (Tabel 3.3 PPA 2025 Hal. 23–24): Urutkan Bab dari Semester Ganjil ke Semester Genap menerapkan prinsip resmi: Konkret ke Abstrak, Mudah ke Sulit, Hierarki (materi prasyarat/fondasi WAJIB diajarkan lebih dulu sebelum bab lanjutan), Prosedural, dan Scaffolding.
+4. KALIBRASI JENJANG & DISIPLIN ILMU:
+   - ${phaseDepthHint}
+   - ${disciplineHint}
+5. TATA BAHASA INDONESIA BAKU (EYD V / PUEBI): Seluruh judul Bab dan rumusan TP WAJIB memakai Bahasa Indonesia baku KBBI (mis. "menganalisis", "praktik", "mengubah", "aktivitas", "hipotesis"), kalimat efektif, tanda baca tepat, dan tanpa salah ketik.`;
+}

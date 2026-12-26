@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { X, Printer, Upload, Edit3, Eye, Clock, CheckCircle2, ShieldCheck, Sparkles, AlertTriangle } from 'lucide-react';
+import { X, Printer, Upload, Edit3, Eye, Clock, CheckCircle2, ShieldCheck, Sparkles, ExternalLink } from 'lucide-react';
 import OfficialSchoolLetterhead from '../common/OfficialSchoolLetterhead';
 import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
 import { ScienceRichText } from '../shared/ScienceRichText';
@@ -46,6 +46,23 @@ export interface RppValidationCheckItemClient {
   note?: string;
 }
 
+export interface RppMeetingStepItemClient {
+  tahap: 'Pendahuluan' | 'Inti' | 'Penutup';
+  durasiMenit: number;
+  aktivitasGuru: string[];
+  aktivitasMurid: string[];
+}
+
+export interface RppMeetingSessionClient {
+  pertemuanKe: number;
+  judulSesi: string;
+  fokusKedalaman: string;
+  targetSolo: string;
+  bagianSinkronLkpd: string;
+  durasiMenit: number;
+  langkahPembelajaran: RppMeetingStepItemClient[];
+}
+
 export interface RppKktpRowClient {
   aspek: string;
   baruMemulai: string;
@@ -76,6 +93,9 @@ export interface StructuredRppDocumentClient {
     semester: string;
     tahunPelajaran: string;
     pertemuanKe: number;
+    pertemuanAkhir?: number;
+    jumlahPertemuan?: number;
+    jpPerPertemuan?: number;
     alokasiWaktuLabel: string;
     totalMenit: number;
     jpCount: number;
@@ -102,6 +122,7 @@ export interface StructuredRppDocumentClient {
     pemanfaatanDigital: string;
   };
   pengalamanBelajar: RppStageItemClient[];
+  pertemuanSesi?: RppMeetingSessionClient[];
   diferensiasi: {
     perluBimbingan: string;
     cukup: string;
@@ -129,6 +150,7 @@ interface StructuredRppDocumentModalProps {
   modelUsed?: string;
   generatingSyncedLkpd?: boolean;
   onGenerateSyncedLkpd?: (rpp: StructuredRppDocumentClient) => void;
+  onOpenHybridLkpd?: (rpp: StructuredRppDocumentClient) => void;
   onChange: (updated: StructuredRppDocumentClient) => void;
   onAttachOfficialHtml: (htmlString: string, rpp: StructuredRppDocumentClient) => void;
   onClose: () => void;
@@ -144,6 +166,7 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
   modelUsed,
   generatingSyncedLkpd = false,
   onGenerateSyncedLkpd,
+  onOpenHybridLkpd,
   onChange,
   onAttachOfficialHtml,
   onClose,
@@ -152,10 +175,29 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
   const [paperSize, setPaperSize] = useState<'A4' | 'F4'>('A4');
   const docContainerRef = useRef<HTMLDivElement | null>(null);
 
-  const totalMenitAktual = (rpp.pengalamanBelajar || []).reduce(
-    (sum, st) => sum + Math.max(0, Number(st.durasiMenit || 0)),
-    0
-  );
+  const hasMultiMeeting =
+    Array.isArray(rpp.pertemuanSesi) && rpp.pertemuanSesi.length >= 2;
+  const totalMenitAktual = hasMultiMeeting
+    ? rpp.pertemuanSesi!.reduce(
+        (sum, s) =>
+          sum +
+          (s.langkahPembelajaran || []).reduce(
+            (stSum, st) => stSum + Math.max(0, Number(st.durasiMenit || 0)),
+            0
+          ),
+        0
+      )
+    : (rpp.pengalamanBelajar || []).reduce(
+        (sum, st) => sum + Math.max(0, Number(st.durasiMenit || 0)),
+        0
+      );
+  const pertemuanLabel =
+    rpp.identitas.pertemuanAkhir && rpp.identitas.pertemuanAkhir > rpp.identitas.pertemuanKe
+      ? `Ke-${rpp.identitas.pertemuanKe} s.d. ${rpp.identitas.pertemuanAkhir} (${
+          rpp.identitas.jumlahPertemuan ||
+          rpp.identitas.pertemuanAkhir - rpp.identitas.pertemuanKe + 1
+        } Pertemuan)`
+      : `Ke-${rpp.identitas.pertemuanKe}`;
 
   const buildStandalonePrintableHtml = (targetPaper: 'A4' | 'F4') => {
     const innerHtml = docContainerRef.current?.innerHTML || '';
@@ -336,10 +378,22 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
               disabled={generatingSyncedLkpd}
               onClick={() => onGenerateSyncedLkpd(rpp)}
               className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5"
-              title="Susun LKPD versi siswa + kunci guru yang tersinkron 1-to-1 dengan STAGE_1..STAGE_5 RPP ini"
+              title="Susun LKPD versi siswa + kunci guru yang tersinkron 1-to-1 dengan Bagian A..E RPP ini"
             >
               <Sparkles className="w-3.5 h-3.5" />
               {generatingSyncedLkpd ? 'Menyusun LKPD Sinkron...' : 'Buat LKPD Tersinkron'}
+            </button>
+          )}
+
+          {onOpenHybridLkpd && (
+            <button
+              type="button"
+              onClick={() => onOpenHybridLkpd(rpp)}
+              className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+              title="Salin prompt LKPD standar sekolah untuk dijalankan di Gemini akun belajar.id (Rp 0 kuota API sekolah)"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              LKPD via belajar.id
             </button>
           )}
 
@@ -561,11 +615,7 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
                 {rpp.judulRpp}
               </h1>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                {isGasingStyle
-                  ? `Gaya Sekolah Default: GASING × BBL × Deep Learning v1.2${
-                      rpp.phaseCalibration ? ` (${rpp.phaseCalibration.label})` : ''
-                    } • PPA Revisi 2025 • BSKAP 046/2025`
-                  : 'Berbasis Permendikdasmen No. 13/2025 • BSKAP No. 046/H/KR/2025 • PPA Revisi Juli 2025'}
+                Berbasis Permendikdasmen No. 13/2025 • BSKAP No. 046/H/KR/2025 • PPA Revisi Juli 2025
               </p>
             </div>
 
@@ -588,11 +638,16 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
                   <td className="border border-slate-300 bg-slate-50 px-2.5 py-1.5 font-semibold">Guru Pengampu</td>
                   <td className="border border-slate-300 px-2.5 py-1.5">{rpp.identitas.namaGuru}</td>
                   <td className="border border-slate-300 bg-slate-50 px-2.5 py-1.5 font-semibold">Pertemuan / Alokasi</td>
-                  <td className="border border-slate-300 px-2.5 py-1.5">Ke-{rpp.identitas.pertemuanKe} • {rpp.identitas.jpCount} JP ({totalMenitAktual} menit)</td>
+                  <td className="border border-slate-300 px-2.5 py-1.5">{pertemuanLabel} • {rpp.identitas.jpCount} JP ({totalMenitAktual} menit)</td>
                 </tr>
                 <tr>
                   <td className="border border-slate-300 bg-slate-50 px-2.5 py-1.5 font-semibold">Model Pembelajaran</td>
-                  <td className="border border-slate-300 px-2.5 py-1.5" colSpan={3}>{rpp.identitas.modelPembelajaranLabel}</td>
+                  <td className="border border-slate-300 px-2.5 py-1.5" colSpan={3}>
+                    {String(rpp.identitas.modelPembelajaranLabel || '').replace(
+                      /^GASING\s*[×x]\s*BBL\s*[×x]\s*Deep Learning\s*[•\-–]\s*/i,
+                      ''
+                    )}
+                  </td>
                 </tr>
               </tbody>
             </table>
@@ -679,77 +734,149 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
             </section>
 
             {/* BLOK 3: PENGALAMAN BELAJAR */}
-            <section className="space-y-2">
+            <section className="space-y-2.5">
               <h2 className="text-xs font-extrabold uppercase tracking-wide bg-[#1e3a5f] text-white px-3 py-1.5 rounded-t">
                 3. Pengalaman Belajar (Memahami → Mengaplikasi → Merefleksi)
               </h2>
-              <table className="w-full text-xs border-collapse border border-slate-300">
-                <thead>
-                  <tr className="bg-slate-100 text-slate-900">
-                    <th className="border border-slate-300 px-2.5 py-2 text-left w-[22%]">Tahap, Prinsip &amp; Waktu</th>
-                    <th className="border border-slate-300 px-2.5 py-2 text-left w-[39%]">Aktivitas Pendidik</th>
-                    <th className="border border-slate-300 px-2.5 py-2 text-left w-[39%]">Aktivitas Murid</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rpp.pengalamanBelajar.map((st, idx) => (
-                    <tr key={idx} className="align-top">
-                      <td className="border border-slate-300 px-2.5 py-2 bg-slate-50/60">
-                        {(st.syncLabel || (isGasingStyle && st.syncId)) && (
-                          <div className="mb-1">
-                            <span className="inline-block text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-900 text-white">
-                              {st.syncLabel || (st.syncId ? FRIENDLY_RPP_SYNC_LABEL[st.syncId] : '')}
+
+              {hasMultiMeeting ? (
+                <div className="space-y-3">
+                  {rpp.pertemuanSesi!.map((sesi) => {
+                    const sesiMenit = (sesi.langkahPembelajaran || []).reduce(
+                      (acc, st) => acc + Math.max(0, Number(st.durasiMenit || 0)),
+                      0
+                    );
+                    return (
+                      <div key={sesi.pertemuanKe} className="border border-slate-300 rounded-lg overflow-hidden">
+                        <div className="bg-slate-100 border-b border-slate-300 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div>
+                            <div className="font-extrabold text-slate-900">{sesi.judulSesi}</div>
+                            <div className="text-[11px] text-slate-700 mt-0.5">
+                              <strong>Fokus Kedalaman:</strong>{' '}
+                              <ScienceRichText text={sesi.fokusKedalaman} className="inline" />
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                            <span className="px-2 py-0.5 rounded bg-indigo-900 text-white font-bold">
+                              {sesi.bagianSinkronLkpd}
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-900 border border-emerald-200 font-semibold">
+                              SOLO: {sesi.targetSolo}
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-white text-slate-800 border border-slate-300 font-bold">
+                              {sesiMenit} menit
                             </span>
                           </div>
-                        )}
-                        <div className="font-bold text-slate-900">{st.tahap}</div>
-                        {st.namaFaseGasing && (
-                          <div className="text-[10px] font-semibold text-slate-700 mt-0.5 leading-snug">
-                            {st.namaFaseGasing}
-                          </div>
-                        )}
-                        <div className="text-[11px] font-bold text-indigo-700 mt-0.5">{st.durasiMenit} menit</div>
-                        {st.aturanPenilaian && (
-                          <div className="text-[10px] text-slate-600 mt-0.5 italic">
-                            {st.aturanPenilaian}
-                          </div>
-                        )}
-                        <div className="flex flex-wrap gap-1 mt-1">
-                          {st.prinsip.map((pr, pIdx) => (
-                            <span key={pIdx} className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-medium">
-                              {pr}
-                            </span>
-                          ))}
                         </div>
-                        {st.levelSolo && st.levelSolo !== '-' && (
-                          <div className="mt-1 text-[10px] font-semibold text-emerald-800">
-                            SOLO: {st.levelSolo}
+                        <table className="w-full text-xs border-collapse">
+                          <thead>
+                            <tr className="bg-slate-50 text-slate-800">
+                              <th className="border-r border-b border-slate-300 px-2.5 py-1.5 text-left w-[18%]">Tahap &amp; Waktu</th>
+                              <th className="border-r border-b border-slate-300 px-2.5 py-1.5 text-left w-[41%]">Aktivitas Pendidik</th>
+                              <th className="border-b border-slate-300 px-2.5 py-1.5 text-left w-[41%]">Aktivitas Murid</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {(sesi.langkahPembelajaran || []).map((step, sIdx) => (
+                              <tr key={sIdx} className="align-top border-b last:border-b-0 border-slate-200">
+                                <td className="border-r border-slate-300 px-2.5 py-2 bg-slate-50/50">
+                                  <div className="font-bold text-slate-900">{step.tahap}</div>
+                                  <div className="text-[11px] font-bold text-indigo-700 mt-0.5">{step.durasiMenit} menit</div>
+                                </td>
+                                <td className="border-r border-slate-300 px-2.5 py-2">
+                                  <ul className="list-disc pl-4 space-y-1 leading-relaxed">
+                                    {step.aktivitasGuru.map((a, aIdx) => (
+                                      <li key={aIdx}><ScienceRichText text={a} /></li>
+                                    ))}
+                                  </ul>
+                                </td>
+                                <td className="px-2.5 py-2">
+                                  <ul className="list-disc pl-4 space-y-1 leading-relaxed">
+                                    {step.aktivitasMurid.map((a, aIdx) => (
+                                      <li key={aIdx}><ScienceRichText text={a} /></li>
+                                    ))}
+                                  </ul>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    );
+                  })}
+                  <div className="px-3 py-1.5 bg-slate-100 border border-slate-300 rounded text-xs font-bold text-slate-900">
+                    Total Alokasi Waktu Modul Ajar: {totalMenitAktual} menit ({rpp.identitas.jpCount} JP • {rpp.pertemuanSesi!.length} Pertemuan)
+                  </div>
+                </div>
+              ) : (
+                <table className="w-full text-xs border-collapse border border-slate-300">
+                  <thead>
+                    <tr className="bg-slate-100 text-slate-900">
+                      <th className="border border-slate-300 px-2.5 py-2 text-left w-[22%]">Tahap, Prinsip &amp; Waktu</th>
+                      <th className="border border-slate-300 px-2.5 py-2 text-left w-[39%]">Aktivitas Pendidik</th>
+                      <th className="border border-slate-300 px-2.5 py-2 text-left w-[39%]">Aktivitas Murid</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rpp.pengalamanBelajar.map((st, idx) => (
+                      <tr key={idx} className="align-top">
+                        <td className="border border-slate-300 px-2.5 py-2 bg-slate-50/60">
+                          {(st.syncLabel || (isGasingStyle && st.syncId)) && (
+                            <div className="mb-1">
+                              <span className="inline-block text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-900 text-white">
+                                {st.syncLabel || (st.syncId ? FRIENDLY_RPP_SYNC_LABEL[st.syncId] : '')}
+                              </span>
+                            </div>
+                          )}
+                          <div className="font-bold text-slate-900">{st.tahap}</div>
+                          {st.namaFaseGasing && (
+                            <div className="text-[10px] font-semibold text-slate-700 mt-0.5 leading-snug">
+                              {st.namaFaseGasing}
+                            </div>
+                          )}
+                          <div className="text-[11px] font-bold text-indigo-700 mt-0.5">{st.durasiMenit} menit</div>
+                          {st.aturanPenilaian && (
+                            <div className="text-[10px] text-slate-600 mt-0.5 italic">
+                              {st.aturanPenilaian}
+                            </div>
+                          )}
+                          <div className="flex flex-wrap gap-1 mt-1">
+                            {st.prinsip.map((pr, pIdx) => (
+                              <span key={pIdx} className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-medium">
+                                {pr}
+                              </span>
+                            ))}
                           </div>
-                        )}
-                      </td>
-                      <td className="border border-slate-300 px-2.5 py-2">
-                        <ul className="list-disc pl-4 space-y-1 leading-relaxed">
-                          {st.aktivitasGuru.map((a, aIdx) => (
-                            <li key={aIdx}><ScienceRichText text={a} /></li>
-                          ))}
-                        </ul>
-                      </td>
-                      <td className="border border-slate-300 px-2.5 py-2">
-                        <ul className="list-disc pl-4 space-y-1 leading-relaxed">
-                          {st.aktivitasMurid.map((a, aIdx) => (
-                            <li key={aIdx}><ScienceRichText text={a} /></li>
-                          ))}
-                        </ul>
+                          {st.levelSolo && st.levelSolo !== '-' && (
+                            <div className="mt-1 text-[10px] font-semibold text-emerald-800">
+                              SOLO: {st.levelSolo}
+                            </div>
+                          )}
+                        </td>
+                        <td className="border border-slate-300 px-2.5 py-2">
+                          <ul className="list-disc pl-4 space-y-1 leading-relaxed">
+                            {st.aktivitasGuru.map((a, aIdx) => (
+                              <li key={aIdx}><ScienceRichText text={a} /></li>
+                            ))}
+                          </ul>
+                        </td>
+                        <td className="border border-slate-300 px-2.5 py-2">
+                          <ul className="list-disc pl-4 space-y-1 leading-relaxed">
+                            {st.aktivitasMurid.map((a, aIdx) => (
+                              <li key={aIdx}><ScienceRichText text={a} /></li>
+                            ))}
+                          </ul>
+                        </td>
+                      </tr>
+                    ))}
+                    <tr className="bg-slate-100 font-bold">
+                      <td className="border border-slate-300 px-2.5 py-1.5" colSpan={3}>
+                        Total Alokasi Waktu: {totalMenitAktual} menit ({rpp.identitas.jpCount} JP)
                       </td>
                     </tr>
-                  ))}
-                  <tr className="bg-slate-100 font-bold">
-                    <td className="border border-slate-300 px-2.5 py-1.5" colSpan={3}>
-                      Total Alokasi Waktu: {totalMenitAktual} menit ({rpp.identitas.jpCount} JP)
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
+                  </tbody>
+                </table>
+              )}
 
               {/* Diferensiasi */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 avoid-break text-xs">
@@ -873,27 +1000,6 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
                     </tbody>
                   </table>
                 </div>
-
-                {rpp.validationChecklist && rpp.validationChecklist.length > 0 && (
-                  <div className="p-2.5 rounded bg-slate-50 border border-slate-200 avoid-break">
-                    <strong className="block text-slate-800 mb-1 text-[11px]">Validator Otomatis Kualitas RPP:</strong>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[10px]">
-                      {rpp.validationChecklist.map((vc, idx) => (
-                        <div key={idx} className="flex items-start gap-1.5 text-slate-700">
-                          {vc.passed ? (
-                            <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0 mt-0.5" />
-                          ) : (
-                            <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0 mt-0.5" />
-                          )}
-                          <span>
-                            {vc.label}
-                            {vc.note ? ` (${vc.note})` : ''}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 avoid-break">
                   <div className="p-2 rounded border border-slate-200">

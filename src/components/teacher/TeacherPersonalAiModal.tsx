@@ -41,11 +41,13 @@ interface PersonalAiState {
 }
 
 const DEFAULT_MODELS: SupportedModel[] = [
-  { id: 'auto', label: 'Otomatis (Disarankan — Model Terbaru & Tercepat)' },
-  { id: 'gemini-flash-lite-latest', label: 'Gemini Flash-Lite Terbaru' },
-  { id: 'gemini-flash-latest', label: 'Gemini Flash Terbaru' },
-  { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite' },
-  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
+  { id: 'auto', label: 'Otomatis Pintar (Disarankan — Pro/Flash untuk RPP & LKPD, Flash-Lite untuk ringan)' },
+  { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (Penalaran Tertinggi — SVG, HOTS & MIPA)' },
+  { id: 'gemini-pro-latest', label: 'Gemini Pro Terbaru (Alias Resmi Google)' },
+  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Cepat & Akurat)' },
+  { id: 'gemini-flash-latest', label: 'Gemini Flash Terbaru (Alias Resmi Google)' },
+  { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite (Paling Hemat Kuota)' },
+  { id: 'gemini-flash-lite-latest', label: 'Gemini Flash-Lite Terbaru (Alias Resmi Google)' },
 ];
 
 async function parseJsonSafe(res: Response, fallback: string) {

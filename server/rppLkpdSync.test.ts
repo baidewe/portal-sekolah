@@ -14,15 +14,30 @@ import {
   resolvePhaseCalibration,
   resolveSubjectDiscipline,
   PPA2025_PEDAGOGICAL_MODELS,
+  buildMultiMeetingProgressionPlan,
   buildRppSkillPrompt,
   validateAndNormalizeStructuredRpp,
   CANONICAL_SYNC_STAGES,
   BuildRppPromptInput,
 } from './rppSkillEngine';
+import { buildPpa2025ProtaPromesRuleBlock } from './ppa2025RuleBase';
 import {
   buildSyncedLkpdPrompt,
+  resolveLkpdStageMeetingLabel,
   validateAndNormalizeStructuredLkpd,
 } from './lkpdSkillEngine';
+import { extractProtaChapterOptions } from '../src/domains/academic/protaPromesTypes';
+import { sanitizeSafeDiagramSvg } from '../src/components/shared/svgDiagramSanitizer';
+import {
+  SUPPORTED_GEMINI_MODELS,
+  resolveAiTaskTier,
+  buildCandidateModelsForTier,
+  rankModelsForTier,
+} from './aiGateway';
+import {
+  extractJsonObjectFromRawText,
+  wrapPromptForExternalGeminiChat,
+} from './teacherAiApi';
 
 const sampleMeta: BuildRppPromptInput = {
   groundingPromptText: 'Sekolah SMA Islam Diponegoro Wagir.',
@@ -161,6 +176,8 @@ test('RPP Engine v1.2-complete embeds Phase Calibration, Guardrails, 15/25/20/15
   assert.equal(rpp.observasiFormatif?.length, 4);
   assert.equal(rpp.observasiFormatif?.[0].bagianLabel?.startsWith('Bagian A'), true);
   assert.equal(rpp.asesmen.rubrikKktp.length, 3);
+  assert.equal(rpp.asesmen.rubrikKktp[0].aspek, 'Ketepatan Konsep & Pola');
+  assert.equal(rpp.identitas.modelPembelajaranLabel, 'Problem-Based Learning (PBL)');
   assert.equal(rpp.validationChecklist?.every((v) => v.passed), true);
 });
 
@@ -387,4 +404,235 @@ test('STEM Formatting v2.0-mipa: auto-fixes Unicode in LaTeX, Indonesian decimal
   assert.equal(cleaned.includes("`5'-AUG-CGA-UAA-3'`"), true);
   // Compiles with 0 KaTeX errors!
   assert.deepEqual(detectBrokenFormulaIssues(cleaned), []);
+});
+
+test('Prota/Promes PPA 2025 Hal. 21-24 rule block embeds TP components, Table 3.3 ATP sequencing, Phase Calibration, Discipline hint, and EYD V', () => {
+  const matBlock = buildPpa2025ProtaPromesRuleBlock('MAT WAJIB', 'E');
+  assert.equal(matBlock.includes('PPA 2025 Hal. 21'), true);
+  assert.equal(matBlock.includes('Tabel 3.3 PPA 2025 Hal. 23'), true);
+  assert.equal(matBlock.includes('Konkret ke Abstrak'), true);
+  assert.equal(matBlock.includes('Hierarki'), true);
+  assert.equal(matBlock.includes('Fase E (SMA/MA/SMK)'), true);
+  assert.equal(matBlock.includes('Khusus Matematika'), true);
+  assert.equal(matBlock.includes('EYD V'), true);
+  // Macro Prota/Promes block must NOT bloat with micro RPP/LKPD stages
+  assert.equal(matBlock.includes('Tantangan 60 Detik'), false);
+
+  const bioBlock = buildPpa2025ProtaPromesRuleBlock('Biologi', 'F');
+  assert.equal(bioBlock.includes('struktur–fungsi'), true);
+  assert.equal(bioBlock.includes('*Genus spesies*'), true);
+
+  const langBlock = buildPpa2025ProtaPromesRuleBlock('BHS. INDONESIA', 'E');
+  assert.equal(langBlock.includes('tanpa memaksakan istilah rumus'), true);
+});
+
+test('Multi-meeting Modul Ajar (Pertemuan 1 s.d. 3) builds 3 SOLO-progressive sessions summing to 270 min & syncs LKPD meeting badges', () => {
+  const plan3 = buildMultiMeetingProgressionPlan(1, 3);
+  assert.equal(plan3.length, 3);
+  assert.equal(plan3[0].bagianSinkronLkpd, 'Bagian A & Bagian B');
+  assert.equal(plan3[1].bagianSinkronLkpd, 'Bagian C & Bagian D');
+  assert.equal(plan3[2].bagianSinkronLkpd, 'Bagian E (Sumatif)');
+
+  const multiMeta: BuildRppPromptInput = {
+    ...sampleMeta,
+    pertemuan: 1,
+    pertemuanAkhir: 3,
+    jpCount: 2,
+    jpMinutes: 45,
+  };
+  const prompt = buildRppSkillPrompt(multiMeta);
+  assert.equal(prompt.includes('3 Pertemuan berjenjang'), true);
+  assert.equal(prompt.includes('270 menit total'), true);
+  assert.equal(prompt.includes('"pertemuanSesi"'), true);
+
+  const rppMulti = validateAndNormalizeStructuredRpp({}, multiMeta);
+  assert.equal(rppMulti.identitas.pertemuanKe, 1);
+  assert.equal(rppMulti.identitas.pertemuanAkhir, 3);
+  assert.equal(rppMulti.identitas.jumlahPertemuan, 3);
+  assert.equal(rppMulti.identitas.jpCount, 6);
+  assert.equal(rppMulti.identitas.totalMenit, 270);
+  assert.equal(rppMulti.pertemuanSesi?.length, 3);
+  for (const s of rppMulti.pertemuanSesi || []) {
+    const sumSteps = s.langkahPembelajaran.reduce((acc, st) => acc + st.durasiMenit, 0);
+    assert.equal(sumSteps, 90);
+  }
+
+  // Synced LKPD inherits multi-meeting range & stamps Bagian A-E meeting badges
+  const lkpdMulti = validateAndNormalizeStructuredLkpd({}, rppMulti);
+  assert.equal(lkpdMulti.identitas.pertemuanKe, 1);
+  assert.equal(lkpdMulti.identitas.pertemuanAkhir, 3);
+  assert.equal(lkpdMulti.identitas.jumlahPertemuan, 3);
+  assert.equal(lkpdMulti.tahapanLkpd[0].pertemuanLabel, 'Pertemuan Ke-1');
+  assert.equal(lkpdMulti.tahapanLkpd[1].pertemuanLabel, 'Pertemuan Ke-1');
+  assert.equal(lkpdMulti.tahapanLkpd[2].pertemuanLabel, 'Pertemuan Ke-2');
+  assert.equal(lkpdMulti.tahapanLkpd[3].pertemuanLabel, 'Pertemuan Ke-2');
+  assert.equal(lkpdMulti.tahapanLkpd[4].pertemuanLabel, 'Pertemuan Ke-3');
+  assert.equal(resolveLkpdStageMeetingLabel('STAGE_1_GATE', 1, 1), undefined);
+
+  // Prota chapter options compute exact startMeeting..endMeeting per chapter
+  const opts = extractProtaChapterOptions(
+    [
+      {
+        id: 'prota1',
+        jpPerWeek: 2,
+        ganjilAvailableMeetings: 10,
+        ganjilAvailableJP: 20,
+        chapters: [
+          { id: 'c1', semester: 'ganjil', title: 'Bab 1', tps: [{ meetings: 2 }, { meetings: 1 }] },
+          { id: 'c2', semester: 'ganjil', title: 'Bab 2', tps: [{ meetings: 3 }] },
+        ],
+      },
+    ],
+    'ganjil'
+  );
+  assert.equal(opts[0].startMeeting, 1);
+  assert.equal(opts[0].endMeeting, 3);
+  assert.equal(opts[1].startMeeting, 4);
+  assert.equal(opts[1].endMeeting, 6);
+  assert.equal(opts[1].jpPerMeeting, 2);
+});
+
+test('Publisher-grade LKPD: SVG anti-XSS sanitizer, observationTable, errorAnalysisBox, and showCalculationBox', () => {
+  // 1. Valid geometric SVG passes and becomes print-responsive
+  const cleanSvg = sanitizeSafeDiagramSvg(
+    '<svg viewBox="0 0 560 200"><polygon points="40,160 200,160 200,70" fill="#f0f9ff" stroke="#1e3a5f"/><text x="70" y="150">30°</text></svg>'
+  );
+  assert.ok(cleanSvg);
+  assert.equal(cleanSvg!.includes('<polygon'), true);
+  assert.equal(cleanSvg!.includes('max-height:260px'), true);
+
+  // 2. Malicious SVG with script / onload / foreignObject is neutralized or rejected
+  const xssSvg = sanitizeSafeDiagramSvg(
+    '<svg onload="alert(1)" viewBox="0 0 200 100"><script>alert(2)</script><line x1="0" y1="0" x2="100" y2="100" onclick="evil()"/></svg>'
+  );
+  assert.ok(xssSvg);
+  assert.equal(xssSvg!.includes('script'), false);
+  assert.equal(xssSvg!.includes('onload'), false);
+  assert.equal(xssSvg!.includes('onclick'), false);
+
+  const badHtmlSvg = sanitizeSafeDiagramSvg('<svg><img src="x" onerror="alert(1)"/></svg>');
+  assert.equal(badHtmlSvg, null);
+
+  // 3. LKPD engine normalizes observationTable, diagramSvg, errorAnalysisBox, and showCalculationBox
+  const rpp = validateAndNormalizeStructuredRpp({}, sampleMeta);
+  const lkpdPrompt = buildSyncedLkpdPrompt(rpp);
+  assert.equal(lkpdPrompt.includes('observationTable'), true);
+  assert.equal(lkpdPrompt.includes('diagramSvg'), true);
+  assert.equal(lkpdPrompt.includes('errorAnalysisBox'), true);
+
+  const lkpd = validateAndNormalizeStructuredLkpd(
+    {
+      tahapanLkpd: [
+        { syncId: 'STAGE_1_GATE', aktivitasAtauSoal: ['Cek sudut siku-siku'] },
+        {
+          syncId: 'STAGE_2_CONCRETE',
+          diagramSvg:
+            '<svg viewBox="0 0 400 180"><polygon points="20,150 180,150 180,50" stroke="#1e3a5f" fill="none"/></svg>',
+          diagramCaption: 'Gambar 1. Segitiga siku-siku untuk diukur.',
+          observationTable: {
+            caption: 'Tabel 1. Pengukuran Segitiga',
+            headers: ['Segitiga', 'x (cm)', 'y (cm)', 'r (cm)'],
+            rows: [
+              ['A (Kecil)', '', '', ''],
+              ['B (Sedang)', '', '', ''],
+            ],
+          },
+          aktivitasAtauSoal: ['Ukur sisi segitiga dan lengkapi Tabel 1.'],
+        },
+        {
+          syncId: 'STAGE_3_ABSTRACT',
+          errorAnalysisBox: {
+            judul: 'Analisis Kesalahan Dimas',
+            kutipanSiswa: 'Dimas menulis $\\sin \\theta = \\frac{8}{10}$ padahal sisi depan adalah $6$ cm.',
+            pertanyaanAnalisis: 'Di mana letak kekeliruan Dimas?',
+          },
+          showCalculationBox: true,
+          aktivitasAtauSoal: ['Lengkapi rumus perbandingan sisi.'],
+        },
+        { syncId: 'STAGE_4_REFLEX', aktivitasAtauSoal: ['Tebak cepat nilai $\\sin 30^\\circ$.'] },
+        { syncId: 'STAGE_5_TRANSFER', aktivitasAtauSoal: ['Selesaikan pengukuran lapangan.'] },
+      ],
+    },
+    rpp
+  );
+
+  assert.ok(lkpd.tahapanLkpd[1].diagramSvg?.includes('<polygon'));
+  assert.equal(lkpd.tahapanLkpd[1].diagramCaption, 'Gambar 1. Segitiga siku-siku untuk diukur.');
+  assert.equal(lkpd.tahapanLkpd[1].observationTable?.headers.length, 4);
+  assert.equal(lkpd.tahapanLkpd[1].observationTable?.rows.length, 2);
+  assert.equal(lkpd.tahapanLkpd[2].errorAnalysisBox?.judul, 'Analisis Kesalahan Dimas');
+  assert.equal(lkpd.tahapanLkpd[2].showCalculationBox, true);
+  assert.equal(lkpd.tahapanLkpd[4].showCalculationBox, true);
+  assert.equal(lkpd.syncAudit.formulaTextClean, true);
+});
+
+test('Option A Smart Tier Routing: prioritizes Pro/Flash for reasoning tasks (RPP/LKPD) and Flash-Lite for standard tasks', () => {
+  // 1. Supported models list includes Gemini Pro options
+  assert.ok(SUPPORTED_GEMINI_MODELS.some((m) => m.id === 'gemini-2.5-pro'));
+  assert.ok(SUPPORTED_GEMINI_MODELS.some((m) => m.id === 'gemini-pro-latest'));
+
+  // 2. Task tier resolver distinguishes heavy precision vs standard tasks
+  assert.equal(resolveAiTaskTier('teacher_rpp_skill'), 'reasoning');
+  assert.equal(resolveAiTaskTier('teacher_lkpd_synced'), 'reasoning');
+  assert.equal(resolveAiTaskTier('teacher_suggest_promes'), 'reasoning');
+  assert.equal(resolveAiTaskTier('teacher_draft_student_note'), 'standard');
+  assert.equal(resolveAiTaskTier('analyze_calendar'), 'standard');
+
+  // 3. Discovered live models ranked per tier
+  const discovered = [
+    'gemini-2.5-flash-lite',
+    'gemini-2.5-flash',
+    'gemini-2.5-pro',
+    'gemini-flash-lite-latest',
+    'gemini-flash-latest',
+  ];
+  const reasoningOrder = rankModelsForTier(discovered, 'reasoning');
+  const standardOrder = rankModelsForTier(discovered, 'standard');
+
+  // Reasoning puts Flash-latest & 2.5-Pro & 2.5-Flash ABOVE Flash-Lite!
+  assert.ok(reasoningOrder.indexOf('gemini-2.5-pro') < reasoningOrder.indexOf('gemini-flash-lite-latest'));
+  assert.ok(reasoningOrder.indexOf('gemini-2.5-flash') < reasoningOrder.indexOf('gemini-2.5-flash-lite'));
+
+  // Standard keeps Flash-Lite first to save school API quota
+  assert.equal(standardOrder[0], 'gemini-flash-lite-latest');
+
+  // 4. Explicit preferred model always stays at index 0
+  const explicit = buildCandidateModelsForTier('gemini-2.5-pro', discovered, 'standard');
+  assert.equal(explicit[0], 'gemini-2.5-pro');
+});
+
+test('Option B Hybrid Gemini belajar.id: extracts fenced JSON and repairs single-backslash LaTeX commands safely', () => {
+  const pastedGeminiReply = [
+    'Tentu Bapak/Ibu Guru, berikut hasil JSON LKPD sesuai standar sekolah:',
+    '```json',
+    '{',
+    '  "judulLkpd": "LKPD Trigonometri Segitiga Siku-Siku",',
+    '  "rumusContoh": "Nilai $\\sin \\theta = \\dfrac{3}{5} = 0{,}6$ dan $\\frac{4}{5} \\times 10 = 8$ untuk $\\text{sisi depan}$.",',
+    '  "catatan": "Koma berlebih aman",',
+    '}',
+    '```',
+    'Semoga bermanfaat untuk pembelajaran besok!',
+  ].join('\n');
+
+  // Simulate Gemini web chat emitting single backslashes (\sin, \theta, \dfrac, \frac, \times, \text)
+  const rawWithSingleBackslashes = pastedGeminiReply.replace(/\\\\/g, '\\');
+  const res = extractJsonObjectFromRawText(rawWithSingleBackslashes);
+  assert.equal(res.ok, true);
+  if (res.ok) {
+    assert.equal(res.data.judulLkpd, 'LKPD Trigonometri Segitiga Siku-Siku');
+    assert.ok(String(res.data.rumusContoh).includes('\\dfrac{3}{5}'));
+    assert.ok(String(res.data.rumusContoh).includes('\\theta'));
+    assert.ok(String(res.data.rumusContoh).includes('\\frac{4}{5}'));
+    assert.ok(String(res.data.rumusContoh).includes('\\times'));
+    assert.ok(String(res.data.rumusContoh).includes('\\text{sisi depan}'));
+  }
+
+  // Wrapper prompt clearly instructs Gemini web chat to output pure ```json block
+  const wrapped = wrapPromptForExternalGeminiChat('CORE_PROMPT', 'LKPD Tersinkron');
+  assert.ok(wrapped.includes('```json'));
+  assert.ok(wrapped.includes('CORE_PROMPT'));
+
+  // Empty or non-JSON input yields friendly error
+  const emptyRes = extractJsonObjectFromRawText('   ');
+  assert.equal(emptyRes.ok, false);
 });

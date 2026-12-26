@@ -8,7 +8,7 @@ import {
 import { collection, query, where, getDocs, addDoc, deleteDoc, doc, setDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import Papa from 'papaparse';
-import { Users, FileText, CheckSquare, Award, MessageSquare, AlertCircle, X, Edit2, Eye, Clock, FileDown, RefreshCw, Trash2, Key, Calendar, BookOpen, CheckCircle, Search, Upload, Link as LinkIcon, Sparkles, Copy, Printer, StickyNote, ShieldCheck, LayoutGrid, List, ChevronDown } from 'lucide-react';
+import { Users, FileText, CheckSquare, Award, MessageSquare, AlertCircle, X, Edit2, Eye, Clock, FileDown, RefreshCw, Trash2, Key, Calendar, BookOpen, CheckCircle, Search, Upload, Link as LinkIcon, Sparkles, Copy, Printer, StickyNote, ShieldCheck, LayoutGrid, List, ChevronDown, ExternalLink } from 'lucide-react';
 import KetersediaanPanel from './KetersediaanPanel';
 import TeacherToolsView from './TeacherToolsView';
 import PiketPanel from './PiketPanel';
@@ -62,6 +62,7 @@ import StructuredRppDocumentModal, {
 import StructuredLkpdDocumentModal, {
   StructuredLkpdDocumentClient,
 } from '../../components/academic/StructuredLkpdDocumentModal';
+import { HybridGeminiBelajarIdModal } from '../../components/academic/HybridGeminiBelajarIdModal';
 import { loadSchoolLetterhead } from '../../domains/legal/legalDocumentService';
 import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
 
@@ -1909,8 +1910,174 @@ function MateriPanel({ profile, frozen }: any) {
   const [generatingSyncedLkpd, setGeneratingSyncedLkpd] = useState(false);
   const [savingLkpdArchive, setSavingLkpdArchive] = useState(false);
   const [schoolLetterhead, setSchoolLetterhead] = useState<SchoolLetterheadInfo | null>(null);
+  const [hybridMode, setHybridMode] = useState<'rpp' | 'lkpd' | null>(null);
+  const [hybridPromptText, setHybridPromptText] = useState('');
+  const [hybridPromptLoading, setHybridPromptLoading] = useState(false);
+  const [hybridImporting, setHybridImporting] = useState(false);
+  const [hybridError, setHybridError] = useState('');
+  const [hybridTargetRpp, setHybridTargetRpp] = useState<StructuredRppDocumentClient | null>(null);
+  const [hybridSourceDocId, setHybridSourceDocId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const buildCurrentRppPayload = () => ({
+    tenantId: activeTenant?.id,
+    subject: selectedSubject,
+    className: selectedClass,
+    topic: judul.trim(),
+    pertemuan: Math.max(1, Number(pertemuan) || 1),
+    pertemuanAkhir: Math.max(
+      Math.max(1, Number(pertemuan) || 1),
+      Number(pertemuanAkhir || pertemuan) || 1
+    ),
+    jpCount: rppJpCount,
+    semester: activeSemesterName || 'Ganjil',
+    academicYear: activeYearName || '2026/2027',
+    format: rppFormat,
+    pedagogicalStyle: rppStyle,
+    pedagogicalModel: rppModel,
+    classroomMode: rppFacility,
+    differentiationMode: rppDiff,
+    selectedTp: rppSelectedTp || undefined,
+    linkedPromesTitle: selectedPromesChapter?.title,
+    linkedPromesJP: selectedPromesChapter?.targetJP,
+    teacherNotes: rppTeacherNotes.trim() || undefined,
+    teacherNameOverride: profile?.name || profile?.displayName || undefined,
+  });
+
+  const handleOpenHybridRpp = async () => {
+    if (!selectedClass || !selectedSubject || !judul.trim()) {
+      setAiDraftError('Pilih Kelas, Mata Pelajaran penugasan Anda, dan isi Judul Topik terlebih dahulu.');
+      return;
+    }
+    setAiDraftError('');
+    setHybridMode('rpp');
+    setHybridTargetRpp(null);
+    setHybridSourceDocId(null);
+    setHybridPromptText('');
+    setHybridError('');
+    setHybridPromptLoading(true);
+    try {
+      const [lh, res] = await Promise.all([
+        schoolLetterhead
+          ? Promise.resolve(schoolLetterhead)
+          : loadSchoolLetterhead(activeTenant?.id || 'default', activeTenant?.name || 'Satuan Pendidikan'),
+        fetch('/api/ai/teacher/prepare-rpp-prompt', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify(buildCurrentRppPayload()),
+        }),
+      ]);
+      if (lh && !schoolLetterhead) setSchoolLetterhead(lh);
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success || !json?.prompt) {
+        setHybridError(json?.error || 'Gagal menyiapkan prompt RPP untuk Gemini belajar.id.');
+        return;
+      }
+      setHybridPromptText(json.prompt);
+      setAiDraftGrounding(json.grounding || null);
+    } catch {
+      setHybridError('Gagal terhubung ke server saat menyiapkan prompt.');
+    } finally {
+      setHybridPromptLoading(false);
+    }
+  };
+
+  const handleOpenHybridLkpd = async (
+    rppDoc: StructuredRppDocumentClient,
+    linkedRppDocId?: string
+  ) => {
+    setHybridMode('lkpd');
+    setHybridTargetRpp(rppDoc);
+    setHybridSourceDocId(linkedRppDocId || null);
+    setHybridPromptText('');
+    setHybridError('');
+    setHybridPromptLoading(true);
+    try {
+      const [lh, res] = await Promise.all([
+        schoolLetterhead
+          ? Promise.resolve(schoolLetterhead)
+          : loadSchoolLetterhead(activeTenant?.id || 'default', activeTenant?.name || 'Satuan Pendidikan'),
+        fetch('/api/ai/teacher/prepare-lkpd-prompt', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            tenantId: activeTenant?.id,
+            rpp: rppDoc,
+            teacherNotes: rppTeacherNotes.trim() || undefined,
+          }),
+        }),
+      ]);
+      if (lh && !schoolLetterhead) setSchoolLetterhead(lh);
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success || !json?.prompt) {
+        setHybridError(json?.error || 'Gagal menyiapkan prompt LKPD untuk Gemini belajar.id.');
+        return;
+      }
+      setHybridPromptText(json.prompt);
+    } catch {
+      setHybridError('Gagal terhubung ke server saat menyiapkan prompt LKPD.');
+    } finally {
+      setHybridPromptLoading(false);
+    }
+  };
+
+  const handleImportHybridJson = async (rawJsonText: string) => {
+    if (!hybridMode) return;
+    setHybridImporting(true);
+    setHybridError('');
+    try {
+      if (hybridMode === 'rpp') {
+        const res = await fetch('/api/ai/teacher/import-rpp-json', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            ...buildCurrentRppPayload(),
+            rawJsonText,
+          }),
+        });
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json?.success || !json?.rpp) {
+          setHybridError(json?.error || 'Gagal memproses JSON RPP dari Gemini belajar.id.');
+          return;
+        }
+        setStructuredRpp(json.rpp);
+        setStructuredRppModel(json.model || 'Hybrid Gemini belajar.id');
+        setAiDraftGrounding(json.grounding || null);
+        setHybridMode(null);
+        setShowRppModal(true);
+      } else {
+        const res = await fetch('/api/ai/teacher/import-lkpd-json', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            tenantId: activeTenant?.id,
+            rpp: hybridTargetRpp,
+            rawJsonText,
+          }),
+        });
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json?.success || !json?.lkpd) {
+          setHybridError(json?.error || 'Gagal memproses JSON LKPD dari Gemini belajar.id.');
+          return;
+        }
+        setStructuredLkpd(json.lkpd);
+        setStructuredLkpdModel(json.model || 'Hybrid Gemini belajar.id');
+        setStructuredLkpdSourceDocId(hybridSourceDocId);
+        setHybridMode(null);
+        setShowRppModal(false);
+        setShowLkpdModal(true);
+      }
+    } catch {
+      setHybridError('Gagal terhubung ke server saat mengimpor JSON.');
+    } finally {
+      setHybridImporting(false);
+    }
+  };
 
   const handleGenerateStructuredRpp = async () => {
     const finalSubject = selectedSubject;
@@ -1935,7 +2102,11 @@ function MateriPanel({ profile, frozen }: any) {
             subject: finalSubject,
             className: selectedClass,
             topic: judul.trim(),
-            pertemuan: Number(pertemuan) || 1,
+            pertemuan: Math.max(1, Number(pertemuan) || 1),
+            pertemuanAkhir: Math.max(
+              Math.max(1, Number(pertemuan) || 1),
+              Number(pertemuanAkhir || pertemuan) || 1
+            ),
             jpCount: rppJpCount,
             semester: activeSemesterName || 'Ganjil',
             academicYear: activeYearName || '2026/2027',
@@ -2061,13 +2232,14 @@ function MateriPanel({ profile, frozen }: any) {
       }
 
       const nowMs = Date.now();
-      const pNum = String(Math.max(1, Number(lkpdDoc.identitas?.pertemuanKe) || 1));
+      const pStart = Math.max(1, Number(lkpdDoc.identitas?.pertemuanKe) || 1);
+      const pEnd = Math.max(pStart, Number(lkpdDoc.identitas?.pertemuanAkhir) || pStart);
       const newLkpdDoc: TeacherDocRecord = {
         id: `tdoc_${nowMs}`,
         tenantId: activeTenant?.id,
         teacherId: profile?.uid || '',
-        pertemuan: pNum,
-        pertemuanAkhir: pNum,
+        pertemuan: String(pStart),
+        pertemuanAkhir: String(pEnd),
         jenis: 'LKPD',
         judul: lkpdDoc.judulLkpd || `LKPD Tersinkron: ${lkpdDoc.linkedRppTitle}`,
         link: uploadJson.url,
@@ -2769,6 +2941,16 @@ function MateriPanel({ profile, frozen }: any) {
                     if (ch) {
                       setSelectedPromesChapter({ title: ch.title, targetJP: ch.targetJP });
                       setJudul(ch.title);
+                      if (ch.startMeeting && ch.endMeeting && ch.endMeeting >= ch.startMeeting) {
+                        setPertemuan(String(ch.startMeeting));
+                        setPertemuanAkhir(String(ch.endMeeting));
+                      } else if (ch.meetings && ch.meetings >= 1) {
+                        const baseStart = Math.max(1, Number(pertemuan) || 1);
+                        setPertemuanAkhir(String(baseStart + ch.meetings - 1));
+                      }
+                      if (ch.jpPerMeeting && ch.jpPerMeeting >= 1) {
+                        setRppJpCount(Math.min(6, Math.max(1, Math.round(ch.jpPerMeeting))));
+                      }
                     } else {
                       setSelectedPromesChapter(null);
                     }
@@ -2811,7 +2993,7 @@ function MateriPanel({ profile, frozen }: any) {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="text-sm font-semibold text-gray-700">Judul Topik / Dokumen:</label>
                 {jenis === 'RPP' ? (
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     {structuredRpp && (
                       <button
                         type="button"
@@ -2821,6 +3003,16 @@ function MateriPanel({ profile, frozen }: any) {
                         <Eye className="w-3.5 h-3.5" /> Buka Pratinjau RPP
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenHybridRpp()}
+                      disabled={aiDraftLoading}
+                      title="Gunakan akun Gemini belajar.id Anda (salin prompt standar sekolah lalu tempel hasil JSON — Rp 0 kuota API sekolah)"
+                      className="inline-flex items-center gap-1.5 text-xs font-bold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-300 px-3 py-1.5 rounded-lg disabled:opacity-50"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Mode Gemini belajar.id
+                    </button>
                     <button
                       type="button"
                       onClick={handleGenerateStructuredRpp}
@@ -2858,8 +3050,23 @@ function MateriPanel({ profile, frozen }: any) {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                     <ShieldCheck className="w-4 h-4 text-indigo-600" />
-                    Pengaturan Skill RPP (Default: GASING × BBL × Deep Learning • EYD V • Rumus STEM Akurat)
+                    Pengaturan Skill RPP (PPA Revisi 2025 + CP Verbatim BSKAP 046/2025 + MIPA v2.0)
                   </span>
+                  {(() => {
+                    const pStart = Math.max(1, Number(pertemuan) || 1);
+                    const pEnd = Math.max(pStart, Number(pertemuanAkhir || pertemuan) || pStart);
+                    const mCount = Math.min(6, pEnd - pStart + 1);
+                    const totalJp = mCount * rppJpCount;
+                    return mCount >= 2 ? (
+                      <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-900 border border-indigo-200">
+                        Modul Ajar Multi-Pertemuan: Ke-{pStart} s.d. {pStart + mCount - 1} ({mCount} Pertemuan × {rppJpCount} JP = {totalJp} JP • Berjenjang SOLO)
+                      </span>
+                    ) : (
+                      <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-slate-200/80 text-slate-700">
+                        Mode RPP 1 Pertemuan (Ke-{pStart} • {rppJpCount} JP)
+                      </span>
+                    );
+                  })()}
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 text-xs">
                   <div>
@@ -2902,14 +3109,14 @@ function MateriPanel({ profile, frozen }: any) {
                     </select>
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-600 mb-1">Alokasi JP</label>
+                    <label className="block font-semibold text-slate-600 mb-1">JP / Pertemuan</label>
                     <select
                       value={rppJpCount}
                       onChange={(e) => setRppJpCount(Number(e.target.value) || 2)}
                       className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
                     >
                       {[1, 2, 3, 4, 5, 6].map((jp) => (
-                        <option key={jp} value={jp}>{jp} JP</option>
+                        <option key={jp} value={jp}>{jp} JP / Pertemuan</option>
                       ))}
                     </select>
                   </div>
@@ -3406,9 +3613,27 @@ function MateriPanel({ profile, frozen }: any) {
           modelUsed={structuredRppModel}
           generatingSyncedLkpd={generatingSyncedLkpd}
           onGenerateSyncedLkpd={(rppDoc) => void handleGenerateSyncedLkpd(rppDoc, editingId || undefined)}
+          onOpenHybridLkpd={(rppDoc) => void handleOpenHybridLkpd(rppDoc, editingId || undefined)}
           onChange={setStructuredRpp}
           onAttachOfficialHtml={handleAttachStructuredRppHtml}
           onClose={() => setShowRppModal(false)}
+        />
+      )}
+
+      {hybridMode && (
+        <HybridGeminiBelajarIdModal
+          mode={hybridMode}
+          titleContext={
+            hybridMode === 'rpp'
+              ? `${selectedSubject || 'Mapel'} • Kelas ${selectedClass || '-'} • ${judul.trim()}`
+              : `${hybridTargetRpp?.identitas?.mataPelajaran || selectedSubject || 'Mapel'} • ${hybridTargetRpp?.judulRpp || judul.trim()}`
+          }
+          promptText={hybridPromptText}
+          loadingPrompt={hybridPromptLoading}
+          importing={hybridImporting}
+          errorMessage={hybridError}
+          onImportJson={handleImportHybridJson}
+          onClose={() => setHybridMode(null)}
         />
       )}
 

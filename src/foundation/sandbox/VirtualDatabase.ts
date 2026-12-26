@@ -1044,11 +1044,13 @@ class VirtualDatabaseEngine {
         const uid = String(actor?.uid || 'virtual_teacher');
         const keyDocId = `${tid}__${uid}`;
         const defaultModels = [
-          { id: 'auto', label: 'Otomatis (Disarankan — Pilih Model Terbaru & Tercepat)' },
-          { id: 'gemini-flash-lite-latest', label: 'Gemini Flash-Lite Terbaru (Alias Resmi Google)' },
+          { id: 'auto', label: 'Otomatis Pintar (Disarankan — Pro/Flash untuk RPP & LKPD, Flash-Lite untuk ringan)' },
+          { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (Penalaran Tertinggi — SVG, HOTS & MIPA)' },
+          { id: 'gemini-pro-latest', label: 'Gemini Pro Terbaru (Alias Resmi Google)' },
+          { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Cepat & Akurat)' },
           { id: 'gemini-flash-latest', label: 'Gemini Flash Terbaru (Alias Resmi Google)' },
-          { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite' },
-          { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
+          { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite (Paling Hemat Kuota)' },
+          { id: 'gemini-flash-lite-latest', label: 'Gemini Flash-Lite Terbaru (Alias Resmi Google)' },
         ];
         const maskKey = (raw: string) =>
           raw.length <= 8 ? '••••' : `${raw.slice(0, 4)}••••${raw.slice(-4)}`;
