@@ -16,20 +16,47 @@ import { getSessionUser, SessionUser } from './auth';
  * 5. Centralized usage metering in `tenant_ai_usage` for Admin Sekolah visibility.
  */
 
+export type AiTaskTier = 'standard' | 'reasoning';
+
 export const SUPPORTED_GEMINI_MODELS = [
-  { id: 'auto', label: 'Otomatis (Disarankan — Pilih Model Terbaru & Tercepat)' },
-  { id: 'gemini-flash-lite-latest', label: 'Gemini Flash-Lite Terbaru (Alias Resmi Google)' },
+  {
+    id: 'auto',
+    label: 'Otomatis Pintar (Disarankan — Pro/Flash untuk RPP & LKPD, Flash-Lite untuk tugas ringan)',
+  },
+  { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (Penalaran Tertinggi — SVG, HOTS & MIPA Presisi)' },
+  { id: 'gemini-pro-latest', label: 'Gemini Pro Terbaru (Alias Resmi Google)' },
+  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Cepat & Akurat — Seimbang)' },
   { id: 'gemini-flash-latest', label: 'Gemini Flash Terbaru (Alias Resmi Google)' },
-  { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite' },
-  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
+  { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite (Paling Hemat Kuota)' },
+  { id: 'gemini-flash-lite-latest', label: 'Gemini Flash-Lite Terbaru (Alias Resmi Google)' },
 ];
 
-const DEFAULT_FALLBACK_MODELS = [
+const DEFAULT_FALLBACK_MODELS_STANDARD = [
   'gemini-flash-lite-latest',
   'gemini-flash-latest',
   'gemini-2.5-flash-lite',
   'gemini-2.5-flash',
 ];
+
+const DEFAULT_FALLBACK_MODELS_REASONING = [
+  'gemini-pro-latest',
+  'gemini-2.5-pro',
+  'gemini-flash-latest',
+  'gemini-2.5-flash',
+  'gemini-flash-lite-latest',
+  'gemini-2.5-flash-lite',
+];
+
+const REASONING_FEATURES = new Set([
+  'teacher_rpp_skill',
+  'teacher_lkpd_synced',
+  'teacher_suggest_promes',
+]);
+
+export function resolveAiTaskTier(feature?: string): AiTaskTier {
+  if (!feature) return 'standard';
+  return REASONING_FEATURES.has(feature) ? 'reasoning' : 'standard';
+}
 
 // Cache live-discovered generateContent models per API key hash (30 min TTL, never stores plaintext key)
 const discoveredModelsCache = new Map<string, { models: string[]; expiresAt: number }>();
@@ -38,10 +65,31 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function scoreDiscoveredModel(modelId: string): number {
+export function scoreDiscoveredModel(modelId: string, tier: AiTaskTier = 'standard'): number {
   const id = modelId.toLowerCase();
+
+  if (tier === 'reasoning') {
+    if (id === 'gemini-pro-latest') return 995;
+    if (id === 'gemini-flash-latest') return 960;
+    if (id === 'gemini-flash-lite-latest') return 750;
+
+    const verMatch = id.match(/gemini-(\d+(?:\.\d+)?)/);
+    const ver = verMatch ? parseFloat(verMatch[1]) : 0;
+
+    let score = Math.round(ver * 200);
+    if (id.includes('pro')) score += 320;
+    else if (id.includes('flash-lite')) score += 50;
+    else if (id.includes('flash')) score += 260;
+    else if (id.startsWith('gemma-3-27b') || id.startsWith('gemma-3-12b')) score = 260;
+
+    if (!id.includes('preview') && !id.includes('exp')) score += 15;
+    if (ver > 0 && ver < 2.5) score -= 250;
+    return score;
+  }
+
   if (id === 'gemini-flash-lite-latest') return 980;
   if (id === 'gemini-flash-latest') return 970;
+  if (id === 'gemini-pro-latest') return 720;
 
   // Parse generation version (e.g. gemini-3.5-flash-lite -> 3.5, gemini-2.5-flash -> 2.5)
   const verMatch = id.match(/gemini-(\d+(?:\.\d+)?)/);
@@ -59,6 +107,25 @@ function scoreDiscoveredModel(modelId: string): number {
   // Deprioritize legacy 2.0/1.5 tiers so newer models are always tried first
   if (ver > 0 && ver < 2.5) score -= 250;
   return score;
+}
+
+export function rankModelsForTier(models: string[], tier: AiTaskTier = 'standard'): string[] {
+  return Array.from(new Set(models))
+    .sort((a, b) => scoreDiscoveredModel(b, tier) - scoreDiscoveredModel(a, tier) || b.localeCompare(a));
+}
+
+export function buildCandidateModelsForTier(
+  preferredModel: string,
+  discovered: string[],
+  tier: AiTaskTier = 'standard'
+): string[] {
+  const rankedDiscovered = rankModelsForTier(discovered, tier).slice(0, 10);
+  const fallbacks =
+    tier === 'reasoning' ? DEFAULT_FALLBACK_MODELS_REASONING : DEFAULT_FALLBACK_MODELS_STANDARD;
+  if (preferredModel && preferredModel !== 'auto') {
+    return Array.from(new Set([preferredModel, ...rankedDiscovered, ...fallbacks])).slice(0, 8);
+  }
+  return Array.from(new Set([...rankedDiscovered, ...fallbacks])).slice(0, 8);
 }
 
 export async function listAvailableGeminiModelsForKey(apiKey: string): Promise<string[]> {
@@ -97,8 +164,8 @@ async function discoverLiveGeminiModels(ai: GoogleGenAI, apiKey: string): Promis
     }
 
     const ranked = Array.from(new Set(found))
-      .sort((a, b) => scoreDiscoveredModel(b) - scoreDiscoveredModel(a) || b.localeCompare(a))
-      .slice(0, 10);
+      .sort((a, b) => scoreDiscoveredModel(b, 'standard') - scoreDiscoveredModel(a, 'standard') || b.localeCompare(a))
+      .slice(0, 24);
 
     discoveredModelsCache.set(keyHash, {
       models: ranked,
@@ -247,16 +314,14 @@ export async function generateWithGeminiKey(
   apiKey: string,
   preferredModel: string,
   params: Omit<Parameters<GoogleGenAI['models']['generateContent']>[0], 'model'>,
-  timeoutMs = 40000
+  timeoutMs = 40000,
+  taskTier: AiTaskTier = 'standard'
 ) {
   const ai = new GoogleGenAI({ apiKey });
 
-  // Discover live active newest models FIRST (cached 30 min) so newest generations (3.x+) are prioritized automatically
+  // Discover live active newest models FIRST (cached 30 min) and rank by task tier (reasoning vs standard)
   const discovered = await discoverLiveGeminiModels(ai, apiKey);
-  const candidates =
-    preferredModel && preferredModel !== 'auto'
-      ? Array.from(new Set([preferredModel, ...discovered, ...DEFAULT_FALLBACK_MODELS])).slice(0, 8)
-      : Array.from(new Set([...discovered, ...DEFAULT_FALLBACK_MODELS])).slice(0, 8);
+  const candidates = buildCandidateModelsForTier(preferredModel, discovered, taskTier);
 
   let lastError: any;
   let primaryNon404Error: any = null;
@@ -624,6 +689,7 @@ export async function callTenantAI(
   options: {
     tenantId?: unknown;
     feature: string;
+    taskTier?: AiTaskTier;
     contents: Parameters<GoogleGenAI['models']['generateContent']>[0]['contents'];
     config?: Parameters<GoogleGenAI['models']['generateContent']>[0]['config'];
     fallbackErrorMessage?: string;
@@ -683,11 +749,20 @@ export async function callTenantAI(
     };
   }
 
+  const taskTier = options.taskTier || resolveAiTaskTier(options.feature);
+  const effectiveTimeoutMs = taskTier === 'reasoning' ? 75000 : 40000;
+
   try {
-    const { response, model } = await generateWithGeminiKey(plan.primary.apiKey, plan.primary.model, {
-      contents: options.contents,
-      config: options.config,
-    });
+    const { response, model } = await generateWithGeminiKey(
+      plan.primary.apiKey,
+      plan.primary.model,
+      {
+        contents: options.contents,
+        config: options.config,
+      },
+      effectiveTimeoutMs,
+      taskTier
+    );
 
     await recordAiUsage({
       tenantId: ctx.tenantId,
@@ -712,10 +787,16 @@ export async function callTenantAI(
         `[aiGateway:${options.feature}] Personal key quota/busy for ${ctx.user.email}, falling back to school key.`
       );
       try {
-        const { response, model } = await generateWithGeminiKey(plan.fallback.apiKey, plan.fallback.model, {
-          contents: options.contents,
-          config: options.config,
-        });
+        const { response, model } = await generateWithGeminiKey(
+          plan.fallback.apiKey,
+          plan.fallback.model,
+          {
+            contents: options.contents,
+            config: options.config,
+          },
+          effectiveTimeoutMs,
+          taskTier
+        );
 
         await recordAiUsage({
           tenantId: ctx.tenantId,

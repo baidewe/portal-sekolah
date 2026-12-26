@@ -48,6 +48,97 @@ import {
  * - Layer 3: Grounded Pure-BYOK Gemini Generation via `callTenantAI()` (Rp 0 central cost)
  */
 
+const HYBRID_LATEX_CMD_RE =
+  /(?<!\\)\\(?=(?:dfrac|frac|theta|times|tan|text|beta|cdot|circ|cos|sin|sqrt|approx|leq|geq|neq|pm|alpha|gamma|delta|omega|pi|mu|sigma|lambda|rightarrow|leftarrow|leftrightarrow|ce|underline|hspace|mathbf|mathrm|left|right|vec|hat|bar|overline|sum|int|lim|log|ln|deg)\b)/g;
+
+/**
+ * Safely extracts and parses a JSON object from raw text pasted from Gemini Web Chat
+ * (e.g., akun belajar.id), tolerating markdown fences, conversational wrapper text,
+ * and accidental single-backslash LaTeX commands inside JSON strings.
+ */
+export function extractJsonObjectFromRawText(
+  rawText: string
+): { ok: true; data: Record<string, any> } | { ok: false; error: string } {
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      error: 'Teks JSON masih kosong. Tempel seluruh hasil jawaban dari Gemini terlebih dahulu.',
+    };
+  }
+
+  const candidateStrings: string[] = [];
+
+  // 1. Prefer explicit ```json ... ``` or ``` ... ``` fenced code blocks
+  const fenceMatches = Array.from(trimmed.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi));
+  for (const m of fenceMatches) {
+    if (m[1]?.trim()) candidateStrings.push(m[1].trim());
+  }
+
+  // 2. Whole trimmed string
+  candidateStrings.push(trimmed);
+
+  // 3. Outermost { ... } slice
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    candidateStrings.push(trimmed.slice(firstBrace, lastBrace + 1));
+  }
+
+  const tryParse = (src: string): Record<string, any> | null => {
+    // First repair single-backslash LaTeX commands so \frac, \theta, \times, \text, \beta
+    // aren't silently corrupted into \f, \t, \b control chars or rejected by JSON.parse.
+    const repairedLatex = src.replace(HYBRID_LATEX_CMD_RE, '\\\\');
+    const attempts = [repairedLatex, src];
+    for (const candidate of attempts) {
+      try {
+        const parsed = JSON.parse(candidate);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed;
+        }
+      } catch {
+        // Also try removing trailing commas before } or ]
+        try {
+          const noTrailingComma = candidate.replace(/,\s*([}\]])/g, '$1');
+          const parsed = JSON.parse(noTrailingComma);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return parsed;
+          }
+        } catch {
+          // continue
+        }
+      }
+    }
+    return null;
+  };
+
+  for (const cand of candidateStrings) {
+    const parsed = tryParse(cand);
+    if (parsed) {
+      return { ok: true, data: parsed };
+    }
+  }
+
+  return {
+    ok: false,
+    error:
+      'Format JSON dari Gemini belum valid atau terpotong. Pastikan Anda menyalin seluruh blok ```json { ... } ``` dari awal hingga tanda kurung kurawal penutup `}` terakhir.',
+  };
+}
+
+export function wrapPromptForExternalGeminiChat(corePrompt: string, docTypeLabel: string): string {
+  return [
+    '[INSTRUKSI FORMAT KELUARAN — WAJIB DIPATUHI]',
+    `Anda sedang menyusun ${docTypeLabel} resmi yang akan langsung diimpor ke Portal Sekolah.`,
+    '1. Keluarkan HANYA 1 blok kode JSON valid yang diawali ```json dan diakhiri ``` (tanpa teks pembuka maupun penutup di luar blok JSON).',
+    '2. Pastikan seluruh string JSON valid: tulis backslash LaTeX sebagai double-backslash (contoh: \\\\dfrac{3}{5}, \\\\sin \\\\theta, \\\\sqrt{2}, \\\\times) dan hindari tanda kutip ganda mentah di dalam teks.',
+    '3. Patuhi 100% aturan pedagogik, EYD V, notasi MIPA, tabel observasi, kotak analisis kesalahan, dan diagram SVG (jika diminta) di bawah ini secara lengkap dan mendalam.',
+    '',
+    '---',
+    corePrompt,
+  ].join('\n');
+}
+
 export function createTeacherAiRouter(): Router {
   const router = Router();
 
@@ -510,153 +601,179 @@ Gunakan Bahasa Indonesia baku sesuai EYD V yang rapi, terstruktur, akurat secara
     }
   });
 
+  const buildRppContextFromBody = async (req: Request, body: any) => {
+    const {
+      tenantId,
+      subject,
+      className,
+      topic,
+      pertemuan,
+      pertemuanAkhir,
+      jpCount,
+      semester,
+      academicYear,
+      format,
+      pedagogicalStyle,
+      pedagogicalModel,
+      classroomMode,
+      differentiationMode,
+      selectedTp,
+      linkedPromesTitle,
+      linkedPromesJP,
+      teacherNotes,
+      teacherNameOverride,
+    } = body || {};
+
+    if (!subject || !topic) {
+      return {
+        ok: false as const,
+        status: 400,
+        error: 'Mata pelajaran dan topik/materi pokok wajib diisi.',
+      };
+    }
+
+    const tenantCtx = await resolveAuthenticatedTenant(req, tenantId);
+    if (!tenantCtx.ok || !tenantCtx.tenantId) {
+      return {
+        ok: false as const,
+        status: tenantCtx.status || 401,
+        code: tenantCtx.code,
+        error: tenantCtx.error,
+      };
+    }
+
+    const grounding = await buildCurriculumGroundingBlock({
+      tenantId: tenantCtx.tenantId,
+      subject: String(subject),
+      className: String(className || ''),
+    });
+
+    const verbatimCp = findNationalCpReference(String(subject), grounding.phaseInfo.phase);
+    const verbatimCpText =
+      verbatimCp.elementDetails && verbatimCp.elementDetails.length > 0
+        ? verbatimCp.elementDetails.map((el) => `${el.element}: ${el.text}`).join('\n')
+        : verbatimCp.cpSummary;
+
+    let schoolName = 'Satuan Pendidikan';
+    let principalName = 'Kepala Sekolah';
+    let teacherName = String(teacherNameOverride || tenantCtx.user?.displayName || 'Guru Mata Pelajaran');
+
+    try {
+      const pool = getDbPool();
+      const [profRows] = await pool.query<RowDataPacket[]>(
+        `SELECT data FROM app_documents WHERE collection_path = 'school_profiles' AND doc_id = ? LIMIT 1`,
+        [tenantCtx.tenantId]
+      );
+      const [tenantRows] = await pool.query<RowDataPacket[]>(
+        `SELECT data FROM app_documents WHERE collection_path = 'tenants' AND doc_id = ? LIMIT 1`,
+        [tenantCtx.tenantId]
+      );
+      const prof = profRows.length > 0 ? JSON.parse(profRows[0].data) : {};
+      const ten = tenantRows.length > 0 ? JSON.parse(tenantRows[0].data) : {};
+      schoolName = String(prof.schoolName || prof.name || ten.name || schoolName);
+      principalName = String(prof.principalName || prof.headmasterName || principalName);
+
+      if (!teacherNameOverride && tenantCtx.user?.uid) {
+        const [uRows] = await pool.query<RowDataPacket[]>(
+          `SELECT data FROM app_documents WHERE collection_path = 'users' AND doc_id = ? LIMIT 1`,
+          [tenantCtx.user.uid]
+        );
+        if (uRows.length > 0) {
+          const u = JSON.parse(uRows[0].data);
+          teacherName = String(u.name || u.displayName || teacherName);
+        }
+      }
+    } catch {
+      // fallback defaults
+    }
+
+    const safeFormat: RppFormatMode = format === 'rpp_ringkas' ? 'rpp_ringkas' : 'rpm_deep_learning';
+    const safeStyle: PedagogicalStyleId =
+      pedagogicalStyle === 'ppa_standard' ? 'ppa_standard' : 'gasing_bbl_dl';
+    const validModels: PedagogicalModelId[] = [
+      'pbl',
+      'pjbl',
+      'discovery',
+      'praktikum',
+      'kolaboratif',
+      'ctl_stem',
+      'game_based',
+      'genre_based',
+    ];
+    const safeModel: PedagogicalModelId = validModels.includes(pedagogicalModel) ? pedagogicalModel : 'pbl';
+    const validFacilities: ClassroomFacilityMode[] = ['offline_papan', 'proyektor_digital', 'lab_praktik'];
+    const safeFacility: ClassroomFacilityMode = validFacilities.includes(classroomMode)
+      ? classroomMode
+      : 'proyektor_digital';
+    const safeDiff: DifferentiationMode =
+      differentiationMode === 'reguler' ? 'reguler' : 'heterogen_3_level';
+
+    const safeJpCount = Math.max(1, Math.min(8, Math.round(Number(jpCount) || 2)));
+    const safePertemuan = Math.max(1, Math.round(Number(pertemuan) || 1));
+    const safePertemuanAkhir = Math.min(
+      safePertemuan + 5,
+      Math.max(safePertemuan, Math.round(Number(pertemuanAkhir) || safePertemuan))
+    );
+
+    const promptInput = {
+      groundingPromptText: grounding.groundingPromptText,
+      verbatimCpText,
+      schoolName,
+      teacherName,
+      principalName,
+      subject: String(subject).trim().slice(0, 100),
+      className: String(className || '-').trim().slice(0, 40),
+      phase: grounding.phaseInfo.phase,
+      semester: String(semester || 'Ganjil').trim().slice(0, 30),
+      academicYear: String(academicYear || '2026/2027').trim().slice(0, 30),
+      topic: String(topic).trim().slice(0, 200),
+      pertemuan: safePertemuan,
+      pertemuanAkhir: safePertemuanAkhir,
+      jpCount: safeJpCount,
+      jpMinutes: grounding.phaseInfo.jpMinutes,
+      kktp: grounding.groundingMeta.kktp,
+      format: safeFormat,
+      pedagogicalStyle: safeStyle,
+      pedagogicalModel: safeModel,
+      classroomMode: safeFacility,
+      differentiationMode: safeDiff,
+      selectedTp: selectedTp ? String(selectedTp).trim().slice(0, 400) : undefined,
+      linkedPromesTitle: linkedPromesTitle ? String(linkedPromesTitle).trim().slice(0, 180) : undefined,
+      linkedPromesJP: linkedPromesJP ? Number(linkedPromesJP) : undefined,
+      teacherNotes: teacherNotes ? String(teacherNotes).trim().slice(0, 500) : undefined,
+    };
+
+    return {
+      ok: true as const,
+      tenantId: tenantCtx.tenantId,
+      promptInput,
+      groundingMeta: {
+        ...grounding.groundingMeta,
+        verbatimCpMatched: verbatimCp.matched,
+        verbatimCpCode: verbatimCp.code || null,
+      },
+    };
+  };
+
   /**
    * 2b. Structured RPP Specialist Skill Engine (PPA Edisi Revisi Ke-3 Juli 2025 + Verbatim BSKAP 046/2025 + SOLO)
    *     Uses selective 1-subject 1-phase verbatim CP injection and deterministic minute-budget validation.
    */
   router.post('/generate-rpp-structured', async (req: Request, res: Response) => {
     try {
-      const {
-        tenantId,
-        subject,
-        className,
-        topic,
-        pertemuan,
-        pertemuanAkhir,
-        jpCount,
-        semester,
-        academicYear,
-        format,
-        pedagogicalStyle,
-        pedagogicalModel,
-        classroomMode,
-        differentiationMode,
-        selectedTp,
-        linkedPromesTitle,
-        linkedPromesJP,
-        teacherNotes,
-        teacherNameOverride,
-      } = req.body || {};
-
-      if (!subject || !topic) {
-        return res.status(400).json({ success: false, error: 'Mata pelajaran dan topik/materi pokok wajib diisi.' });
-      }
-
-      const tenantCtx = await resolveAuthenticatedTenant(req, tenantId);
-      if (!tenantCtx.ok || !tenantCtx.tenantId) {
-        return res.status(tenantCtx.status || 401).json({
+      const ctx = await buildRppContextFromBody(req, req.body);
+      if (!ctx.ok) {
+        return res.status(ctx.status).json({
           success: false,
-          code: tenantCtx.code,
-          error: tenantCtx.error,
+          code: ctx.code,
+          error: ctx.error,
         });
       }
 
-      const grounding = await buildCurriculumGroundingBlock({
-        tenantId: tenantCtx.tenantId,
-        subject: String(subject),
-        className: String(className || ''),
-      });
-
-      const verbatimCp = findNationalCpReference(String(subject), grounding.phaseInfo.phase);
-      const verbatimCpText =
-        verbatimCp.elementDetails && verbatimCp.elementDetails.length > 0
-          ? verbatimCp.elementDetails.map((el) => `${el.element}: ${el.text}`).join('\n')
-          : verbatimCp.cpSummary;
-
-      // Read official school profile & teacher name from MySQL for letterhead identity
-      let schoolName = 'Satuan Pendidikan';
-      let principalName = 'Kepala Sekolah';
-      let teacherName = String(teacherNameOverride || tenantCtx.user?.displayName || 'Guru Mata Pelajaran');
-
-      try {
-        const pool = getDbPool();
-        const [profRows] = await pool.query<RowDataPacket[]>(
-          `SELECT data FROM app_documents WHERE collection_path = 'school_profiles' AND doc_id = ? LIMIT 1`,
-          [tenantCtx.tenantId]
-        );
-        const [tenantRows] = await pool.query<RowDataPacket[]>(
-          `SELECT data FROM app_documents WHERE collection_path = 'tenants' AND doc_id = ? LIMIT 1`,
-          [tenantCtx.tenantId]
-        );
-        const prof = profRows.length > 0 ? JSON.parse(profRows[0].data) : {};
-        const ten = tenantRows.length > 0 ? JSON.parse(tenantRows[0].data) : {};
-        schoolName = String(prof.schoolName || prof.name || ten.name || schoolName);
-        principalName = String(prof.principalName || prof.headmasterName || principalName);
-
-        if (!teacherNameOverride && tenantCtx.user?.uid) {
-          const [uRows] = await pool.query<RowDataPacket[]>(
-            `SELECT data FROM app_documents WHERE collection_path = 'users' AND doc_id = ? LIMIT 1`,
-            [tenantCtx.user.uid]
-          );
-          if (uRows.length > 0) {
-            const u = JSON.parse(uRows[0].data);
-            teacherName = String(u.name || u.displayName || teacherName);
-          }
-        }
-      } catch {
-        // fallback defaults
-      }
-
-      const safeFormat: RppFormatMode = format === 'rpp_ringkas' ? 'rpp_ringkas' : 'rpm_deep_learning';
-      const safeStyle: PedagogicalStyleId =
-        pedagogicalStyle === 'ppa_standard' ? 'ppa_standard' : 'gasing_bbl_dl';
-      const validModels: PedagogicalModelId[] = [
-        'pbl',
-        'pjbl',
-        'discovery',
-        'praktikum',
-        'kolaboratif',
-        'ctl_stem',
-        'game_based',
-        'genre_based',
-      ];
-      const safeModel: PedagogicalModelId = validModels.includes(pedagogicalModel) ? pedagogicalModel : 'pbl';
-      const validFacilities: ClassroomFacilityMode[] = ['offline_papan', 'proyektor_digital', 'lab_praktik'];
-      const safeFacility: ClassroomFacilityMode = validFacilities.includes(classroomMode)
-        ? classroomMode
-        : 'proyektor_digital';
-      const safeDiff: DifferentiationMode =
-        differentiationMode === 'reguler' ? 'reguler' : 'heterogen_3_level';
-
-      const safeJpCount = Math.max(1, Math.min(8, Math.round(Number(jpCount) || 2)));
-      const safePertemuan = Math.max(1, Math.round(Number(pertemuan) || 1));
-      const safePertemuanAkhir = Math.min(
-        safePertemuan + 5,
-        Math.max(safePertemuan, Math.round(Number(pertemuanAkhir) || safePertemuan))
-      );
-
-      const promptInput = {
-        groundingPromptText: grounding.groundingPromptText,
-        verbatimCpText,
-        schoolName,
-        teacherName,
-        principalName,
-        subject: String(subject).trim().slice(0, 100),
-        className: String(className || '-').trim().slice(0, 40),
-        phase: grounding.phaseInfo.phase,
-        semester: String(semester || 'Ganjil').trim().slice(0, 30),
-        academicYear: String(academicYear || '2026/2027').trim().slice(0, 30),
-        topic: String(topic).trim().slice(0, 200),
-        pertemuan: safePertemuan,
-        pertemuanAkhir: safePertemuanAkhir,
-        jpCount: safeJpCount,
-        jpMinutes: grounding.phaseInfo.jpMinutes,
-        kktp: grounding.groundingMeta.kktp,
-        format: safeFormat,
-        pedagogicalStyle: safeStyle,
-        pedagogicalModel: safeModel,
-        classroomMode: safeFacility,
-        differentiationMode: safeDiff,
-        selectedTp: selectedTp ? String(selectedTp).trim().slice(0, 400) : undefined,
-        linkedPromesTitle: linkedPromesTitle ? String(linkedPromesTitle).trim().slice(0, 180) : undefined,
-        linkedPromesJP: linkedPromesJP ? Number(linkedPromesJP) : undefined,
-        teacherNotes: teacherNotes ? String(teacherNotes).trim().slice(0, 500) : undefined,
-      };
-
-      const prompt = buildRppSkillPrompt(promptInput);
+      const prompt = buildRppSkillPrompt(ctx.promptInput);
 
       const aiRes = await callTenantAI(req, {
-        tenantId: tenantCtx.tenantId,
+        tenantId: ctx.tenantId,
         feature: 'teacher_rpp_skill',
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         config: {
@@ -671,43 +788,88 @@ Gunakan Bahasa Indonesia baku sesuai EYD V yang rapi, terstruktur, akurat secara
       }
 
       const rawText = String(aiRes.response?.text || '').trim();
-      let parsed: any = {};
-      try {
-        const cleanedJson = rawText
-          .replace(/^```json\s*/i, '')
-          .replace(/^```\s*/i, '')
-          .replace(/\s*```$/i, '')
-          .trim();
-        parsed = JSON.parse(cleanedJson);
-      } catch {
-        const match = rawText.match(/\{[\s\S]*\}/);
-        if (match) {
-          try {
-            parsed = JSON.parse(match[0]);
-          } catch {
-            parsed = {};
-          }
-        }
-      }
+      const extracted = extractJsonObjectFromRawText(rawText);
+      const parsed = extracted.ok ? extracted.data : {};
 
-      const rpp = validateAndNormalizeStructuredRpp(parsed, promptInput);
+      const rpp = validateAndNormalizeStructuredRpp(parsed, ctx.promptInput);
 
       return res.json({
         success: true,
         rpp,
         model: aiRes.model,
         keySource: aiRes.keySource,
-        grounding: {
-          ...grounding.groundingMeta,
-          verbatimCpMatched: verbatimCp.matched,
-          verbatimCpCode: verbatimCp.code || null,
-        },
+        grounding: ctx.groundingMeta,
       });
     } catch (err) {
       console.error('[ai/teacher/generate-rpp-structured] Error:', err);
       return res.status(500).json({
         success: false,
         error: 'Terjadi kesalahan saat menyusun Perencanaan Pembelajaran Mendalam.',
+      });
+    }
+  });
+
+  /**
+   * 2b-hybrid. Mode Hybrid Gemini belajar.id — Prepare Grounded RPP Prompt (Rp 0 API quota)
+   */
+  router.post('/prepare-rpp-prompt', async (req: Request, res: Response) => {
+    try {
+      const ctx = await buildRppContextFromBody(req, req.body);
+      if (!ctx.ok) {
+        return res.status(ctx.status).json({
+          success: false,
+          code: ctx.code,
+          error: ctx.error,
+        });
+      }
+      const corePrompt = buildRppSkillPrompt(ctx.promptInput);
+      const prompt = wrapPromptForExternalGeminiChat(corePrompt, 'RPP / Modul Ajar Pembelajaran Mendalam');
+      return res.json({
+        success: true,
+        prompt,
+        grounding: ctx.groundingMeta,
+      });
+    } catch (err) {
+      console.error('[ai/teacher/prepare-rpp-prompt] Error:', err);
+      return res.status(500).json({
+        success: false,
+        error: 'Gagal menyiapkan prompt RPP untuk Gemini belajar.id.',
+      });
+    }
+  });
+
+  /**
+   * 2b-hybrid. Mode Hybrid Gemini belajar.id — Validate, Sanitize & Import RPP JSON
+   */
+  router.post('/import-rpp-json', async (req: Request, res: Response) => {
+    try {
+      const ctx = await buildRppContextFromBody(req, req.body);
+      if (!ctx.ok) {
+        return res.status(ctx.status).json({
+          success: false,
+          code: ctx.code,
+          error: ctx.error,
+        });
+      }
+      const extracted = extractJsonObjectFromRawText(String(req.body?.rawJsonText || ''));
+      if (!extracted.ok) {
+        return res.status(400).json({
+          success: false,
+          error: 'error' in extracted ? extracted.error : 'Format JSON RPP tidak valid.',
+        });
+      }
+      const rpp = validateAndNormalizeStructuredRpp(extracted.data, ctx.promptInput);
+      return res.json({
+        success: true,
+        rpp,
+        model: 'Hybrid Gemini belajar.id',
+        grounding: ctx.groundingMeta,
+      });
+    } catch (err) {
+      console.error('[ai/teacher/import-rpp-json] Error:', err);
+      return res.status(500).json({
+        success: false,
+        error: 'Gagal memproses JSON RPP dari Gemini belajar.id.',
       });
     }
   });
@@ -763,24 +925,8 @@ Gunakan Bahasa Indonesia baku sesuai EYD V yang rapi, terstruktur, akurat secara
       }
 
       const rawText = String(aiRes.response?.text || '').trim();
-      let parsed: any = {};
-      try {
-        const cleanedJson = rawText
-          .replace(/^```json\s*/i, '')
-          .replace(/^```\s*/i, '')
-          .replace(/\s*```$/i, '')
-          .trim();
-        parsed = JSON.parse(cleanedJson);
-      } catch {
-        const match = rawText.match(/\{[\s\S]*\}/);
-        if (match) {
-          try {
-            parsed = JSON.parse(match[0]);
-          } catch {
-            parsed = {};
-          }
-        }
-      }
+      const extracted = extractJsonObjectFromRawText(rawText);
+      const parsed = extracted.ok ? extracted.data : {};
 
       const lkpd = validateAndNormalizeStructuredLkpd(parsed, typedRpp);
 
@@ -795,6 +941,88 @@ Gunakan Bahasa Indonesia baku sesuai EYD V yang rapi, terstruktur, akurat secara
       return res.status(500).json({
         success: false,
         error: 'Terjadi kesalahan saat menyusun LKPD tersinkron.',
+      });
+    }
+  });
+
+  /**
+   * 2c-hybrid. Mode Hybrid Gemini belajar.id — Prepare Grounded Synced LKPD Prompt (Rp 0 API quota)
+   */
+  router.post('/prepare-lkpd-prompt', async (req: Request, res: Response) => {
+    try {
+      const { tenantId, rpp, teacherNotes } = req.body || {};
+      if (!rpp || typeof rpp !== 'object' || !rpp.identitas?.mataPelajaran) {
+        return res.status(400).json({
+          success: false,
+          error: 'Data RPP terstruktur wajib tersedia untuk menyiapkan prompt LKPD tersinkron.',
+        });
+      }
+      const tenantCtx = await resolveAuthenticatedTenant(req, tenantId);
+      if (!tenantCtx.ok || !tenantCtx.tenantId) {
+        return res.status(tenantCtx.status || 401).json({
+          success: false,
+          code: tenantCtx.code,
+          error: tenantCtx.error,
+        });
+      }
+      const typedRpp = rpp as StructuredRppDocument;
+      const corePrompt = buildSyncedLkpdPrompt(
+        typedRpp,
+        teacherNotes ? String(teacherNotes).trim().slice(0, 500) : undefined
+      );
+      const prompt = wrapPromptForExternalGeminiChat(corePrompt, 'LKPD Tersinkron (Standar Penerbit + SVG)');
+      return res.json({
+        success: true,
+        prompt,
+      });
+    } catch (err) {
+      console.error('[ai/teacher/prepare-lkpd-prompt] Error:', err);
+      return res.status(500).json({
+        success: false,
+        error: 'Gagal menyiapkan prompt LKPD untuk Gemini belajar.id.',
+      });
+    }
+  });
+
+  /**
+   * 2c-hybrid. Mode Hybrid Gemini belajar.id — Validate, Sanitize & Import Synced LKPD JSON
+   */
+  router.post('/import-lkpd-json', async (req: Request, res: Response) => {
+    try {
+      const { tenantId, rpp, rawJsonText } = req.body || {};
+      if (!rpp || typeof rpp !== 'object' || !rpp.identitas?.mataPelajaran) {
+        return res.status(400).json({
+          success: false,
+          error: 'Data RPP terstruktur wajib tersedia untuk mengimpor LKPD tersinkron.',
+        });
+      }
+      const tenantCtx = await resolveAuthenticatedTenant(req, tenantId);
+      if (!tenantCtx.ok || !tenantCtx.tenantId) {
+        return res.status(tenantCtx.status || 401).json({
+          success: false,
+          code: tenantCtx.code,
+          error: tenantCtx.error,
+        });
+      }
+      const extracted = extractJsonObjectFromRawText(String(req.body?.rawJsonText || ''));
+      if (!extracted.ok) {
+        return res.status(400).json({
+          success: false,
+          error: 'error' in extracted ? extracted.error : 'Format JSON LKPD tidak valid.',
+        });
+      }
+      const typedRpp = rpp as StructuredRppDocument;
+      const lkpd = validateAndNormalizeStructuredLkpd(extracted.data, typedRpp);
+      return res.json({
+        success: true,
+        lkpd,
+        model: 'Hybrid Gemini belajar.id',
+      });
+    } catch (err) {
+      console.error('[ai/teacher/import-lkpd-json] Error:', err);
+      return res.status(500).json({
+        success: false,
+        error: 'Gagal memproses JSON LKPD dari Gemini belajar.id.',
       });
     }
   });

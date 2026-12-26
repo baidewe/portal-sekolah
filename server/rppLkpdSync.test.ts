@@ -28,6 +28,16 @@ import {
 } from './lkpdSkillEngine';
 import { extractProtaChapterOptions } from '../src/domains/academic/protaPromesTypes';
 import { sanitizeSafeDiagramSvg } from '../src/components/shared/svgDiagramSanitizer';
+import {
+  SUPPORTED_GEMINI_MODELS,
+  resolveAiTaskTier,
+  buildCandidateModelsForTier,
+  rankModelsForTier,
+} from './aiGateway';
+import {
+  extractJsonObjectFromRawText,
+  wrapPromptForExternalGeminiChat,
+} from './teacherAiApi';
 
 const sampleMeta: BuildRppPromptInput = {
   groundingPromptText: 'Sekolah SMA Islam Diponegoro Wagir.',
@@ -554,4 +564,75 @@ test('Publisher-grade LKPD: SVG anti-XSS sanitizer, observationTable, errorAnaly
   assert.equal(lkpd.tahapanLkpd[2].showCalculationBox, true);
   assert.equal(lkpd.tahapanLkpd[4].showCalculationBox, true);
   assert.equal(lkpd.syncAudit.formulaTextClean, true);
+});
+
+test('Option A Smart Tier Routing: prioritizes Pro/Flash for reasoning tasks (RPP/LKPD) and Flash-Lite for standard tasks', () => {
+  // 1. Supported models list includes Gemini Pro options
+  assert.ok(SUPPORTED_GEMINI_MODELS.some((m) => m.id === 'gemini-2.5-pro'));
+  assert.ok(SUPPORTED_GEMINI_MODELS.some((m) => m.id === 'gemini-pro-latest'));
+
+  // 2. Task tier resolver distinguishes heavy precision vs standard tasks
+  assert.equal(resolveAiTaskTier('teacher_rpp_skill'), 'reasoning');
+  assert.equal(resolveAiTaskTier('teacher_lkpd_synced'), 'reasoning');
+  assert.equal(resolveAiTaskTier('teacher_suggest_promes'), 'reasoning');
+  assert.equal(resolveAiTaskTier('teacher_draft_student_note'), 'standard');
+  assert.equal(resolveAiTaskTier('analyze_calendar'), 'standard');
+
+  // 3. Discovered live models ranked per tier
+  const discovered = [
+    'gemini-2.5-flash-lite',
+    'gemini-2.5-flash',
+    'gemini-2.5-pro',
+    'gemini-flash-lite-latest',
+    'gemini-flash-latest',
+  ];
+  const reasoningOrder = rankModelsForTier(discovered, 'reasoning');
+  const standardOrder = rankModelsForTier(discovered, 'standard');
+
+  // Reasoning puts Flash-latest & 2.5-Pro & 2.5-Flash ABOVE Flash-Lite!
+  assert.ok(reasoningOrder.indexOf('gemini-2.5-pro') < reasoningOrder.indexOf('gemini-flash-lite-latest'));
+  assert.ok(reasoningOrder.indexOf('gemini-2.5-flash') < reasoningOrder.indexOf('gemini-2.5-flash-lite'));
+
+  // Standard keeps Flash-Lite first to save school API quota
+  assert.equal(standardOrder[0], 'gemini-flash-lite-latest');
+
+  // 4. Explicit preferred model always stays at index 0
+  const explicit = buildCandidateModelsForTier('gemini-2.5-pro', discovered, 'standard');
+  assert.equal(explicit[0], 'gemini-2.5-pro');
+});
+
+test('Option B Hybrid Gemini belajar.id: extracts fenced JSON and repairs single-backslash LaTeX commands safely', () => {
+  const pastedGeminiReply = [
+    'Tentu Bapak/Ibu Guru, berikut hasil JSON LKPD sesuai standar sekolah:',
+    '```json',
+    '{',
+    '  "judulLkpd": "LKPD Trigonometri Segitiga Siku-Siku",',
+    '  "rumusContoh": "Nilai $\\sin \\theta = \\dfrac{3}{5} = 0{,}6$ dan $\\frac{4}{5} \\times 10 = 8$ untuk $\\text{sisi depan}$.",',
+    '  "catatan": "Koma berlebih aman",',
+    '}',
+    '```',
+    'Semoga bermanfaat untuk pembelajaran besok!',
+  ].join('\n');
+
+  // Simulate Gemini web chat emitting single backslashes (\sin, \theta, \dfrac, \frac, \times, \text)
+  const rawWithSingleBackslashes = pastedGeminiReply.replace(/\\\\/g, '\\');
+  const res = extractJsonObjectFromRawText(rawWithSingleBackslashes);
+  assert.equal(res.ok, true);
+  if (res.ok) {
+    assert.equal(res.data.judulLkpd, 'LKPD Trigonometri Segitiga Siku-Siku');
+    assert.ok(String(res.data.rumusContoh).includes('\\dfrac{3}{5}'));
+    assert.ok(String(res.data.rumusContoh).includes('\\theta'));
+    assert.ok(String(res.data.rumusContoh).includes('\\frac{4}{5}'));
+    assert.ok(String(res.data.rumusContoh).includes('\\times'));
+    assert.ok(String(res.data.rumusContoh).includes('\\text{sisi depan}'));
+  }
+
+  // Wrapper prompt clearly instructs Gemini web chat to output pure ```json block
+  const wrapped = wrapPromptForExternalGeminiChat('CORE_PROMPT', 'LKPD Tersinkron');
+  assert.ok(wrapped.includes('```json'));
+  assert.ok(wrapped.includes('CORE_PROMPT'));
+
+  // Empty or non-JSON input yields friendly error
+  const emptyRes = extractJsonObjectFromRawText('   ');
+  assert.equal(emptyRes.ok, false);
 });

@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { X, Printer, Upload, Edit3, Eye, Clock, CheckCircle2, ShieldCheck, Sparkles } from 'lucide-react';
+import { X, Printer, Upload, Edit3, Eye, Clock, CheckCircle2, ShieldCheck, Sparkles, ExternalLink } from 'lucide-react';
 import OfficialSchoolLetterhead from '../common/OfficialSchoolLetterhead';
 import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
 import { ScienceRichText } from '../shared/ScienceRichText';
@@ -150,6 +150,7 @@ interface StructuredRppDocumentModalProps {
   modelUsed?: string;
   generatingSyncedLkpd?: boolean;
   onGenerateSyncedLkpd?: (rpp: StructuredRppDocumentClient) => void;
+  onOpenHybridLkpd?: (rpp: StructuredRppDocumentClient) => void;
   onChange: (updated: StructuredRppDocumentClient) => void;
   onAttachOfficialHtml: (htmlString: string, rpp: StructuredRppDocumentClient) => void;
   onClose: () => void;
@@ -165,6 +166,7 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
   modelUsed,
   generatingSyncedLkpd = false,
   onGenerateSyncedLkpd,
+  onOpenHybridLkpd,
   onChange,
   onAttachOfficialHtml,
   onClose,
@@ -376,10 +378,22 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
               disabled={generatingSyncedLkpd}
               onClick={() => onGenerateSyncedLkpd(rpp)}
               className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5"
-              title="Susun LKPD versi siswa + kunci guru yang tersinkron 1-to-1 dengan STAGE_1..STAGE_5 RPP ini"
+              title="Susun LKPD versi siswa + kunci guru yang tersinkron 1-to-1 dengan Bagian A..E RPP ini"
             >
               <Sparkles className="w-3.5 h-3.5" />
               {generatingSyncedLkpd ? 'Menyusun LKPD Sinkron...' : 'Buat LKPD Tersinkron'}
+            </button>
+          )}
+
+          {onOpenHybridLkpd && (
+            <button
+              type="button"
+              onClick={() => onOpenHybridLkpd(rpp)}
+              className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+              title="Salin prompt LKPD standar sekolah untuk dijalankan di Gemini akun belajar.id (Rp 0 kuota API sekolah)"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              LKPD via belajar.id
             </button>
           )}
 
