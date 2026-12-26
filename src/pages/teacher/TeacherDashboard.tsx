@@ -1863,7 +1863,11 @@ function MateriPanel({ profile, frozen }: any) {
             subject: finalSubject,
             className: selectedClass,
             topic: judul.trim(),
-            pertemuan: Number(pertemuan) || 1,
+            pertemuan: Math.max(1, Number(pertemuan) || 1),
+            pertemuanAkhir: Math.max(
+              Math.max(1, Number(pertemuan) || 1),
+              Number(pertemuanAkhir || pertemuan) || 1
+            ),
             jpCount: rppJpCount,
             semester: activeSemesterName || 'Ganjil',
             academicYear: activeYearName || '2026/2027',
@@ -1989,13 +1993,14 @@ function MateriPanel({ profile, frozen }: any) {
       }
 
       const nowMs = Date.now();
-      const pNum = String(Math.max(1, Number(lkpdDoc.identitas?.pertemuanKe) || 1));
+      const pStart = Math.max(1, Number(lkpdDoc.identitas?.pertemuanKe) || 1);
+      const pEnd = Math.max(pStart, Number(lkpdDoc.identitas?.pertemuanAkhir) || pStart);
       const newLkpdDoc: TeacherDocRecord = {
         id: `tdoc_${nowMs}`,
         tenantId: activeTenant?.id,
         teacherId: profile?.uid || '',
-        pertemuan: pNum,
-        pertemuanAkhir: pNum,
+        pertemuan: String(pStart),
+        pertemuanAkhir: String(pEnd),
         jenis: 'LKPD',
         judul: lkpdDoc.judulLkpd || `LKPD Tersinkron: ${lkpdDoc.linkedRppTitle}`,
         link: uploadJson.url,
@@ -2697,6 +2702,16 @@ function MateriPanel({ profile, frozen }: any) {
                     if (ch) {
                       setSelectedPromesChapter({ title: ch.title, targetJP: ch.targetJP });
                       setJudul(ch.title);
+                      if (ch.startMeeting && ch.endMeeting && ch.endMeeting >= ch.startMeeting) {
+                        setPertemuan(String(ch.startMeeting));
+                        setPertemuanAkhir(String(ch.endMeeting));
+                      } else if (ch.meetings && ch.meetings >= 1) {
+                        const baseStart = Math.max(1, Number(pertemuan) || 1);
+                        setPertemuanAkhir(String(baseStart + ch.meetings - 1));
+                      }
+                      if (ch.jpPerMeeting && ch.jpPerMeeting >= 1) {
+                        setRppJpCount(Math.min(6, Math.max(1, Math.round(ch.jpPerMeeting))));
+                      }
                     } else {
                       setSelectedPromesChapter(null);
                     }
@@ -2786,8 +2801,23 @@ function MateriPanel({ profile, frozen }: any) {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                     <ShieldCheck className="w-4 h-4 text-indigo-600" />
-                    Pengaturan Skill RPP (Default: GASING × BBL × Deep Learning • EYD V • Rumus STEM Akurat)
+                    Pengaturan Skill RPP (PPA Revisi 2025 + CP Verbatim BSKAP 046/2025 + MIPA v2.0)
                   </span>
+                  {(() => {
+                    const pStart = Math.max(1, Number(pertemuan) || 1);
+                    const pEnd = Math.max(pStart, Number(pertemuanAkhir || pertemuan) || pStart);
+                    const mCount = Math.min(6, pEnd - pStart + 1);
+                    const totalJp = mCount * rppJpCount;
+                    return mCount >= 2 ? (
+                      <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-900 border border-indigo-200">
+                        Modul Ajar Multi-Pertemuan: Ke-{pStart} s.d. {pStart + mCount - 1} ({mCount} Pertemuan × {rppJpCount} JP = {totalJp} JP • Berjenjang SOLO)
+                      </span>
+                    ) : (
+                      <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-slate-200/80 text-slate-700">
+                        Mode RPP 1 Pertemuan (Ke-{pStart} • {rppJpCount} JP)
+                      </span>
+                    );
+                  })()}
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 text-xs">
                   <div>
@@ -2830,14 +2860,14 @@ function MateriPanel({ profile, frozen }: any) {
                     </select>
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-600 mb-1">Alokasi JP</label>
+                    <label className="block font-semibold text-slate-600 mb-1">JP / Pertemuan</label>
                     <select
                       value={rppJpCount}
                       onChange={(e) => setRppJpCount(Number(e.target.value) || 2)}
                       className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
                     >
                       {[1, 2, 3, 4, 5, 6].map((jp) => (
-                        <option key={jp} value={jp}>{jp} JP</option>
+                        <option key={jp} value={jp}>{jp} JP / Pertemuan</option>
                       ))}
                     </select>
                   </div>

@@ -37,6 +37,7 @@ export interface LkpdTantanganLevelBosClient {
 export interface LkpdStageItemClient {
   syncId: RppSyncIdClient;
   bagianKode?: 'Bagian A' | 'Bagian B' | 'Bagian C' | 'Bagian D' | 'Bagian E';
+  pertemuanLabel?: string;
   judulTahap: string;
   estimasiMenit: number;
   statusPenilaian: 'Formatif (Non-Grading)' | 'Sumatif (Dinilai)';
@@ -85,6 +86,9 @@ export interface StructuredLkpdDocumentClient {
     semester: string;
     tahunPelajaran: string;
     pertemuanKe: number;
+    pertemuanAkhir?: number;
+    jumlahPertemuan?: number;
+    jpPerPertemuan?: number;
     alokasiWaktuLabel: string;
     totalMenit: number;
     jpCount: number;
@@ -477,8 +481,14 @@ export const StructuredLkpdDocumentModal: React.FC<StructuredLkpdDocumentModalPr
                 {lkpd.judulLkpd}
               </h1>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                {lkpd.identitas.mataPelajaran} • Kelas {lkpd.identitas.kelas} (Fase {lkpd.identitas.fase}) • Pertemuan ke-
-                {lkpd.identitas.pertemuanKe} • {lkpd.identitas.alokasiWaktuLabel}
+                {lkpd.identitas.mataPelajaran} • Kelas {lkpd.identitas.kelas} (Fase {lkpd.identitas.fase}) •{' '}
+                {lkpd.identitas.pertemuanAkhir && lkpd.identitas.pertemuanAkhir > lkpd.identitas.pertemuanKe
+                  ? `Pertemuan Ke-${lkpd.identitas.pertemuanKe} s.d. ${lkpd.identitas.pertemuanAkhir} (${
+                      lkpd.identitas.jumlahPertemuan ||
+                      lkpd.identitas.pertemuanAkhir - lkpd.identitas.pertemuanKe + 1
+                    } Pertemuan)`
+                  : `Pertemuan Ke-${lkpd.identitas.pertemuanKe}`}{' '}
+                • {lkpd.identitas.alokasiWaktuLabel}
               </p>
             </div>
 
@@ -542,10 +552,15 @@ export const StructuredLkpdDocumentModal: React.FC<StructuredLkpdDocumentModalPr
                         isSummative ? 'bg-emerald-800 text-white' : 'bg-[#1e3a5f] text-white'
                       }`}
                     >
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="px-2 py-0.5 rounded bg-white/15 text-[10px] font-bold">
                           {st.bagianKode || badge.label}
                         </span>
+                        {st.pertemuanLabel && (
+                          <span className="px-2 py-0.5 rounded bg-amber-400/25 border border-amber-300/40 text-amber-100 text-[10px] font-bold">
+                            {st.pertemuanLabel}
+                          </span>
+                        )}
                         <h2 className="text-xs font-extrabold">{st.judulTahap}</h2>
                       </div>
                       <span className="text-[10px] font-semibold bg-black/20 px-2 py-0.5 rounded">

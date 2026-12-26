@@ -53,6 +53,7 @@ export interface LkpdTantanganLevelBos {
 export interface LkpdStageItem {
   syncId: RppSyncId;
   bagianKode: 'Bagian A' | 'Bagian B' | 'Bagian C' | 'Bagian D' | 'Bagian E';
+  pertemuanLabel?: string;
   judulTahap: string;
   estimasiMenit: number;
   statusPenilaian: 'Formatif (Non-Grading)' | 'Sumatif (Dinilai)';
@@ -108,6 +109,9 @@ export interface StructuredLkpdDocument {
     semester: string;
     tahunPelajaran: string;
     pertemuanKe: number;
+    pertemuanAkhir?: number;
+    jumlahPertemuan?: number;
+    jpPerPertemuan?: number;
     alokasiWaktuLabel: string;
     totalMenit: number;
     jpCount: number;
@@ -125,6 +129,33 @@ export interface StructuredLkpdDocument {
     catatanPengayaanDiffEnrichment: string;
   };
   syncAudit: LkpdSyncAudit;
+}
+
+export function resolveLkpdStageMeetingLabel(
+  syncId: RppSyncId,
+  startMeeting: number,
+  meetingCount: number
+): string | undefined {
+  const safeCount = Math.max(1, Math.min(6, Math.round(meetingCount || 1)));
+  if (safeCount <= 1) return undefined;
+  const s = Math.max(1, Math.round(startMeeting || 1));
+  const e = s + safeCount - 1;
+
+  if (safeCount === 2) {
+    return syncId === 'STAGE_4_REFLEX' || syncId === 'STAGE_5_TRANSFER'
+      ? `Pertemuan Ke-${s + 1}`
+      : `Pertemuan Ke-${s}`;
+  }
+  if (safeCount === 3) {
+    if (syncId === 'STAGE_1_GATE' || syncId === 'STAGE_2_CONCRETE') return `Pertemuan Ke-${s}`;
+    if (syncId === 'STAGE_3_ABSTRACT' || syncId === 'STAGE_4_REFLEX') return `Pertemuan Ke-${s + 1}`;
+    return `Pertemuan Ke-${s + 2}`;
+  }
+  // 4 to 6 meetings
+  if (syncId === 'STAGE_1_GATE' || syncId === 'STAGE_2_CONCRETE') return `Pertemuan Ke-${s}`;
+  if (syncId === 'STAGE_3_ABSTRACT') return s + 1 < e - 1 ? `Pertemuan Ke-${s + 1} s.d. ${e - 1}` : `Pertemuan Ke-${s + 1}`;
+  if (syncId === 'STAGE_4_REFLEX') return `Pertemuan Ke-${e - 1}`;
+  return `Pertemuan Ke-${e}`;
 }
 
 export function buildSyncedLkpdPrompt(
@@ -152,6 +183,25 @@ export function buildSyncedLkpdPrompt(
     .map((r, i) => `${i + 1}. ${r.aspek}`)
     .join('\n');
 
+  const startMeeting = Math.max(1, Math.round(rpp.identitas.pertemuanKe || 1));
+  const meetingCount = Math.max(
+    1,
+    Math.min(
+      6,
+      Math.round(
+        rpp.identitas.jumlahPertemuan ||
+          (rpp.identitas.pertemuanAkhir ? rpp.identitas.pertemuanAkhir - startMeeting + 1 : 1)
+      )
+    )
+  );
+  const endMeeting = startMeeting + meetingCount - 1;
+  const isMultiMeeting = meetingCount >= 2;
+  const multiMeetingInfo = isMultiMeeting
+    ? `- Cakupan Multi-Pertemuan (Paket LKPD 1 Bab): Pertemuan ke-${startMeeting} s.d. ke-${endMeeting} (${meetingCount} Pertemuan) — sesuaikan kedalaman aktivitas tiap bagian dengan eskalasi pertemuan di RPP:\n${(rpp.pertemuanSesi || [])
+        .map((s) => `  * ${s.judulSesi} (${s.bagianSinkronLkpd}) — Target SOLO: ${s.targetSolo}`)
+        .join('\n')}`
+    : `- Pertemuan ke-${startMeeting} | Alokasi Waktu WAJIB SAMA: ${rpp.identitas.alokasiWaktuLabel}`;
+
   return `Anda adalah Pakar Perancang Lembar Kerja Peserta Didik (LKPD) Indonesia yang menyusun LKPD TERSINKRONISASI 100% dengan RPP Guru berbasis Pedagogy Rule Engine v1.2-complete (GASING × Brain-Based Learning × Deep Learning).
 
 RPP SUMBER (WAJIB DISINKRONKAN 1-TO-1 — JANGAN MENYIMPANG DARI RPP INI):
@@ -163,7 +213,8 @@ RPP SUMBER (WAJIB DISINKRONKAN 1-TO-1 — JANGAN MENYIMPANG DARI RPP INI):
   * Tantangan Cepat (Bagian D): ${discipline.stage4NameOverride} (${phaseCal.mencongakMode})
   * Aturan BBL_01 Teradaptasi: ${discipline.bbl01AdaptedRule}
 - Semester / Tahun Pelajaran: ${rpp.identitas.semester} / ${rpp.identitas.tahunPelajaran}
-- Pertemuan ke-${rpp.identitas.pertemuanKe} | Alokasi Waktu WAJIB SAMA: ${rpp.identitas.alokasiWaktuLabel}
+${multiMeetingInfo}
+- Alokasi Waktu WAJIB SAMA: ${rpp.identitas.alokasiWaktuLabel}
 - Tujuan Pembelajaran (TP) WAJIB PERSIS SAMA:
 ${(rpp.desainPembelajaran?.tujuanPembelajaran || []).map((tp, i) => `  ${i + 1}. ${tp}`).join('\n')}
 - Pemahaman Bermakna: ${rpp.desainPembelajaran?.pemahamanBermakna || '-'}
@@ -343,11 +394,25 @@ export function validateAndNormalizeStructuredLkpd(
     if (sid) stageBySync.set(sid, st);
   }
 
+  const startMeeting = Math.max(1, Math.round(rpp.identitas.pertemuanKe || 1));
+  const meetingCount = Math.max(
+    1,
+    Math.min(
+      6,
+      Math.round(
+        rpp.identitas.jumlahPertemuan ||
+          (rpp.identitas.pertemuanAkhir ? rpp.identitas.pertemuanAkhir - startMeeting + 1 : 1)
+      )
+    )
+  );
+  const endMeeting = startMeeting + meetingCount - 1;
+
   const tahapanLkpd: LkpdStageItem[] = CANONICAL_SYNC_STAGES.map((canonical, idx) => {
     const rppStage = rpp.pengalamanBelajar?.[idx];
     const src = stageBySync.get(canonical.syncId) || rawStages[idx] || {};
     const isSummative = canonical.syncId === 'STAGE_5_TRANSFER';
     const rppDuration = Number(rppStage?.durasiMenit || 15);
+    const pertemuanLabel = resolveLkpdStageMeetingLabel(canonical.syncId, startMeeting, meetingCount);
 
     const instruksiSiswa = Array.isArray(src.instruksiSiswa)
       ? src.instruksiSiswa.map(String).filter(Boolean)
@@ -377,6 +442,7 @@ export function validateAndNormalizeStructuredLkpd(
     const item: LkpdStageItem = {
       syncId: canonical.syncId,
       bagianKode: canonical.bagianKode,
+      ...(pertemuanLabel ? { pertemuanLabel } : {}),
       judulTahap,
       estimasiMenit: rppDuration,
       statusPenilaian: isSummative ? 'Sumatif (Dinilai)' : 'Formatif (Non-Grading)',
@@ -519,7 +585,10 @@ export function validateAndNormalizeStructuredLkpd(
       kelas: rpp.identitas.kelas,
       semester: rpp.identitas.semester,
       tahunPelajaran: rpp.identitas.tahunPelajaran,
-      pertemuanKe: rpp.identitas.pertemuanKe,
+      pertemuanKe: startMeeting,
+      pertemuanAkhir: endMeeting,
+      jumlahPertemuan: meetingCount,
+      jpPerPertemuan: rpp.identitas.jpPerPertemuan,
       alokasiWaktuLabel: rpp.identitas.alokasiWaktuLabel,
       totalMenit: rpp.identitas.totalMenit,
       jpCount: rpp.identitas.jpCount,

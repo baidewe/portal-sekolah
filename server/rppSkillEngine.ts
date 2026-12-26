@@ -208,6 +208,235 @@ export interface RppValidationCheckItem {
   note?: string;
 }
 
+export interface RppMeetingStepItem {
+  tahap: 'Pendahuluan' | 'Inti' | 'Penutup';
+  durasiMenit: number;
+  aktivitasGuru: string[];
+  aktivitasMurid: string[];
+}
+
+export interface RppMeetingSession {
+  pertemuanKe: number;
+  judulSesi: string;
+  fokusKedalaman: string;
+  targetSolo: string;
+  bagianSinkronLkpd: string;
+  durasiMenit: number;
+  langkahPembelajaran: RppMeetingStepItem[];
+}
+
+export interface MultiMeetingProgressionBlueprint {
+  pertemuanKe: number;
+  judulSesi: string;
+  fokusKedalaman: string;
+  targetSolo: string;
+  bagianSinkronLkpd: string;
+}
+
+/**
+ * Deterministically builds a cognitive-depth progression (SOLO Taxonomy + Bagian A–E)
+ * when a single RPP / Modul Ajar spans multiple meetings (e.g. Pertemuan 1 s.d. 3 = 6 JP).
+ */
+export function buildMultiMeetingProgressionPlan(
+  startMeeting: number,
+  meetingCount: number
+): MultiMeetingProgressionBlueprint[] {
+  const safeStart = Math.max(1, Math.round(startMeeting || 1));
+  const safeCount = Math.max(1, Math.min(6, Math.round(meetingCount || 1)));
+  if (safeCount === 1) {
+    return [
+      {
+        pertemuanKe: safeStart,
+        judulSesi: `Pertemuan Ke-${safeStart}: Siklus Utuh Pembelajaran Mendalam`,
+        fokusKedalaman: 'Konstruksi konsep konkret, abstraksi formal, kelancaran intuisi, hingga transfer nyata',
+        targetSolo: 'Unistruktural → Relasional → Abstrak yang Diperluas',
+        bagianSinkronLkpd: 'Bagian A s.d. Bagian E',
+      },
+    ];
+  }
+
+  if (safeCount === 2) {
+    return [
+      {
+        pertemuanKe: safeStart,
+        judulSesi: `Pertemuan Ke-${safeStart}: Fondasi, Eksplorasi Konkret & Abstraksi Konsep`,
+        fokusKedalaman: 'Membangun prasyarat aman, menemukan pola konkret, dan merumuskan konsep/kaidah inti',
+        targetSolo: 'Unistruktural → Multistruktural → Relasional Awal',
+        bagianSinkronLkpd: 'Bagian A, Bagian B & Bagian C',
+      },
+      {
+        pertemuanKe: safeStart + 1,
+        judulSesi: `Pertemuan Ke-${safeStart + 1}: Penguatan Intuisi, Transfer Mendalam & Sumatif`,
+        fokusKedalaman: 'Melatih kelancaran konsep cepat, memecahkan Misi Dunia Nyata, dan refleksi metakognitif',
+        targetSolo: 'Relasional → Abstrak yang Diperluas',
+        bagianSinkronLkpd: 'Bagian D & Bagian E (Sumatif)',
+      },
+    ];
+  }
+
+  if (safeCount === 3) {
+    return [
+      {
+        pertemuanKe: safeStart,
+        judulSesi: `Pertemuan Ke-${safeStart}: Fondasi Prasyarat & Eksplorasi Konkret`,
+        fokusKedalaman: 'Mengecek titik kritis prasyarat, mengeksplorasi fenomena/simulasi konkret, dan mengenali pola dasar',
+        targetSolo: 'Unistruktural → Multistruktural',
+        bagianSinkronLkpd: 'Bagian A & Bagian B',
+      },
+      {
+        pertemuanKe: safeStart + 1,
+        judulSesi: `Pertemuan Ke-${safeStart + 1}: Abstraksi Formal, Pendalaman Konsep & Intuisi Cepat`,
+        fokusKedalaman: 'Memformalkan konsep/rumus/mekanisme, membandingkan variasi kasus, dan melatih respons cepat',
+        targetSolo: 'Relasional',
+        bagianSinkronLkpd: 'Bagian C & Bagian D',
+      },
+      {
+        pertemuanKe: safeStart + 2,
+        judulSesi: `Pertemuan Ke-${safeStart + 2}: Integrasi Bab, Misi Dunia Nyata & Refleksi Metakognitif`,
+        fokusKedalaman: 'Mentransfer konsep ke studi kasus dunia nyata, menyusun argumen bukti, dan refleksi regulasi diri',
+        targetSolo: 'Abstrak yang Diperluas',
+        bagianSinkronLkpd: 'Bagian E (Sumatif)',
+      },
+    ];
+  }
+
+  // 4 to 6 meetings
+  const plan: MultiMeetingProgressionBlueprint[] = [];
+  for (let i = 0; i < safeCount; i++) {
+    const pKe = safeStart + i;
+    if (i === 0) {
+      plan.push({
+        pertemuanKe: pKe,
+        judulSesi: `Pertemuan Ke-${pKe}: Fondasi Prasyarat & Eksplorasi Konkret`,
+        fokusKedalaman: 'Cek titik kritis prasyarat dan eksplorasi fenomena/data konkret untuk menemukan pola awal',
+        targetSolo: 'Unistruktural → Multistruktural',
+        bagianSinkronLkpd: 'Bagian A & Bagian B',
+      });
+    } else if (i === 1) {
+      plan.push({
+        pertemuanKe: pKe,
+        judulSesi: `Pertemuan Ke-${pKe}: Penemuan Pola & Abstraksi Konsep Inti`,
+        fokusKedalaman: 'Merumuskan konsep, istilah teknis, atau rumus formal dari pola konkret serta latihan terbimbing',
+        targetSolo: 'Multistruktural → Relasional',
+        bagianSinkronLkpd: 'Bagian C',
+      });
+    } else if (i < safeCount - 1) {
+      plan.push({
+        pertemuanKe: pKe,
+        judulSesi: `Pertemuan Ke-${pKe}: Pendalaman Relasional, Variasi Konteks & Kelancaran`,
+        fokusKedalaman: 'Mengaitkan antarkonsep pada konteks lebih kompleks dan melatih intuisi cepat + Cek Mandiri',
+        targetSolo: 'Relasional',
+        bagianSinkronLkpd: i === safeCount - 2 ? 'Bagian C Lanjutan & Bagian D' : 'Bagian C Lanjutan',
+      });
+    } else {
+      plan.push({
+        pertemuanKe: pKe,
+        judulSesi: `Pertemuan Ke-${pKe}: Integrasi Bab, Misi Dunia Nyata & Asesmen Sumatif`,
+        fokusKedalaman: 'Transfer konsep ke studi kasus autentik lintas konteks, Tantangan Level Bos, dan Refleksi 1 Kalimat',
+        targetSolo: 'Abstrak yang Diperluas',
+        bagianSinkronLkpd: 'Bagian E (Sumatif)',
+      });
+    }
+  }
+  return plan;
+}
+
+function normalizeMeetingSteps(rawSteps: any[], minutesPerMeeting: number): RppMeetingStepItem[] {
+  const safeMin = Math.max(30, Math.round(minutesPerMeeting || 90));
+  const canonical: Array<{ tahap: RppMeetingStepItem['tahap']; ratio: number; defGuru: string; defMurid: string }> = [
+    {
+      tahap: 'Pendahuluan',
+      ratio: 0.15,
+      defGuru: 'Membuka sesi dengan suasana aman, apersepsi pengait, dan menyampaikan fokus kedalaman pertemuan ini.',
+      defMurid: 'Menyimak tujuan sesi dan merespons pertanyaan pengait secara aktif.',
+    },
+    {
+      tahap: 'Inti',
+      ratio: 0.70,
+      defGuru: 'Memandu eksplorasi, diskusi, scaffolding langkah mikro, dan umpan balik formatif sesuai fokus pertemuan.',
+      defMurid: 'Mengerjakan ruang kerja LKPD yang sesuai pertemuan ini, berdiskusi kelompok, dan menyajikan temuan.',
+    },
+    {
+      tahap: 'Penutup',
+      ratio: 0.15,
+      defGuru: 'Memfasilitasi simpulan sementara/refleksi singkat dan menyampaikan jembatan menuju pertemuan berikutnya.',
+      defMurid: 'Menyimpulkan pemahaman sesi ini dan mencatat hal yang masih ingin diperdalam.',
+    },
+  ];
+
+  const byTahap = new Map<string, any>();
+  if (Array.isArray(rawSteps)) {
+    for (const s of rawSteps) {
+      const k = String(s?.tahap || '').toLowerCase();
+      if (k.includes('pendahuluan') || k.includes('awal')) byTahap.set('Pendahuluan', s);
+      else if (k.includes('inti') || k.includes('eksplorasi') || k.includes('aplikasi')) byTahap.set('Inti', s);
+      else if (k.includes('penutup') || k.includes('akhir') || k.includes('refleksi')) byTahap.set('Penutup', s);
+    }
+  }
+
+  const steps: RppMeetingStepItem[] = canonical.map((c, idx) => {
+    const src = byTahap.get(c.tahap) || (Array.isArray(rawSteps) ? rawSteps[idx] : undefined);
+    const rawDur = Number(src?.durasiMenit || 0);
+    const guru = Array.isArray(src?.aktivitasGuru)
+      ? src.aktivitasGuru.map(String).filter(Boolean)
+      : src?.aktivitasGuru
+        ? [String(src.aktivitasGuru)]
+        : [c.defGuru];
+    const murid = Array.isArray(src?.aktivitasMurid)
+      ? src.aktivitasMurid.map(String).filter(Boolean)
+      : src?.aktivitasMurid
+        ? [String(src.aktivitasMurid)]
+        : [c.defMurid];
+    return {
+      tahap: c.tahap,
+      durasiMenit: Number.isFinite(rawDur) && rawDur >= 5 ? Math.round(rawDur) : Math.max(5, Math.round(safeMin * c.ratio)),
+      aktivitasGuru: guru.length > 0 ? guru : [c.defGuru],
+      aktivitasMurid: murid.length > 0 ? murid : [c.defMurid],
+    };
+  });
+
+  const sum = steps.reduce((acc, s) => acc + s.durasiMenit, 0);
+  if (sum !== safeMin && sum > 0) {
+    const scaled = steps.map((s) => ({
+      ...s,
+      durasiMenit: Math.max(5, Math.round((s.durasiMenit / sum) * safeMin)),
+    }));
+    const diff = safeMin - scaled.reduce((acc, s) => acc + s.durasiMenit, 0);
+    scaled[1].durasiMenit = Math.max(5, scaled[1].durasiMenit + diff);
+    return scaled;
+  }
+  return steps;
+}
+
+export function normalizeMultiMeetingSessions(
+  rawSessions: any[],
+  startMeeting: number,
+  meetingCount: number,
+  minutesPerMeeting: number
+): RppMeetingSession[] {
+  const blueprint = buildMultiMeetingProgressionPlan(startMeeting, meetingCount);
+  const safeMin = Math.max(30, Math.round(minutesPerMeeting || 90));
+  const byNumber = new Map<number, any>();
+  if (Array.isArray(rawSessions)) {
+    for (const s of rawSessions) {
+      const n = Number(s?.pertemuanKe || 0);
+      if (n > 0) byNumber.set(n, s);
+    }
+  }
+  return blueprint.map((bp, idx) => {
+    const src = byNumber.get(bp.pertemuanKe) || (Array.isArray(rawSessions) ? rawSessions[idx] : undefined);
+    return {
+      pertemuanKe: bp.pertemuanKe,
+      judulSesi: String(src?.judulSesi || bp.judulSesi),
+      fokusKedalaman: String(src?.fokusKedalaman || bp.fokusKedalaman),
+      targetSolo: String(src?.targetSolo || bp.targetSolo),
+      bagianSinkronLkpd: String(src?.bagianSinkronLkpd || bp.bagianSinkronLkpd),
+      durasiMenit: safeMin,
+      langkahPembelajaran: normalizeMeetingSteps(src?.langkahPembelajaran, safeMin),
+    };
+  });
+}
+
 export interface StructuredRppDocument {
   judulRpp: string;
   format: RppFormatMode;
@@ -222,6 +451,9 @@ export interface StructuredRppDocument {
     semester: string;
     tahunPelajaran: string;
     pertemuanKe: number;
+    pertemuanAkhir?: number;
+    jumlahPertemuan?: number;
+    jpPerPertemuan?: number;
     alokasiWaktuLabel: string;
     totalMenit: number;
     jpCount: number;
@@ -248,6 +480,7 @@ export interface StructuredRppDocument {
     pemanfaatanDigital: string;
   };
   pengalamanBelajar: RppStageItem[];
+  pertemuanSesi?: RppMeetingSession[];
   diferensiasi: {
     perluBimbingan: string;
     cukup: string;
@@ -423,6 +656,7 @@ export interface BuildRppPromptInput {
   academicYear: string;
   topic: string;
   pertemuan: number;
+  pertemuanAkhir?: number;
   jpCount: number;
   jpMinutes: number;
   kktp: number;
@@ -438,7 +672,17 @@ export interface BuildRppPromptInput {
 }
 
 export function buildRppSkillPrompt(input: BuildRppPromptInput): string {
-  const totalMinutes = input.jpCount * input.jpMinutes;
+  const startMeeting = Math.max(1, Math.round(input.pertemuan || 1));
+  const rawEndMeeting = Math.max(startMeeting, Math.round(input.pertemuanAkhir || startMeeting));
+  const meetingCount = Math.min(6, rawEndMeeting - startMeeting + 1);
+  const endMeeting = startMeeting + meetingCount - 1;
+  const jpPerPertemuan = Math.max(1, Math.round(input.jpCount || 2));
+  const totalJp = jpPerPertemuan * meetingCount;
+  const minutesPerMeeting = jpPerPertemuan * input.jpMinutes;
+  const totalMinutes = minutesPerMeeting * meetingCount;
+  const isMultiMeeting = meetingCount >= 2;
+  const progressionPlan = buildMultiMeetingProgressionPlan(startMeeting, meetingCount);
+
   const style: PedagogicalStyleId = input.pedagogicalStyle || 'gasing_bbl_dl';
   const phaseCal = resolvePhaseCalibration(input.phase);
   const discipline = resolveSubjectDiscipline(input.subject);
@@ -557,8 +801,29 @@ SPESIFIKASI PERMINTAAN GURU:
 - Mata Pelajaran / Kelas / Fase: ${input.subject} / ${input.className} / Fase ${input.phase}
 - Semester / Tahun Pelajaran: ${input.semester} / ${input.academicYear}
 - Topik / Materi Pokok: ${input.topic}
-- Pertemuan ke-${input.pertemuan} | Alokasi Waktu WAJIB TEPAT: ${input.jpCount} JP × ${input.jpMinutes} menit = ${totalMinutes} menit
+- Cakupan Pertemuan: ${
+    isMultiMeeting
+      ? `Pertemuan ke-${startMeeting} s.d. ke-${endMeeting} (${meetingCount} Pertemuan berjenjang — Modul Ajar 1 Bab)`
+      : `Pertemuan ke-${startMeeting} (1 Pertemuan)`
+  }
+- Alokasi Waktu WAJIB TEPAT: ${
+    isMultiMeeting
+      ? `${meetingCount} Pertemuan × ${jpPerPertemuan} JP × ${input.jpMinutes} menit = ${totalJp} JP (${totalMinutes} menit total, masing-masing ${minutesPerMeeting} menit/pertemuan)`
+      : `${jpPerPertemuan} JP × ${input.jpMinutes} menit = ${totalMinutes} menit`
+  }
 - KKTP Acuan: ${input.kktp}
+${
+  isMultiMeeting
+    ? `\nARAHAN WAJIB MODUL AJAR MULTI-PERTEMUAN BERJENJANG (PPA 2025 LAMPIRAN 8–9 HAL. 110–116):
+Karena Bab ini diselesaikan dalam ${meetingCount} pertemuan, WAJIB tunjukkan eskalasi JENJANG KEDALAMAN KONSEP (Taksonomi SOLO) dari pertemuan ke pertemuan — BUKAN mengulang kegiatan yang sama! WAJIB sertakan array "pertemuanSesi" berisi TEPAT ${meetingCount} sesi berurutan (masing-masing tepat ${minutesPerMeeting} menit = Pendahuluan + Inti + Penutup):
+${progressionPlan
+  .map(
+    (bp) =>
+      `  * ${bp.judulSesi} (${minutesPerMeeting} menit) | Target SOLO: ${bp.targetSolo} | Fokus: ${bp.fokusKedalaman} | ${bp.bagianSinkronLkpd}`
+  )
+  .join('\n')}`
+    : ''
+}
 ${input.linkedPromesTitle ? `- Bab Prota/Promes Terkait: ${input.linkedPromesTitle} (${input.linkedPromesJP || 0} JP)` : ''}
 ${input.selectedTp ? `- Tujuan Pembelajaran (TP) Pilihan Guru dari Prota/Promes (WAJIB dijadikan acuan utama): "${input.selectedTp}"` : ''}
 ${input.teacherNotes ? `- Catatan Khusus Guru: "${input.teacherNotes}"` : ''}
@@ -657,6 +922,29 @@ KEMBALIKAN JSON MURNI (tanpa markdown codefence) dengan skema PERSIS berikut:
       "aktivitasMurid": ["... (menyelesaikan Misi Dunia Nyata & menulis Refleksi 1 Kalimat pada LKPD Bagian E)"]
     }
   ],
+${
+  isMultiMeeting
+    ? `  "pertemuanSesi": [
+${progressionPlan
+  .map(
+    (bp) => `    {
+      "pertemuanKe": ${bp.pertemuanKe},
+      "judulSesi": "${bp.judulSesi}",
+      "fokusKedalaman": "${bp.fokusKedalaman}",
+      "targetSolo": "${bp.targetSolo}",
+      "bagianSinkronLkpd": "${bp.bagianSinkronLkpd}",
+      "durasiMenit": ${minutesPerMeeting},
+      "langkahPembelajaran": [
+        { "tahap": "Pendahuluan", "durasiMenit": ${Math.max(10, Math.round(minutesPerMeeting * 0.15))}, "aktivitasGuru": ["..."], "aktivitasMurid": ["..."] },
+        { "tahap": "Inti", "durasiMenit": ${Math.max(15, Math.round(minutesPerMeeting * 0.70))}, "aktivitasGuru": ["..."], "aktivitasMurid": ["..."] },
+        { "tahap": "Penutup", "durasiMenit": ${Math.max(5, minutesPerMeeting - Math.max(10, Math.round(minutesPerMeeting * 0.15)) - Math.max(15, Math.round(minutesPerMeeting * 0.70)))}, "aktivitasGuru": ["..."], "aktivitasMurid": ["..."] }
+      ]
+    }`
+  )
+  .join(',\n')}
+  ],`
+    : ''
+}
   "diferensiasi": {
     "perluBimbingan": "Skenario intervensi 3–5 menit (langkah mikro, analogi lebih sederhana, atau tutor sebaya) tersinkron dengan Kotak Bantuan (contoh terisi sebagian) pada LKPD Bagian B dan Bagian C",
     "cukup": "Aktivitas inti standar mengikuti alur Bagian A hingga Bagian E dengan umpan balik formatif langsung",
@@ -806,7 +1094,15 @@ export function validateAndNormalizeStructuredRpp(
   meta: BuildRppPromptInput
 ): StructuredRppDocument {
   const sanitizedRaw = deepSanitizeScienceObject(rawJson || {});
-  const totalMenit = meta.jpCount * meta.jpMinutes;
+  const startMeeting = Math.max(1, Math.round(meta.pertemuan || 1));
+  const rawEndMeeting = Math.max(startMeeting, Math.round(meta.pertemuanAkhir || startMeeting));
+  const meetingCount = Math.min(6, rawEndMeeting - startMeeting + 1);
+  const endMeeting = startMeeting + meetingCount - 1;
+  const jpPerPertemuan = Math.max(1, Math.round(meta.jpCount || 2));
+  const totalJp = jpPerPertemuan * meetingCount;
+  const minutesPerMeeting = jpPerPertemuan * meta.jpMinutes;
+  const totalMenit = minutesPerMeeting * meetingCount;
+  const isMultiMeeting = meetingCount >= 2;
   const style: PedagogicalStyleId = meta.pedagogicalStyle || 'gasing_bbl_dl';
   const phaseCal = resolvePhaseCalibration(meta.phase);
   const modelMeta = PEDAGOGICAL_MODEL_SKILLS[meta.pedagogicalModel] || PEDAGOGICAL_MODEL_SKILLS.pbl;
@@ -861,6 +1157,14 @@ export function validateAndNormalizeStructuredRpp(
       : [`Peserta didik mampu memahami, menerapkan, dan merefleksikan konsep ${meta.topic} secara kontekstual.`];
 
   const pengalamanBelajar = normalizeRppTimeline(sanitizedRaw?.pengalamanBelajar, totalMenit, style);
+  const pertemuanSesi = isMultiMeeting
+    ? normalizeMultiMeetingSessions(
+        sanitizedRaw?.pertemuanSesi,
+        startMeeting,
+        meetingCount,
+        minutesPerMeeting
+      )
+    : undefined;
   const observasiFormatif =
     style === 'gasing_bbl_dl'
       ? buildDefaultObservasiFormatif(sanitizedRaw?.observasiFormatif, meta.topic)
@@ -879,10 +1183,23 @@ export function validateAndNormalizeStructuredRpp(
       kelas: meta.className,
       semester: meta.semester,
       tahunPelajaran: meta.academicYear,
-      pertemuanKe: meta.pertemuan,
-      alokasiWaktuLabel: `${meta.jpCount} JP × ${meta.jpMinutes} menit (${totalMenit} menit)`,
+      pertemuanKe: startMeeting,
+      ...(isMultiMeeting
+        ? {
+            pertemuanAkhir: endMeeting,
+            jumlahPertemuan: meetingCount,
+            jpPerPertemuan,
+          }
+        : {
+            pertemuanAkhir: startMeeting,
+            jumlahPertemuan: 1,
+            jpPerPertemuan,
+          }),
+      alokasiWaktuLabel: isMultiMeeting
+        ? `${meetingCount} Pertemuan × ${jpPerPertemuan} JP × ${meta.jpMinutes} menit = ${totalJp} JP (${totalMenit} menit)`
+        : `${jpPerPertemuan} JP × ${meta.jpMinutes} menit (${totalMenit} menit)`,
       totalMenit,
-      jpCount: meta.jpCount,
+      jpCount: totalJp,
       namaGuru: meta.teacherName,
       kepalaSekolah: meta.principalName,
       modelPembelajaranLabel: modelMeta.label,
@@ -940,6 +1257,7 @@ export function validateAndNormalizeStructuredRpp(
       ),
     },
     pengalamanBelajar,
+    ...(pertemuanSesi ? { pertemuanSesi } : {}),
     diferensiasi: {
       perluBimbingan: String(
         sanitizedRaw?.diferensiasi?.perluBimbingan ||
@@ -1009,7 +1327,7 @@ export function validateAndNormalizeStructuredRpp(
       passed: hasAll5SyncIds,
     },
     {
-      label: `Total alokasi waktu tepat ${totalMenit} menit (${meta.jpCount} JP) sesuai proporsi tahapan`,
+      label: `Total alokasi waktu tepat ${totalMenit} menit (${totalJp} JP) sesuai proporsi tahapan`,
       passed: totalStageMinutes === totalMenit,
       note: `Aktual: ${totalStageMinutes} menit`,
     },

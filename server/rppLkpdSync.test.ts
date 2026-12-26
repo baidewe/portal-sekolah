@@ -14,6 +14,7 @@ import {
   resolvePhaseCalibration,
   resolveSubjectDiscipline,
   PPA2025_PEDAGOGICAL_MODELS,
+  buildMultiMeetingProgressionPlan,
   buildRppSkillPrompt,
   validateAndNormalizeStructuredRpp,
   CANONICAL_SYNC_STAGES,
@@ -22,8 +23,10 @@ import {
 import { buildPpa2025ProtaPromesRuleBlock } from './ppa2025RuleBase';
 import {
   buildSyncedLkpdPrompt,
+  resolveLkpdStageMeetingLabel,
   validateAndNormalizeStructuredLkpd,
 } from './lkpdSkillEngine';
+import { extractProtaChapterOptions } from '../src/domains/academic/protaPromesTypes';
 
 const sampleMeta: BuildRppPromptInput = {
   groundingPromptText: 'Sekolah SMA Islam Diponegoro Wagir.',
@@ -410,4 +413,70 @@ test('Prota/Promes PPA 2025 Hal. 21-24 rule block embeds TP components, Table 3.
 
   const langBlock = buildPpa2025ProtaPromesRuleBlock('BHS. INDONESIA', 'E');
   assert.equal(langBlock.includes('tanpa memaksakan istilah rumus'), true);
+});
+
+test('Multi-meeting Modul Ajar (Pertemuan 1 s.d. 3) builds 3 SOLO-progressive sessions summing to 270 min & syncs LKPD meeting badges', () => {
+  const plan3 = buildMultiMeetingProgressionPlan(1, 3);
+  assert.equal(plan3.length, 3);
+  assert.equal(plan3[0].bagianSinkronLkpd, 'Bagian A & Bagian B');
+  assert.equal(plan3[1].bagianSinkronLkpd, 'Bagian C & Bagian D');
+  assert.equal(plan3[2].bagianSinkronLkpd, 'Bagian E (Sumatif)');
+
+  const multiMeta: BuildRppPromptInput = {
+    ...sampleMeta,
+    pertemuan: 1,
+    pertemuanAkhir: 3,
+    jpCount: 2,
+    jpMinutes: 45,
+  };
+  const prompt = buildRppSkillPrompt(multiMeta);
+  assert.equal(prompt.includes('3 Pertemuan berjenjang'), true);
+  assert.equal(prompt.includes('270 menit total'), true);
+  assert.equal(prompt.includes('"pertemuanSesi"'), true);
+
+  const rppMulti = validateAndNormalizeStructuredRpp({}, multiMeta);
+  assert.equal(rppMulti.identitas.pertemuanKe, 1);
+  assert.equal(rppMulti.identitas.pertemuanAkhir, 3);
+  assert.equal(rppMulti.identitas.jumlahPertemuan, 3);
+  assert.equal(rppMulti.identitas.jpCount, 6);
+  assert.equal(rppMulti.identitas.totalMenit, 270);
+  assert.equal(rppMulti.pertemuanSesi?.length, 3);
+  for (const s of rppMulti.pertemuanSesi || []) {
+    const sumSteps = s.langkahPembelajaran.reduce((acc, st) => acc + st.durasiMenit, 0);
+    assert.equal(sumSteps, 90);
+  }
+
+  // Synced LKPD inherits multi-meeting range & stamps Bagian A-E meeting badges
+  const lkpdMulti = validateAndNormalizeStructuredLkpd({}, rppMulti);
+  assert.equal(lkpdMulti.identitas.pertemuanKe, 1);
+  assert.equal(lkpdMulti.identitas.pertemuanAkhir, 3);
+  assert.equal(lkpdMulti.identitas.jumlahPertemuan, 3);
+  assert.equal(lkpdMulti.tahapanLkpd[0].pertemuanLabel, 'Pertemuan Ke-1');
+  assert.equal(lkpdMulti.tahapanLkpd[1].pertemuanLabel, 'Pertemuan Ke-1');
+  assert.equal(lkpdMulti.tahapanLkpd[2].pertemuanLabel, 'Pertemuan Ke-2');
+  assert.equal(lkpdMulti.tahapanLkpd[3].pertemuanLabel, 'Pertemuan Ke-2');
+  assert.equal(lkpdMulti.tahapanLkpd[4].pertemuanLabel, 'Pertemuan Ke-3');
+  assert.equal(resolveLkpdStageMeetingLabel('STAGE_1_GATE', 1, 1), undefined);
+
+  // Prota chapter options compute exact startMeeting..endMeeting per chapter
+  const opts = extractProtaChapterOptions(
+    [
+      {
+        id: 'prota1',
+        jpPerWeek: 2,
+        ganjilAvailableMeetings: 10,
+        ganjilAvailableJP: 20,
+        chapters: [
+          { id: 'c1', semester: 'ganjil', title: 'Bab 1', tps: [{ meetings: 2 }, { meetings: 1 }] },
+          { id: 'c2', semester: 'ganjil', title: 'Bab 2', tps: [{ meetings: 3 }] },
+        ],
+      },
+    ],
+    'ganjil'
+  );
+  assert.equal(opts[0].startMeeting, 1);
+  assert.equal(opts[0].endMeeting, 3);
+  assert.equal(opts[1].startMeeting, 4);
+  assert.equal(opts[1].endMeeting, 6);
+  assert.equal(opts[1].jpPerMeeting, 2);
 });

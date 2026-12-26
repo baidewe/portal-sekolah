@@ -522,6 +522,7 @@ Gunakan Bahasa Indonesia baku sesuai EYD V yang rapi, terstruktur, akurat secara
         className,
         topic,
         pertemuan,
+        pertemuanAkhir,
         jpCount,
         semester,
         academicYear,
@@ -619,6 +620,10 @@ Gunakan Bahasa Indonesia baku sesuai EYD V yang rapi, terstruktur, akurat secara
 
       const safeJpCount = Math.max(1, Math.min(8, Math.round(Number(jpCount) || 2)));
       const safePertemuan = Math.max(1, Math.round(Number(pertemuan) || 1));
+      const safePertemuanAkhir = Math.min(
+        safePertemuan + 5,
+        Math.max(safePertemuan, Math.round(Number(pertemuanAkhir) || safePertemuan))
+      );
 
       const promptInput = {
         groundingPromptText: grounding.groundingPromptText,
@@ -633,6 +638,7 @@ Gunakan Bahasa Indonesia baku sesuai EYD V yang rapi, terstruktur, akurat secara
         academicYear: String(academicYear || '2026/2027').trim().slice(0, 30),
         topic: String(topic).trim().slice(0, 200),
         pertemuan: safePertemuan,
+        pertemuanAkhir: safePertemuanAkhir,
         jpCount: safeJpCount,
         jpMinutes: grounding.phaseInfo.jpMinutes,
         kktp: grounding.groundingMeta.kktp,
