@@ -263,36 +263,142 @@ export function extractProtaTpOptions(protaDoc: any, semesterFilter?: string): A
   label: string;
 }> {
   if (!protaDoc) return [];
-  const rawItems = Array.isArray(protaDoc.items)
-    ? protaDoc.items
-    : Array.isArray(protaDoc.topics)
-      ? protaDoc.topics
-      : [];
+  const docs = Array.isArray(protaDoc) ? protaDoc : [protaDoc];
   const normSem = String(semesterFilter || '').trim().toLowerCase();
 
-  return rawItems
-    .filter((item: any) => {
-      if (!item) return false;
-      if (!normSem) return true;
-      const itemSem = String(item.semester || '').trim().toLowerCase();
-      if (!itemSem) return true;
-      return itemSem.includes(normSem) || normSem.includes(itemSem);
-    })
-    .map((item: any, idx: number) => {
-      const id = String(item.id || `tp_${idx + 1}`);
+  const matchesSemester = (rawSem: string) => {
+    if (!normSem) return true;
+    const s = rawSem.trim().toLowerCase();
+    if (!s) return true;
+    return s.includes(normSem) || normSem.includes(s);
+  };
+
+  const formatSemLabel = (rawSem: string): string => {
+    const lower = String(rawSem || '').trim().toLowerCase();
+    if (lower.includes('genap')) return 'Genap';
+    if (lower.includes('ganjil')) return 'Ganjil';
+    return String(rawSem || '').trim();
+  };
+
+  const results: Array<{
+    id: string;
+    bab: string;
+    tp: string;
+    semester: string;
+    jp: number;
+    label: string;
+  }> = [];
+  const seen = new Set<string>();
+
+  const pushUnique = (entry: {
+    id: string;
+    bab: string;
+    tp: string;
+    semester: string;
+    jp: number;
+  }) => {
+    const cleanBab = entry.bab.trim();
+    const cleanTp = entry.tp.trim();
+    if (!cleanBab && !cleanTp) return;
+    if (!matchesSemester(entry.semester)) return;
+    const semLabel = formatSemLabel(entry.semester);
+    const dedupKey = `${semLabel.toLowerCase()}::${(cleanTp || cleanBab).toLowerCase()}`;
+    if (seen.has(dedupKey)) return;
+    seen.add(dedupKey);
+    results.push({
+      id: entry.id,
+      bab: cleanBab || cleanTp,
+      tp: cleanTp || cleanBab,
+      semester: semLabel,
+      jp: Math.max(1, Number(entry.jp) || 2),
+      label: cleanBab && cleanTp && cleanTp !== cleanBab ? `${cleanBab} — ${cleanTp}` : cleanTp || cleanBab,
+    });
+  };
+
+  for (const doc of docs) {
+    if (!doc || typeof doc !== 'object') continue;
+    const docSem = formatSemLabel(String(doc.semesterName || doc.semester || doc.semesterId || ''));
+    const ganjilJpPerMeeting =
+      Number(doc.ganjilAvailableMeetings) > 0 && Number(doc.ganjilAvailableJP) > 0
+        ? Math.max(1, Math.round(Number(doc.ganjilAvailableJP) / Number(doc.ganjilAvailableMeetings)))
+        : Math.max(1, Number(doc.jpPerWeek) || 2);
+    const genapJpPerMeeting =
+      Number(doc.genapAvailableMeetings) > 0 && Number(doc.genapAvailableJP) > 0
+        ? Math.max(1, Math.round(Number(doc.genapAvailableJP) / Number(doc.genapAvailableMeetings)))
+        : Math.max(1, Number(doc.jpPerWeek) || 2);
+
+    // 1. Modern Prota/Promes structured `chapters[].tps[]`
+    if (Array.isArray(doc.chapters) && doc.chapters.length > 0) {
+      doc.chapters.forEach((ch: any, chIdx: number) => {
+        if (!ch) return;
+        const bab = String(ch.title || ch.bab || `Bab ${chIdx + 1}`).trim();
+        const chSem = formatSemLabel(String(ch.semester || docSem || ''));
+        const jpPerMeeting = chSem.toLowerCase() === 'genap' ? genapJpPerMeeting : ganjilJpPerMeeting;
+        const tps = Array.isArray(ch.tps) ? ch.tps : [];
+
+        if (tps.length > 0) {
+          tps.forEach((tpItem: any, tpIdx: number) => {
+            if (!tpItem) return;
+            const tpText = String(tpItem.description || tpItem.tp || tpItem.tujuanPembelajaran || '').trim();
+            if (!tpText) return;
+            const meetings = Math.max(1, Number(tpItem.meetings || 1));
+            pushUnique({
+              id: String(tpItem.id || `${ch.id || `ch_${chIdx + 1}`}_tp_${tpIdx + 1}`),
+              bab,
+              tp: tpText,
+              semester: chSem,
+              jp: Math.max(1, Number(tpItem.jp || tpItem.alokasiJp) || meetings * jpPerMeeting),
+            });
+          });
+        } else if (bab) {
+          pushUnique({
+            id: String(ch.id || `ch_${chIdx + 1}`),
+            bab,
+            tp: bab,
+            semester: chSem,
+            jp: Math.max(1, Number(ch.targetJP || ch.jp) || jpPerMeeting * 2),
+          });
+        }
+      });
+    }
+
+    // 2. Legacy `items[]` or `topics[]`
+    const rawItems = Array.isArray(doc.items)
+      ? doc.items
+      : Array.isArray(doc.topics)
+        ? doc.topics
+        : [];
+    rawItems.forEach((item: any, idx: number) => {
+      if (!item) return;
       const bab = String(item.bab || item.title || item.materi || `Bab ${idx + 1}`).trim();
-      const tp = String(item.tp || item.tujuanPembelajaran || bab).trim();
-      const sem = String(item.semester || '').trim();
-      const jp = Math.max(1, Number(item.jp || item.alokasiJp || 2));
-      return {
-        id,
+      const tp = String(item.tp || item.tujuanPembelajaran || item.description || bab).trim();
+      pushUnique({
+        id: String(item.id || `tp_${idx + 1}`),
         bab,
         tp,
-        semester: sem,
-        jp,
-        label: bab && tp && tp !== bab ? `${bab} — ${tp}` : tp || bab,
-      };
+        semester: String(item.semester || docSem || ''),
+        jp: Math.max(1, Number(item.jp || item.alokasiJp || 2)),
+      });
     });
+
+    // 3. Legacy `materials[]` (fallback when chapters is empty)
+    if ((!Array.isArray(doc.chapters) || doc.chapters.length === 0) && Array.isArray(doc.materials)) {
+      doc.materials.forEach((mat: any, idx: number) => {
+        if (!mat) return;
+        const bab = String(mat.title || mat.bab || `Bab ${idx + 1}`).trim();
+        const tp = String(mat.tp || mat.description || bab).trim();
+        pushUnique({
+          id: String(mat.id || `mat_${idx + 1}`),
+          bab,
+          tp,
+          semester: String(mat.semester || docSem || ''),
+          jp: Math.max(1, Number(mat.targetJP || mat.jp || 2)),
+        });
+      });
+    }
+  }
+
+  return results;
 }
 
 export function computeStudentSubjectRaport(params: {

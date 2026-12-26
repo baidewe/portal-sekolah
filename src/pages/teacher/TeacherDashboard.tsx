@@ -3785,16 +3785,18 @@ function NilaiPanel({ profile, frozen }: any) {
             getDocs(query(collection(db, 'raport_subject_overrides'), where('className', '==', selectedClass))).catch(() => null),
           ]);
 
-          const matchedProta = protaSnap
+          const allMatchingProtas = protaSnap
             ? protaSnap.docs
                 .map((d) => ({ id: d.id, ...(d.data() as any) }))
-                .find(
+                .filter(
                   (p) =>
                     String(p.subject || '').trim().toLowerCase() === effectiveSubject.trim().toLowerCase() &&
                     (!p.tenantId || !activeTenant?.id || p.tenantId === activeTenant.id)
-                ) || null
-            : null;
-          setProtaDoc(matchedProta);
+                )
+            : [];
+          const myMatchingProtas = allMatchingProtas.filter((p) => p.teacherId === profile?.uid);
+          const resolvedProtas = myMatchingProtas.length > 0 ? myMatchingProtas : allMatchingProtas;
+          setProtaDoc(resolvedProtas.length > 0 ? resolvedProtas : null);
 
           const ovMap: Record<string, string> = {};
           if (overrideSnap) {
@@ -4377,7 +4379,7 @@ function NilaiPanel({ profile, frozen }: any) {
                   <th className="px-5 py-3 text-left text-xs font-bold text-gray-500 uppercase tracking-wider w-12">No</th>
                   <th className="px-5 py-3 text-left text-xs font-bold text-gray-500 uppercase tracking-wider">Nama Siswa</th>
                   <th className="px-5 py-3 text-center text-xs font-bold text-gray-500 uppercase tracking-wider w-36">Nilai (0-100)</th>
-                  <th className="px-5 py-3 text-center text-xs font-bold text-gray-500 uppercase tracking-wider w-36">Status KKM</th>
+                  <th className="px-5 py-3 text-center text-xs font-bold text-gray-500 uppercase tracking-wider w-36">Status Ketuntasan</th>
                 </tr>
               </thead>
               <tbody className="bg-white divide-y divide-gray-100">
@@ -4415,7 +4417,9 @@ function NilaiPanel({ profile, frozen }: any) {
                       </td>
                       <td className="px-5 py-3 whitespace-nowrap text-center">
                         {!hasScore ? (
-                          <span className="text-xs text-gray-400">Belum diisi</span>
+                          <span className="text-xs text-gray-300" title="Isi nilai siswa untuk melihat status Tuntas / Remedial">
+                            —
+                          </span>
                         ) : isPassed ? (
                           <span className="inline-flex px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
                             Tuntas

@@ -651,6 +651,29 @@ export function createLmsRouter(): Router {
         return res.status(400).json({ success: false, error: 'Judul materi wajib diisi.' });
       }
 
+      // Strict domain boundary: RPP is private to teacher/curriculum and must never be published to student LMS
+      if (String(sourceType || '') === 'teacher_doc' && sourceRefId) {
+        const [docRows] = await pool.query<RowDataPacket[]>(
+          `SELECT data FROM app_documents WHERE collection_path = 'teacher_documents' AND doc_id = ? LIMIT 1`,
+          [String(sourceRefId)]
+        );
+        if (docRows.length > 0) {
+          try {
+            const refDoc = JSON.parse(docRows[0].data);
+            const jenisLower = String(refDoc?.jenis || '').trim().toLowerCase();
+            if (jenisLower === 'rpp' || jenisLower.includes('modul ajar')) {
+              return res.status(403).json({
+                success: false,
+                error:
+                  'Dokumen RPP merupakan domain privat guru dan tidak dapat diterbitkan ke ruang kelas siswa. Pilih LKPD (Versi Siswa) atau Materi Ajar.',
+              });
+            }
+          } catch {
+            // ignore malformed JSON
+          }
+        }
+      }
+
       const id = genId('mat');
       const now = Date.now();
       await pool.query(
