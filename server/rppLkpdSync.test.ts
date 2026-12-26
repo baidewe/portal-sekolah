@@ -27,6 +27,7 @@ import {
   validateAndNormalizeStructuredLkpd,
 } from './lkpdSkillEngine';
 import { extractProtaChapterOptions } from '../src/domains/academic/protaPromesTypes';
+import { extractProtaTpOptions } from '../src/domains/academic/raportUtils';
 import { sanitizeSafeDiagramSvg } from '../src/components/shared/svgDiagramSanitizer';
 import {
   SUPPORTED_GEMINI_MODELS,
@@ -635,4 +636,43 @@ test('Option B Hybrid Gemini belajar.id: extracts fenced JSON and repairs single
   // Empty or non-JSON input yields friendly error
   const emptyRes = extractJsonObjectFromRawText('   ');
   assert.equal(emptyRes.ok, false);
+});
+
+test('extractProtaTpOptions extracts TPs from modern chapters[].tps[], legacy materials[], and doc arrays', () => {
+  const modernProta = {
+    id: 'prota_1',
+    subject: 'MATEMATIKA',
+    className: 'X',
+    jpPerWeek: 4,
+    chapters: [
+      {
+        id: 'ch_1',
+        title: 'Bab 1: Eksponen dan Logaritma',
+        semester: 'ganjil',
+        tps: [
+          { id: 'tp_1a', description: 'Menggeneralisasi sifat bilangan berpangkat', meetings: 2 },
+          { id: 'tp_1b', description: 'Menyelesaikan masalah kontekstual logaritma', meetings: 2 },
+        ],
+      },
+      {
+        id: 'ch_2',
+        title: 'Bab 5: Perbandingan Trigonometri',
+        semester: 'genap',
+        tps: [
+          { id: 'tp_2a', description: 'Menentukan perbandingan trigonometri pada segitiga siku-siku', meetings: 3 },
+        ],
+      },
+    ],
+  };
+
+  const allTps = extractProtaTpOptions([modernProta]);
+  assert.equal(allTps.length, 3);
+  assert.equal(allTps[0].semester, 'Ganjil');
+  assert.equal(allTps[2].semester, 'Genap');
+  assert.equal(allTps[2].bab, 'Bab 5: Perbandingan Trigonometri');
+  assert.ok(allTps[2].label.includes('segitiga siku-siku'));
+
+  const genapOnly = extractProtaTpOptions(modernProta, 'Genap');
+  assert.equal(genapOnly.length, 1);
+  assert.equal(genapOnly[0].id, 'tp_2a');
 });
