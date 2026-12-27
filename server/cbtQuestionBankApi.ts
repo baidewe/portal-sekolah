@@ -705,6 +705,14 @@ export function createCbtQuestionBankRouter(): Router {
       if (!cleanSubject) {
         return res.status(400).json({ success: false, error: 'Mata pelajaran wajib dipilih.' });
       }
+      const cleanTpText = String(tpText || '').trim();
+      if (!cleanTpText) {
+        return res.status(400).json({
+          success: false,
+          error:
+            'Tujuan Pembelajaran (TP) / Nama Modul wajib diisi terlebih dahulu sebelum menghasilkan soal AI.',
+        });
+      }
       const safeType = (VALID_Q_TYPES.has(String(questionType)) ? String(questionType) : 'pg') as CbtQuestionType;
       const safeCog = (VALID_COG_LEVELS.has(String(cognitiveLevel)) ? String(cognitiveLevel) : 'MOTS') as CbtCognitiveLevel;
       const rawDiffUpper = String(difficultyLevel || 'MEDIUM').trim().toUpperCase();
@@ -728,7 +736,7 @@ export function createCbtQuestionBankRouter(): Router {
 Buat tepat ${safeCount} butir soal CBT bermutu tinggi dalam Bahasa Indonesia baku (EYD V):
 - Mata Pelajaran: ${cleanSubject}
 - Kelas / Fase: Kelas ${classLevel} (Fase ${phase})
-- Tujuan Pembelajaran (TP): ${tpText || topicHint || 'Sesuai materi pokok kelas tersebut'}
+- Tujuan Pembelajaran (TP): ${cleanTpText}
 - Catatan Topik Tambahan: ${topicHint || '-'}
 - Tipe Soal: ${safeType}
 

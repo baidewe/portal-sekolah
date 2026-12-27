@@ -802,12 +802,24 @@ export function createCbtRouter(): Router {
         });
       }
 
+      const tokenRateKey = `tok::${req.ip || 'ip'}::${cbtCookie.tenantId}::${cbtCookie.studentUid}::${cleanSessionId}`;
+      if (isRateLimited(tokenRateKey)) {
+        return res.status(429).json({
+          success: false,
+          code: 'RATE_LIMITED',
+          error: 'Terlalu banyak percobaan token salah. Tunggu 15 menit atau hubungi Pengawas Ruang.',
+        });
+      }
+
       const check = verifyExamToken({
         activeToken: sess.activeToken,
         inputToken: token,
         tokenExpiresAt: sess.tokenExpiresAt,
       });
       if (!check.valid) {
+        if (check.reason !== 'EMPTY') {
+          recordFailedAttempt(tokenRateKey);
+        }
         const msg =
           check.reason === 'EXPIRED'
             ? 'Token ujian sudah kedaluwarsa. Minta token terbaru dari Pengawas Ruang.'
@@ -816,6 +828,7 @@ export function createCbtRouter(): Router {
               : 'Token ujian tidak sesuai. Periksa kembali papan tulis / arahan Pengawas Ruang.';
         return res.status(400).json({ success: false, code: check.reason, error: msg });
       }
+      clearFailedAttempts(tokenRateKey);
 
       const [pkgRows] = await pool.query<RowDataPacket[]>(
         `SELECT package_code, question_count FROM cbt_exam_packages WHERE tenant_id = ? AND session_id = ? ORDER BY package_code ASC`,
