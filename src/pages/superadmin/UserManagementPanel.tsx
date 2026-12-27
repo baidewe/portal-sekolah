@@ -50,6 +50,13 @@ function getSchoolRoleLabel(role?: string | null): string {
   return SCHOOL_ROLE_LABELS[role] || role;
 }
 
+function resolveUserPhotoUrl(u?: any): string {
+  const raw = String(u?.photoUrl || u?.photoURL || u?.avatarUrl || '').trim();
+  if (!raw) return '';
+  if (/^https?:\/\//i.test(raw) || raw.startsWith('/')) return raw;
+  return '';
+}
+
 function isHiddenPlatformAccount(u: UserProfile): boolean {
   if (isPlatformAdminUser(u)) return true;
   if (u.role && (PLATFORM_ROLE_KEYS as string[]).includes(u.role)) return true;
@@ -101,9 +108,25 @@ export default function UserManagementPanel() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [brokenPhotoUids, setBrokenPhotoUids] = useState<Record<string, boolean>>({});
+  const [zoomedUser, setZoomedUser] = useState<{
+    name: string;
+    email: string;
+    roleLabel: string;
+    photoUrl: string;
+  } | null>(null);
 
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 10;
+
+  useEffect(() => {
+    if (!zoomedUser) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setZoomedUser(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [zoomedUser]);
 
   useEffect(() => {
     if (isVirtualMode) {
@@ -432,20 +455,51 @@ export default function UserManagementPanel() {
                   paginatedUsers.map((user) => {
                     const visibleExtras = getVisibleSchoolAdditionalRoles(user);
                     const isSuspended = user.status === 'suspended';
+                    const photoUrl = !brokenPhotoUids[user.uid] ? resolveUserPhotoUrl(user) : '';
+                    const displayName = user.name || 'Tanpa Nama';
                     return (
                       <tr key={user.uid} className={`hover:bg-gray-50 transition-colors ${isSuspended ? 'bg-gray-50/70 opacity-75' : ''}`}>
                         <td className="px-6 py-4">
                           <div className="flex items-center">
-                            <div
-                              className={`h-10 w-10 flex-shrink-0 rounded-full flex items-center justify-center font-bold text-sm ${
-                                isSuspended ? 'bg-red-50 text-red-700' : 'bg-blue-50 text-blue-700'
-                              }`}
-                            >
-                              {(user.name || user.email || '?').charAt(0).toUpperCase()}
-                            </div>
+                            {photoUrl ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setZoomedUser({
+                                    name: displayName,
+                                    email: user.email || '',
+                                    roleLabel: getSchoolRoleLabel(user.role),
+                                    photoUrl,
+                                  })
+                                }
+                                title="Klik untuk memperbesar foto profil"
+                                className="h-[52px] w-[52px] flex-shrink-0 rounded-xl overflow-hidden border border-gray-200 bg-gray-100 shadow-2xs hover:ring-2 hover:ring-blue-400 transition-all cursor-zoom-in focus:outline-none focus:ring-2 focus:ring-blue-500"
+                              >
+                                <img
+                                  src={photoUrl}
+                                  alt={displayName}
+                                  loading="lazy"
+                                  referrerPolicy="no-referrer"
+                                  onError={() =>
+                                    setBrokenPhotoUids((prev) => ({ ...prev, [user.uid]: true }))
+                                  }
+                                  className="h-full w-full object-cover object-top"
+                                />
+                              </button>
+                            ) : (
+                              <div
+                                className={`h-[52px] w-[52px] flex-shrink-0 rounded-xl flex items-center justify-center font-bold text-base border ${
+                                  isSuspended
+                                    ? 'bg-red-50 text-red-700 border-red-100'
+                                    : 'bg-blue-50 text-blue-700 border-blue-100'
+                                }`}
+                              >
+                                {(user.name || user.email || '?').charAt(0).toUpperCase()}
+                              </div>
+                            )}
                             <div className="ml-4">
                               <div className="text-sm font-bold text-gray-900 flex items-center gap-2">
-                                {user.name || 'Tanpa Nama'}
+                                {displayName}
                                 {user.uid === currentUser?.uid && (
                                   <span className="text-[10px] font-semibold bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded">
                                     Anda
@@ -552,15 +606,54 @@ export default function UserManagementPanel() {
             </div>
 
             <div className="p-6 overflow-y-auto space-y-6">
-              <div className="bg-gray-50 p-4 rounded-xl border border-gray-200 flex items-center justify-between">
-                <div>
-                  <h4 className="font-bold text-gray-900">{selectedUser.name || 'Tanpa Nama'}</h4>
-                  <p className="text-sm text-gray-500">{selectedUser.email}</p>
-                </div>
-                <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-blue-100 text-blue-800">
-                  Saat ini: {getSchoolRoleLabel(selectedUser.role)}
-                </span>
-              </div>
+              {(() => {
+                const modalPhotoUrl = !brokenPhotoUids[selectedUser.uid]
+                  ? resolveUserPhotoUrl(selectedUser)
+                  : '';
+                const modalDisplayName = selectedUser.name || 'Tanpa Nama';
+                return (
+                  <div className="bg-gray-50 p-4 rounded-xl border border-gray-200 flex items-center justify-between gap-4">
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      {modalPhotoUrl ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setZoomedUser({
+                              name: modalDisplayName,
+                              email: selectedUser.email || '',
+                              roleLabel: getSchoolRoleLabel(selectedUser.role),
+                              photoUrl: modalPhotoUrl,
+                            })
+                          }
+                          title="Klik untuk memperbesar foto profil"
+                          className="h-16 w-16 flex-shrink-0 rounded-xl overflow-hidden border border-gray-200 bg-white shadow-xs hover:ring-2 hover:ring-blue-400 transition-all cursor-zoom-in"
+                        >
+                          <img
+                            src={modalPhotoUrl}
+                            alt={modalDisplayName}
+                            referrerPolicy="no-referrer"
+                            onError={() =>
+                              setBrokenPhotoUids((prev) => ({ ...prev, [selectedUser.uid]: true }))
+                            }
+                            className="h-full w-full object-cover object-top"
+                          />
+                        </button>
+                      ) : (
+                        <div className="h-16 w-16 flex-shrink-0 rounded-xl bg-blue-50 border border-blue-100 text-blue-700 flex items-center justify-center font-bold text-xl">
+                          {(selectedUser.name || selectedUser.email || '?').charAt(0).toUpperCase()}
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <h4 className="font-bold text-gray-900 truncate">{modalDisplayName}</h4>
+                        <p className="text-sm text-gray-500 truncate">{selectedUser.email}</p>
+                      </div>
+                    </div>
+                    <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-blue-100 text-blue-800 shrink-0">
+                      Saat ini: {getSchoolRoleLabel(selectedUser.role)}
+                    </span>
+                  </div>
+                );
+              })()}
 
               {modalError && (
                 <div className="p-3.5 bg-red-50 text-red-800 border border-red-200 rounded-xl flex items-start gap-2 text-xs font-medium">
@@ -772,6 +865,44 @@ export default function UserManagementPanel() {
                 <Save className="w-4 h-4" />
                 {savingAccess ? 'Menyimpan...' : 'Simpan Perubahan Akses'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* LIGHTBOX PRATINJAU FOTO PROFIL (RINGAN, TANPA QUERY TAMBAHAN) */}
+      {zoomedUser && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/65 backdrop-blur-xs p-4"
+          onClick={() => setZoomedUser(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl max-w-xs w-full p-4 space-y-3 relative"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setZoomedUser(null)}
+              aria-label="Tutup pratinjau foto"
+              className="absolute top-3 right-3 p-1.5 rounded-full bg-white/90 text-gray-500 hover:text-gray-800 hover:bg-gray-100 shadow-xs"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <div className="w-60 h-60 mx-auto rounded-2xl overflow-hidden border border-gray-200 bg-gray-100">
+              <img
+                src={zoomedUser.photoUrl}
+                alt={zoomedUser.name}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover object-top"
+              />
+            </div>
+            <div className="text-center space-y-0.5">
+              <div className="font-bold text-sm text-gray-900">{zoomedUser.name}</div>
+              {zoomedUser.email && <div className="text-xs text-gray-500 break-all">{zoomedUser.email}</div>}
+              <div className="pt-1">
+                <span className="inline-block text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
+                  {zoomedUser.roleLabel}
+                </span>
+              </div>
             </div>
           </div>
         </div>
