@@ -9,7 +9,7 @@
  * - S/I : Sakit / Izin (no presence and no Alpa; tracks S vs I for monthly reporting)
  */
 
-export type RawAttendanceCode = 'H' | 'T' | 'S' | 'I' | 'A' | '';
+export type RawAttendanceCode = 'H' | 'D' | 'T' | 'S' | 'I' | 'A' | '';
 export type DailySummaryCode = 'H' | 'P' | 'S/I' | 'A' | '-';
 
 export interface DailyStatusConclusion {
@@ -66,6 +66,7 @@ export interface SchoolDailyAttendanceSummary {
 export function normalizeAttendanceCode(raw: unknown): RawAttendanceCode {
   const v = String(raw || '').trim().toLowerCase();
   if (v === 'h' || v === 'hadir' || v === 'present') return 'H';
+  if (v === 'd' || v === 'dispen' || v === 'dispensasi' || v === 'tugas sekolah' || v === 'osis') return 'D';
   if (v === 't' || v === 'terlambat' || v === 'late') return 'T';
   if (v === 's' || v === 'sakit' || v === 'sick') return 'S';
   if (v === 'i' || v === 'izin' || v === 'excused') return 'I';
@@ -98,7 +99,7 @@ export function resolveDailyStudentStatus(records: Array<{ status?: unknown }>):
   for (const r of records) {
     const code = normalizeAttendanceCode(r?.status);
     if (code === 'A') hasAlpa = true;
-    else if (code === 'H' || code === 'T') hasHadir = true;
+    else if (code === 'H' || code === 'D' || code === 'T') hasHadir = true;
     else if (code === 'S') hasSakit = true;
     else if (code === 'I') hasIzin = true;
   }

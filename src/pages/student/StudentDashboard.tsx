@@ -24,6 +24,7 @@ import AlumniBookShelfView from './AlumniBookShelfView';
 import PublishedRaportViewerCard from '../../components/academic/PublishedRaportViewerCard';
 import StudentBiodataFormCard from '../../components/academic/StudentBiodataFormCard';
 import StudentDailyReflectionCard from '../../components/student/StudentDailyReflectionCard';
+import StudentDisciplineLeaderboardCard from '../../components/student/StudentDisciplineLeaderboardCard';
 import StudentEngagementHub from '../../components/student/StudentEngagementHub';
 import AccountSecurityCard from '../../components/auth/AccountSecurityCard';
 import PassportPhotoCropperModal from '../../components/shared/PassportPhotoCropperModal';
@@ -35,6 +36,8 @@ export default function StudentDashboard() {
   const [activeTab, setActiveTab] = useState<'dashboard' | 'schedule' | 'lms' | 'engagement' | 'payment' | 'profile'>('dashboard');
   const [showIdCard, setShowIdCard] = useState(false);
   const [cardConfig, setCardConfig] = useState<StudentCardTemplateConfig | null>(null);
+  const [liveSemesterPoints, setLiveSemesterPoints] = useState<number | null>(null);
+  const [liveMonthPoints, setLiveMonthPoints] = useState<number | null>(null);
 
   useEffect(() => {
     if (!showIdCard) return;
@@ -101,7 +104,12 @@ export default function StudentDashboard() {
                 <Award className="w-5 h-5" />
                 <span className="text-sm font-medium uppercase tracking-wider">Total Poin</span>
               </div>
-              <div className="text-4xl font-extrabold">{profile?.points || 0}</div>
+              <div className="text-4xl font-extrabold">{liveSemesterPoints ?? profile?.points ?? 0}</div>
+              {liveMonthPoints !== null && (
+                <div className="text-[11px] text-blue-100 mt-1 font-medium">
+                  Bulan ini: +{liveMonthPoints} Poin
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -141,7 +149,15 @@ export default function StudentDashboard() {
             tenantId={activeTenant?.id}
             schoolName={activeTenant?.name}
           />
-          <DashboardTab />
+          <DashboardTab
+            tenantId={activeTenant?.id}
+            studentUid={profile?.uid}
+            className={profile?.className}
+            onPointsLoaded={(semPts, monPts) => {
+              setLiveSemesterPoints(semPts);
+              setLiveMonthPoints(monPts);
+            }}
+          />
         </div>
       )}
       {activeTab === 'schedule' && <ScheduleTab profile={profile} />}
@@ -203,25 +219,63 @@ export default function StudentDashboard() {
   );
 }
 
-function DashboardTab() {
+function DashboardTab({
+  tenantId,
+  studentUid,
+  className,
+  onPointsLoaded,
+}: {
+  tenantId?: string;
+  studentUid?: string;
+  className?: string;
+  onPointsLoaded?: (semesterPoints: number, monthPoints: number) => void;
+}) {
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
       <div className="lg:col-span-2 space-y-6">
-        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
-          <div className="flex items-center justify-between mb-6">
-            <h3 className="text-lg font-bold text-gray-900">Riwayat Poin Terbaru</h3>
-            <TrendingUp className="w-5 h-5 text-gray-400" />
-          </div>
-          <div className="text-center py-8 bg-gray-50 rounded-xl border border-gray-100 border-dashed">
-            <Award className="w-8 h-8 text-gray-300 mx-auto mb-2" />
-            <p className="text-gray-500 font-medium">Belum ada riwayat poin</p>
-          </div>
-        </div>
+        <StudentDisciplineLeaderboardCard
+          tenantId={tenantId}
+          studentUid={studentUid}
+          className={className}
+          onPointsLoaded={onPointsLoaded}
+        />
       </div>
       <div className="space-y-6">
+        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 space-y-3">
+          <h3 className="text-base font-bold text-gray-900 flex items-center gap-2">
+            <Award className="w-4 h-4 text-amber-500" />
+            Cara Meraih Poin Disiplin
+          </h3>
+          <ul className="space-y-2 text-xs text-gray-600">
+            <li className="flex items-center justify-between bg-emerald-50/70 px-3 py-1.5 rounded-lg">
+              <span>Hadir Tepat Waktu</span>
+              <strong className="text-emerald-700">+4 Poin</strong>
+            </li>
+            <li className="flex items-center justify-between bg-teal-50/70 px-3 py-1.5 rounded-lg">
+              <span>Dispensasi / Tugas Sekolah (OSIS/Lomba)</span>
+              <strong className="text-teal-700">+4 Poin</strong>
+            </li>
+            <li className="flex items-center justify-between bg-indigo-50/70 px-3 py-1.5 rounded-lg">
+              <span>Kumpul Tugas / LKS Tepat Waktu</span>
+              <strong className="text-indigo-700">+5 Poin</strong>
+            </li>
+            <li className="flex items-center justify-between bg-amber-50/70 px-3 py-1.5 rounded-lg">
+              <span>Tugas Terlambat / Terlambat Masuk</span>
+              <strong className="text-amber-700">+2 Poin</strong>
+            </li>
+            <li className="flex items-center justify-between bg-violet-50/70 px-3 py-1.5 rounded-lg">
+              <span>Apresiasi / Prestasi dari Guru</span>
+              <strong className="text-violet-700">+3 s.d. +10</strong>
+            </li>
+            <li className="flex items-center justify-between bg-gray-50 px-3 py-1.5 rounded-lg">
+              <span>Alfa (Tanpa Keterangan)</span>
+              <strong className="text-gray-500">0 Poin</strong>
+            </li>
+          </ul>
+        </div>
         <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
-          <h3 className="text-lg font-bold text-gray-900 mb-4">Pengumuman</h3>
-          <p className="text-gray-500 text-sm">Belum ada pengumuman.</p>
+          <h3 className="text-base font-bold text-gray-900 mb-3">Pengumuman</h3>
+          <p className="text-gray-500 text-xs">Pengumuman resmi sekolah &amp; pembinaan wali kelas muncul di sini.</p>
         </div>
       </div>
     </div>

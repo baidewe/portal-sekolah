@@ -53,7 +53,13 @@ function getSchoolRoleLabel(role?: string | null): string {
 function resolveUserPhotoUrl(u?: any): string {
   const raw = String(u?.photoUrl || u?.photoURL || u?.avatarUrl || '').trim();
   if (!raw) return '';
-  if (/^https?:\/\//i.test(raw) || raw.startsWith('/')) return raw;
+  if (
+    /^https?:\/\//i.test(raw) ||
+    raw.startsWith('/') ||
+    /^data:image\/(?:jpeg|jpg|png|webp|gif);base64,/i.test(raw)
+  ) {
+    return raw;
+  }
   return '';
 }
 

@@ -209,10 +209,16 @@ export default function StudentLmsPanel({ profile }: StudentLmsPanelProps) {
         alert(json?.error || 'Gagal mengumpulkan jawaban.');
         return;
       }
-      if (json.status === 'graded') {
-        alert(`Jawaban berhasil dikumpulkan! Skor otomatis Anda: ${json.finalScore} / ${json.maxScore}`);
+      if (json.physicalVerification === 'pending_teacher_check') {
+        alert(
+          'Laporan pengumpulan tugas fisik berhasil dicatat! Stempel waktu Anda sudah dikunci dan guru telah diberi notifikasi untuk memverifikasi (poin disiplin cair otomatis setelah guru mengonfirmasi).'
+        );
+      } else if (json.status === 'graded') {
+        const ptsText = json.disciplinePointsAwarded ? ` (+${json.disciplinePointsAwarded} Poin Disiplin)` : '';
+        alert(`Jawaban berhasil dikumpulkan! Skor otomatis Anda: ${json.finalScore} / ${json.maxScore}${ptsText}`);
       } else {
-        alert('Tugas berhasil dikumpulkan dan menunggu penilaian guru.');
+        const ptsText = json.disciplinePointsAwarded ? ` (+${json.disciplinePointsAwarded} Poin Disiplin)` : '';
+        alert(`Tugas berhasil dikumpulkan${ptsText} dan menunggu penilaian guru.`);
       }
       await openAssignment(activeAssId);
       if (activeRoomId) await openRoom(activeRoomId);
@@ -702,11 +708,39 @@ export default function StudentLmsPanel({ profile }: StudentLmsPanelProps) {
 
                     return (
                       <div className="space-y-3.5">
-                        {isOffline && (
-                          <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3.5 text-xs text-emerald-900">
-                            <strong>Pengumpulan Fisik di Kelas:</strong> Tidak perlu mengunggah file. Setelah selesai mengerjakan di buku/LKS atau di kelas, klik tombol konfirmasi di bawah agar tercatat pada guru.
-                          </div>
-                        )}
+                        {isOffline && (() => {
+                          const pVerif = assDetail.mySubmission?.metadata?.physicalVerification;
+                          const ptsAwarded = assDetail.mySubmission?.metadata?.disciplinePointsAwarded;
+                          return (
+                            <div className="space-y-2">
+                              <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3.5 text-xs text-emerald-900">
+                                <strong>Pengumpulan Fisik / LKS di Kelas:</strong> Serahkan buku/LKS ke guru lalu klik <strong>Laporkan Sudah Kumpul</strong> di bawah. Waktu lapor Anda langsung dikunci secara adil; poin disiplin (<strong>+5 Tepat Waktu</strong> / <strong>+2 Terlambat</strong>) otomatis masuk setelah guru mengonfirmasi penerimaan buku.
+                              </div>
+                              {pVerif === 'pending_teacher_check' && (
+                                <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900 font-medium">
+                                  ⏳ <strong>Menunggu Verifikasi Guru</strong> — Waktu pengumpulan terkunci pada{' '}
+                                  {assDetail.mySubmission?.submittedAt
+                                    ? new Date(assDetail.mySubmission.submittedAt).toLocaleString('id-ID')
+                                    : '-'}
+                                  . Guru sudah menerima notifikasi untuk mengecek buku Anda.
+                                </div>
+                              )}
+                              {pVerif === 'confirmed' && (
+                                <div className="rounded-xl bg-teal-50 border border-teal-200 p-3 text-xs text-teal-900 font-semibold">
+                                  ✓ <strong>Diterima Guru</strong>
+                                  {ptsAwarded ? ` (+${ptsAwarded} Poin Disiplin telah masuk ke Total Poin Anda!)` : ' — Pengumpulan fisik sudah dikonfirmasi.'}
+                                </div>
+                              )}
+                              {pVerif === 'rejected' && (
+                                <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs text-rose-900 font-medium">
+                                  ✕ <strong>Belum Diterima Guru:</strong>{' '}
+                                  {assDetail.mySubmission?.teacherFeedback ||
+                                    'Buku/LKS belum ditemukan di meja guru. Serahkan buku ke guru lalu klik laporkan ulang di bawah.'}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
 
                         {isProject && meta.workMode === 'group' && (
                           <div>
@@ -833,7 +867,11 @@ export default function StudentLmsPanel({ profile }: StudentLmsPanelProps) {
                         {submitting
                           ? 'Mengirim...'
                           : assDetail.assignment.metadata?.submissionMode === 'offline_class'
-                            ? 'Konfirmasi Sudah Dikerjakan'
+                            ? assDetail.mySubmission?.metadata?.physicalVerification === 'rejected'
+                              ? 'Laporkan Ulang Sudah Kumpul'
+                              : assDetail.mySubmission?.metadata?.physicalVerification === 'pending_teacher_check'
+                                ? 'Perbarui Catatan Laporan'
+                                : 'Laporkan Sudah Kumpulkan ke Guru'
                             : assDetail.mySubmission
                               ? 'Perbarui Jawaban'
                               : 'Kumpulkan Tugas'}

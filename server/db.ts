@@ -430,4 +430,33 @@ export async function initDatabase(): Promise<void> {
       updated_at BIGINT NOT NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+
+  // Student Discipline Points Ledger (Deterministic Idempotent Logs per Academic Year & Semester)
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS student_point_logs (
+      id VARCHAR(120) NOT NULL PRIMARY KEY,
+      tenant_id VARCHAR(191) NOT NULL DEFAULT 'default',
+      student_uid VARCHAR(191) NOT NULL,
+      student_name VARCHAR(255) NULL,
+      class_name VARCHAR(120) NOT NULL DEFAULT '',
+      academic_year_id VARCHAR(120) NOT NULL DEFAULT '',
+      semester_key VARCHAR(32) NOT NULL DEFAULT 'ganjil',
+      month_ym VARCHAR(7) NOT NULL DEFAULT '',
+      source_type VARCHAR(40) NOT NULL DEFAULT 'attendance',
+      source_ref_id VARCHAR(120) NOT NULL DEFAULT '',
+      sub_code VARCHAR(40) NOT NULL DEFAULT '',
+      subject VARCHAR(160) NOT NULL DEFAULT '',
+      label VARCHAR(255) NOT NULL DEFAULT '',
+      note TEXT NULL,
+      points INT NOT NULL DEFAULT 0,
+      max_possible_points INT NOT NULL DEFAULT 0,
+      actor_uid VARCHAR(191) NULL,
+      actor_name VARCHAR(255) NULL,
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL,
+      INDEX idx_spl_tenant_student (tenant_id, student_uid, created_at),
+      INDEX idx_spl_tenant_period (tenant_id, academic_year_id, semester_key),
+      INDEX idx_spl_tenant_month (tenant_id, month_ym, class_name)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
 }

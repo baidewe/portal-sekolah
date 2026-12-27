@@ -35,6 +35,11 @@ export interface LmsSubmissionMetadata {
   reflectionNote?: string;
   rubricScores?: Record<string, number>;
   promotedToPortfolio?: boolean;
+  physicalVerification?: 'pending_teacher_check' | 'confirmed' | 'rejected';
+  verifiedBy?: string;
+  verifiedAt?: number;
+  disciplinePointsAwarded?: number;
+  disciplineTimeliness?: 'on_time' | 'late';
 }
 
 export const DEFAULT_PROJECT_RUBRIC: LmsRubricCriterion[] = [

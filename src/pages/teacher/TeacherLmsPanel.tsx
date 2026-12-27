@@ -145,6 +145,7 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
   >({});
   const [savingGradeId, setSavingGradeId] = useState<string | null>(null);
   const [promotingSubId, setPromotingSubId] = useState<string | null>(null);
+  const [verifyingPhysicalBusy, setVerifyingPhysicalBusy] = useState(false);
   const [syncingAssId, setSyncingAssId] = useState<string | null>(null);
 
   const loadRooms = async () => {
@@ -717,6 +718,34 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
       if (gradingAssId) await openGradingModal(gradingAssId);
     } finally {
       setPromotingSubId(null);
+    }
+  };
+
+  const handleVerifyPhysical = async (
+    action: 'confirm' | 'reject',
+    studentIds: string[]
+  ) => {
+    if (!gradingAssId || studentIds.length === 0 || frozen) return;
+    setVerifyingPhysicalBusy(true);
+    try {
+      const res = await fetch(
+        `/api/lms/assignments/${encodeURIComponent(gradingAssId)}/verify-physical`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ tenantId, action, studentIds }),
+        }
+      );
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        alert(json?.error || 'Gagal memverifikasi pengumpulan fisik.');
+        return;
+      }
+      await openGradingModal(gradingAssId);
+      if (activeRoomId) await loadRoomDetail(activeRoomId);
+    } finally {
+      setVerifyingPhysicalBusy(false);
     }
   };
 
@@ -2109,10 +2138,144 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
             <div className="p-6 overflow-y-auto space-y-4">
               {loadingSubs ? (
                 <div className="py-10 text-center text-sm text-gray-500">Memuat pengumpulan siswa...</div>
-              ) : (gradingData?.submissions || []).length === 0 ? (
-                <div className="py-10 text-center text-sm text-gray-500">Belum ada siswa yang mengumpulkan tugas ini.</div>
               ) : (
-                gradingData.submissions.map((sub: any) => {
+                <>
+                  {/* PANEL VERIFIKASI CEPAT TUGAS FISIK / LKS / LISAN */}
+                  {gradingData?.assignment?.metadata?.submissionMode === 'offline_class' && (() => {
+                    const subsList: any[] = gradingData.submissions || [];
+                    const rosterList: any[] = gradingData.roster || [];
+                    const subByUid = new Map(subsList.map((s) => [s.studentId, s]));
+                    const pendingSubs = subsList.filter(
+                      (s) =>
+                        s.metadata?.physicalVerification === 'pending_teacher_check' ||
+                        (!s.metadata?.physicalVerification && s.status !== 'returned')
+                    );
+                    const confirmedSubs = subsList.filter(
+                      (s) => s.metadata?.physicalVerification === 'confirmed'
+                    );
+                    const unreportedStudents = rosterList.filter((st) => {
+                      const s = subByUid.get(st.uid);
+                      return !s || s.metadata?.physicalVerification === 'rejected';
+                    });
+                    const dueMs = gradingData.assignment.dueDate ? Number(gradingData.assignment.dueDate) : null;
+
+                    return (
+                      <div className="rounded-xl border border-teal-200 bg-teal-50/60 p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <h5 className="text-xs font-extrabold text-teal-950 uppercase tracking-wide">
+                              Verifikasi Cepat Tugas Fisik / LKS (Poin Disiplin Otomatis)
+                            </h5>
+                            <p className="text-[11px] text-teal-800 mt-0.5">
+                              Menunggu Cek: <strong>{pendingSubs.length}</strong> • Diterima:{' '}
+                              <strong>{confirmedSubs.length}</strong> • Belum Lapor:{' '}
+                              <strong>{unreportedStudents.length}</strong>
+                              {dueMs ? ` • Tenggat: ${new Date(dueMs).toLocaleString('id-ID')}` : ''}
+                            </p>
+                          </div>
+                          {pendingSubs.length > 0 && !frozen && (
+                            <button
+                              type="button"
+                              disabled={verifyingPhysicalBusy}
+                              onClick={() =>
+                                handleVerifyPhysical(
+                                  'confirm',
+                                  pendingSubs.map((s) => s.studentId)
+                                )
+                              }
+                              className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs"
+                            >
+                              ✓ Konfirmasi Semua ({pendingSubs.length})
+                            </button>
+                          )}
+                        </div>
+
+                        {pendingSubs.length > 0 && (
+                          <div className="space-y-1.5">
+                            <p className="text-[11px] font-bold text-amber-800">
+                              Menunggu Pengecekan Meja Guru:
+                            </p>
+                            {pendingSubs.map((s) => {
+                              const isOnTime = !dueMs || Number(s.submittedAt) <= dueMs;
+                              return (
+                                <div
+                                  key={s.id}
+                                  className="flex flex-wrap items-center justify-between gap-2 bg-white border border-amber-200 rounded-lg px-3 py-2 text-xs"
+                                >
+                                  <div className="min-w-0">
+                                    <span className="font-bold text-gray-900">{s.studentName}</span>
+                                    <span className="ml-2 text-[11px] text-gray-500">
+                                      Lapor: {new Date(s.submittedAt).toLocaleString('id-ID')}
+                                    </span>
+                                    <span
+                                      className={`ml-2 text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                        isOnTime
+                                          ? 'bg-emerald-100 text-emerald-800'
+                                          : 'bg-amber-100 text-amber-800'
+                                      }`}
+                                    >
+                                      {isOnTime ? 'Tepat Waktu (+5 Poin)' : 'Terlambat (+2 Poin)'}
+                                    </span>
+                                  </div>
+                                  {!frozen && (
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      <button
+                                        type="button"
+                                        disabled={verifyingPhysicalBusy}
+                                        onClick={() => handleVerifyPhysical('confirm', [s.studentId])}
+                                        className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold disabled:opacity-50"
+                                      >
+                                        ✓ Terima
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={verifyingPhysicalBusy}
+                                        onClick={() => handleVerifyPhysical('reject', [s.studentId])}
+                                        className="px-2.5 py-1 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold disabled:opacity-50"
+                                      >
+                                        ✕ Belum Ada
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {unreportedStudents.length > 0 && !frozen && (
+                          <details className="text-xs">
+                            <summary className="cursor-pointer font-semibold text-teal-900 hover:underline">
+                              Siswa Belum Melapor di HP ({unreportedStudents.length}) — klik untuk Terima Langsung jika bukunya sudah di meja
+                            </summary>
+                            <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-44 overflow-y-auto pr-1">
+                              {unreportedStudents.map((st: any) => (
+                                <div
+                                  key={st.uid}
+                                  className="flex items-center justify-between gap-2 bg-white border border-gray-200 rounded-lg px-2.5 py-1.5"
+                                >
+                                  <span className="truncate font-medium text-gray-800">{st.name}</span>
+                                  <button
+                                    type="button"
+                                    disabled={verifyingPhysicalBusy}
+                                    onClick={() => handleVerifyPhysical('confirm', [st.uid])}
+                                    className="px-2 py-0.5 rounded bg-teal-600 hover:bg-teal-700 text-white text-[10px] font-bold shrink-0 disabled:opacity-50"
+                                  >
+                                    ✓ Terima Langsung
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          </details>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                  {(gradingData?.submissions || []).length === 0 ? (
+                    <div className="py-10 text-center text-sm text-gray-500">Belum ada siswa yang mengumpulkan tugas ini.</div>
+                  ) : (
+                    gradingData.submissions.map((sub: any) => {
                   const inp = gradeInputs[sub.id] || { score: '', feedback: '' };
                   return (
                     <div key={sub.id} className="border border-gray-200 rounded-xl p-4 space-y-3 bg-gray-50/50">
@@ -2125,10 +2288,22 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
                         </div>
                         <span
                           className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
-                            sub.status === 'graded' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'
+                            sub.status === 'graded'
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : sub.metadata?.physicalVerification === 'confirmed'
+                                ? 'bg-teal-100 text-teal-800'
+                                : sub.metadata?.physicalVerification === 'rejected'
+                                  ? 'bg-rose-100 text-rose-700'
+                                  : 'bg-amber-100 text-amber-800'
                           }`}
                         >
-                          {sub.status === 'graded' ? `Dinilai: ${sub.finalScore}/${sub.maxScore}` : 'Menunggu Nilai'}
+                          {sub.status === 'graded'
+                            ? `Dinilai: ${sub.finalScore}/${sub.maxScore}`
+                            : sub.metadata?.physicalVerification === 'confirmed'
+                              ? `✓ Diterima (+${sub.metadata?.disciplinePointsAwarded ?? 5} Poin)`
+                              : sub.metadata?.physicalVerification === 'rejected'
+                                ? '✕ Belum Diterima'
+                                : 'Menunggu Nilai'}
                         </span>
                       </div>
 
@@ -2299,6 +2474,8 @@ export default function TeacherLmsPanel({ profile, frozen }: TeacherLmsPanelProp
                     </div>
                   );
                 })
+                  )}
+                </>
               )}
             </div>
           </div>

@@ -47,6 +47,10 @@ import {
   resolveMatchingTpsForMeetingRange,
 } from '../../domains/academic/protaOrderUtils';
 import {
+  APPRECIATION_BONUS_OPTIONS,
+  DISPENSASI_QUICK_REASONS,
+} from '../../domains/student/disciplinePointsUtils';
+import {
   isDocInActiveAcademicYear,
   isDocArchivedFromOtherYear,
   filterTeacherDocsByArchiveScope,
@@ -486,7 +490,22 @@ function AbsensiPanel({ profile, frozen }: any) {
 
   const setStudentStatus = (id: string, newStatus: string) => {
     if (frozen) return;
-    setStudents((prev) => prev.map((s) => (s.uid === id ? { ...s, status: newStatus } : s)));
+    setStudents((prev) =>
+      prev.map((s) =>
+        s.uid === id
+          ? {
+              ...s,
+              status: newStatus,
+              dispNote: newStatus === 'D' ? s.dispNote || 'Tugas OSIS / Sekolah' : '',
+            }
+          : s
+      )
+    );
+  };
+
+  const setStudentDispNote = (id: string, dispNote: string) => {
+    if (frozen) return;
+    setStudents((prev) => prev.map((s) => (s.uid === id ? { ...s, dispNote } : s)));
   };
 
   const handleSwitchAttendanceView = (mode: 'grid' | 'list') => {
@@ -501,7 +520,7 @@ function AbsensiPanel({ profile, frozen }: any) {
   const ATTENDANCE_STATUS_OPTIONS = [
     {
       id: 'H',
-      label: 'Hadir',
+      label: 'Hadir Tepat Waktu (+4 Poin)',
       shortLabel: 'Hadir',
       bar: 'bg-emerald-500',
       badge: 'bg-emerald-50 text-emerald-700 border-emerald-200',
@@ -510,8 +529,18 @@ function AbsensiPanel({ profile, frozen }: any) {
       cardRing: '',
     },
     {
+      id: 'D',
+      label: 'Dispensasi / Tugas Sekolah — OSIS, Lomba, Panitia (+4 Poin Setara Hadir)',
+      shortLabel: 'Dispen',
+      bar: 'bg-teal-500',
+      badge: 'bg-teal-50 text-teal-800 border-teal-200',
+      activeBtn: 'bg-teal-600 text-white shadow-2xs',
+      idleBtn: 'bg-white text-slate-500 border border-slate-200/80 hover:bg-teal-50 hover:text-teal-700 hover:border-teal-200',
+      cardRing: 'ring-1 ring-teal-300/80',
+    },
+    {
       id: 'T',
-      label: 'Terlambat',
+      label: 'Terlambat (+2 Poin)',
       shortLabel: 'Telat',
       bar: 'bg-amber-500',
       badge: 'bg-amber-50 text-amber-800 border-amber-200',
@@ -521,7 +550,7 @@ function AbsensiPanel({ profile, frozen }: any) {
     },
     {
       id: 'I',
-      label: 'Izin',
+      label: 'Izin Pribadi (+1 Poin)',
       shortLabel: 'Izin',
       bar: 'bg-sky-500',
       badge: 'bg-sky-50 text-sky-700 border-sky-200',
@@ -531,7 +560,7 @@ function AbsensiPanel({ profile, frozen }: any) {
     },
     {
       id: 'S',
-      label: 'Sakit',
+      label: 'Sakit (+2 Poin)',
       shortLabel: 'Sakit',
       bar: 'bg-violet-500',
       badge: 'bg-violet-50 text-violet-700 border-violet-200',
@@ -541,7 +570,7 @@ function AbsensiPanel({ profile, frozen }: any) {
     },
     {
       id: 'A',
-      label: 'Alfa (Tanpa Keterangan)',
+      label: 'Alfa / Tanpa Keterangan (0 Poin)',
       shortLabel: 'Alfa',
       bar: 'bg-rose-500',
       badge: 'bg-rose-50 text-rose-700 border-rose-200',
@@ -608,33 +637,18 @@ function AbsensiPanel({ profile, frozen }: any) {
     setWaNote('');
     try {
       const hadirCount = students.filter(s => s.status === 'H').length;
+      const dispensasiCount = students.filter(s => s.status === 'D').length;
       const terlambatCount = students.filter(s => s.status === 'T').length;
       const sakitCount = students.filter(s => s.status === 'S').length;
       const izinCount = students.filter(s => s.status === 'I').length;
       const alfaCount = students.filter(s => s.status === 'A').length;
-
-      const calculatePoints = (status: string) => {
-        switch (status) {
-          case 'H': return 4;
-          case 'T': return 3;
-          case 'S': return 2;
-          case 'I': return 1;
-          case 'A': return 0;
-          default: return 0;
-        }
-      };
-
-      const studentsToUpdate = students.map(s => ({
-         uid: s.uid,
-         pointsToAdd: calculatePoints(s.status),
-         points: s.points || 0
-      })).filter(s => s.pointsToAdd > 0);
 
       const perStudentRecords = students.map(s => ({
         uid: s.uid,
         name: s.name || 'Siswa',
         nis: s.nis || s.nisn || '',
         status: s.status || 'H',
+        ...(s.status === 'D' ? { dispNote: String(s.dispNote || 'Tugas Sekolah').trim().slice(0, 180) } : {}),
       }));
 
       if (isExamMode) {
@@ -688,6 +702,7 @@ function AbsensiPanel({ profile, frozen }: any) {
           students: perStudentRecords,
           stats: {
             hadir: hadirCount,
+            dispensasi: dispensasiCount,
             terlambat: terlambatCount,
             sakit: sakitCount,
             izin: izinCount,
@@ -695,8 +710,24 @@ function AbsensiPanel({ profile, frozen }: any) {
           }
         };
 
-        const res = await submitStudentAttendanceResult({ log, studentsToUpdate });
+        const res = await submitStudentAttendanceResult({ log, studentsToUpdate: [] });
         if (res.isFailure) throw new Error(res.getError());
+        const savedLogId = String(res.getValue() || `att_${Date.now()}`);
+
+        // Deterministic, race-free server ledger sync for Student Discipline Points
+        await fetch('/api/discipline-points/sync-attendance', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            tenantId: activeTenant?.id,
+            logId: savedLogId,
+            date: tanggal,
+            subject: selectedSubject,
+            className: selectedClass,
+            records: perStudentRecords,
+          }),
+        }).catch(() => null);
 
         // Refetch last session info, today's logged sessions, & refresh RPP/LKPD relation for next meeting
         const [nextMeta] = await Promise.all([
@@ -1399,7 +1430,7 @@ Sistem Administrasi Sekolah 🚀`;
                     </div>
 
                     {/* Corporate Segmented Attendance Pill Bar */}
-                    <div className="p-1.5 bg-slate-50/90 border-t border-slate-100 grid grid-cols-5 gap-1">
+                    <div className="p-1.5 bg-slate-50/90 border-t border-slate-100 grid grid-cols-6 gap-1">
                       {ATTENDANCE_STATUS_OPTIONS.map((s) => (
                         <button
                           key={s.id}
@@ -1415,6 +1446,35 @@ Sistem Administrasi Sekolah 🚀`;
                         </button>
                       ))}
                     </div>
+                    {student.status === 'D' && (
+                      <div className="px-2.5 pb-2.5 pt-1.5 bg-teal-50/70 border-t border-teal-100 space-y-1.5">
+                        <div className="flex flex-wrap gap-1">
+                          {DISPENSASI_QUICK_REASONS.map((reason) => (
+                            <button
+                              key={reason}
+                              type="button"
+                              disabled={frozen}
+                              onClick={() => setStudentDispNote(student.uid, reason)}
+                              className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold transition-colors ${
+                                student.dispNote === reason
+                                  ? 'bg-teal-600 text-white border-teal-600'
+                                  : 'bg-white text-teal-800 border-teal-200 hover:bg-teal-100'
+                              }`}
+                            >
+                              {reason}
+                            </button>
+                          ))}
+                        </div>
+                        <input
+                          type="text"
+                          disabled={frozen}
+                          value={student.dispNote || ''}
+                          onChange={(e) => setStudentDispNote(student.uid, e.target.value)}
+                          placeholder="Keterangan tugas sekolah (mis: OSIS / Lomba)..."
+                          className="w-full text-[11px] px-2 py-1 rounded border border-teal-200 bg-white outline-none focus:border-teal-500"
+                        />
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -1461,6 +1521,18 @@ Sistem Administrasi Sekolah 🚀`;
                               <div className="min-w-0">
                                 <div className="font-semibold text-slate-900 leading-tight">{student.name}</div>
                                 <div className="text-xs font-mono text-slate-500 mt-0.5">{nisDisplay}</div>
+                                {student.status === 'D' && (
+                                  <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                                    <input
+                                      type="text"
+                                      disabled={frozen}
+                                      value={student.dispNote || ''}
+                                      onChange={(e) => setStudentDispNote(student.uid, e.target.value)}
+                                      placeholder="Alasan dispensasi (OSIS / Lomba)..."
+                                      className="text-[11px] px-2 py-0.5 rounded border border-teal-300 bg-teal-50/70 text-teal-950 outline-none focus:border-teal-500 w-48"
+                                    />
+                                  </div>
+                                )}
                               </div>
                             </div>
                           </td>
@@ -1515,6 +1587,7 @@ Sistem Administrasi Sekolah 🚀`;
           <div className="max-w-7xl mx-auto flex items-center justify-between">
             <div className="hidden sm:block text-sm font-medium text-gray-500">
               <span className="text-green-600 font-bold">{students.filter(s => s.status === 'H').length}</span> Hadir | 
+              <span className="text-teal-600 font-bold ml-2">{students.filter(s => s.status === 'D').length}</span> Dispen | 
               <span className="text-yellow-600 font-bold ml-2">{students.filter(s => s.status === 'T').length}</span> Terlambat | 
               <span className="text-purple-600 font-bold ml-2">{students.filter(s => s.status === 'S').length}</span> Sakit | 
               <span className="text-blue-600 font-bold ml-2">{students.filter(s => s.status === 'I').length}</span> Izin | 
@@ -4726,6 +4799,7 @@ function CatatanPanel({ profile, frozen }: { profile: any; frozen?: boolean }) {
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [selectedStudent, setSelectedStudent] = useState<{ id: string; name: string; className: string; nisn?: string } | null>(null);
   const [category, setCategory] = useState('Perkembangan Belajar');
+  const [bonusPoints, setBonusPoints] = useState<number>(0);
   const [newCatatan, setNewCatatan] = useState('');
   const [filterSearch, setFilterSearch] = useState('');
   const [aiPolishing, setAiPolishing] = useState(false);
@@ -4841,6 +4915,7 @@ function CatatanPanel({ profile, frozen }: { profile: any; frozen?: boolean }) {
 
     setSaving(true);
     try {
+      const safeBonusPoints = Math.max(0, Math.min(20, Number(bonusPoints) || 0));
       const payload = {
         tenantId: activeTenant?.id || null,
         studentId: selectedStudent.id,
@@ -4849,16 +4924,35 @@ function CatatanPanel({ profile, frozen }: { profile: any; frozen?: boolean }) {
         teacherId: profile?.uid || '',
         teacherName: profile?.name || profile?.displayName || profile?.email || 'Guru',
         category,
+        bonusPoints: safeBonusPoints,
         notes: newCatatan.trim(),
         source: 'teacher_special_note',
         createdAt: Date.now(),
       };
 
       const docRef = await addDoc(collection(db, 'student_cases'), payload);
+      if (safeBonusPoints > 0) {
+        await fetch('/api/discipline-points/award-note', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            tenantId: activeTenant?.id,
+            caseId: docRef.id,
+            studentUid: selectedStudent.id,
+            studentName: selectedStudent.name,
+            className: selectedStudent.className,
+            points: safeBonusPoints,
+            category,
+            note: newCatatan.trim(),
+          }),
+        }).catch(() => null);
+      }
       setCatatanList((prev) => [{ id: docRef.id, ...payload }, ...prev]);
       setSelectedStudent(null);
       setStudentQuery('');
       setNewCatatan('');
+      setBonusPoints(0);
       setAiEvidenceSummary(null);
       setCategory('Perkembangan Belajar');
       setShowForm(false);
@@ -4874,7 +4968,14 @@ function CatatanPanel({ profile, frozen }: { profile: any; frozen?: boolean }) {
     if (frozen) return;
     if (!confirm('Hapus catatan khusus ini?')) return;
     try {
+      const target = catatanList.find((c) => c.id === id);
       await deleteDoc(doc(db, 'student_cases', id));
+      if (target && Number(target.bonusPoints || 0) > 0 && target.studentId) {
+        await fetch(
+          `/api/discipline-points/note/${encodeURIComponent(id)}?tenantId=${encodeURIComponent(activeTenant?.id || '')}&studentUid=${encodeURIComponent(target.studentId)}`,
+          { method: 'DELETE', credentials: 'include' }
+        ).catch(() => null);
+      }
       setCatatanList((prev) => prev.filter((c) => c.id !== id));
     } catch (err) {
       console.error('Failed deleting note:', err);
@@ -5003,7 +5104,15 @@ function CatatanPanel({ profile, frozen }: { profile: any; frozen?: boolean }) {
               <label className="text-sm font-semibold text-gray-700">Kategori Catatan</label>
               <select
                 value={category}
-                onChange={(e) => setCategory(e.target.value)}
+                onChange={(e) => {
+                  const nextCat = e.target.value;
+                  setCategory(nextCat);
+                  if (nextCat === 'Prestasi / Apresiasi' && bonusPoints === 0) {
+                    setBonusPoints(5);
+                  } else if (nextCat === 'Kedisiplinan') {
+                    setBonusPoints(0);
+                  }
+                }}
                 className="border border-gray-300 rounded-lg px-3 py-2.5 text-sm bg-white outline-none focus:ring-2 focus:ring-blue-500"
               >
                 <option value="Perkembangan Belajar">Perkembangan Belajar</option>
@@ -5013,6 +5122,31 @@ function CatatanPanel({ profile, frozen }: { profile: any; frozen?: boolean }) {
               </select>
             </div>
           </div>
+
+          {category !== 'Kedisiplinan' && (
+            <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
+                  <Award className="w-4 h-4 text-emerald-600" />
+                  Bonus Poin Reward Kedisiplinan / Apresiasi (Opsional)
+                </div>
+                <p className="text-[11px] text-emerald-800/80">
+                  Masuk otomatis ke Total Poin, Riwayat Poin, dan Papan Peringkat Top 5 Siswa.
+                </p>
+              </div>
+              <select
+                value={bonusPoints}
+                onChange={(e) => setBonusPoints(Number(e.target.value) || 0)}
+                className="border border-emerald-300 rounded-lg px-3 py-1.5 text-xs font-semibold bg-white text-emerald-950 outline-none focus:ring-2 focus:ring-emerald-400"
+              >
+                {APPRECIATION_BONUS_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div className="flex flex-col space-y-1">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -5111,6 +5245,11 @@ function CatatanPanel({ profile, frozen }: { profile: any; frozen?: boolean }) {
                     <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
                       {cat.category || 'Catatan Guru'}
                     </span>
+                    {Number(cat.bonusPoints || 0) > 0 && (
+                      <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                        +{cat.bonusPoints} Poin Apresiasi
+                      </span>
+                    )}
                   </div>
                   <p className="text-gray-700 text-sm mt-1.5 whitespace-pre-line">{cat.notes}</p>
                   <span className="text-xs text-gray-400 mt-2 block">
