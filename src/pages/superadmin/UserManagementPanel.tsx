@@ -22,6 +22,11 @@ import {
   ASSIGNABLE_SCHOOL_ROLES,
 } from '../../domains/admin/services/RoleManagementService';
 import { PLATFORM_ROLE_KEYS, isPlatformAdminUser } from '../../foundation/security/platformRoles';
+import {
+  hasPrincipalRole,
+  isExplicitPrincipalOrPlatform,
+  normalizeRoleList,
+} from '../../foundation/security/executiveRbac';
 
 interface SchoolRoleMeta {
   key: Exclude<UserRole, null>;
@@ -85,7 +90,7 @@ function getVisibleSchoolAdditionalRoles(u: UserProfile): Exclude<UserRole, null
 }
 
 export default function UserManagementPanel() {
-  const { user: currentUser, refreshProfile } = useAuth();
+  const { user: currentUser, profile, realProfile, refreshProfile } = useAuth();
   const { activeTenant } = useTenant();
   const { isVirtualMode, vUsers } = useVirtualMode();
 
@@ -139,7 +144,13 @@ export default function UserManagementPanel() {
       const tenantId = activeTenant?.id;
       setUsers(
         (vUsers as any[]).filter(
-          (u) => !isHiddenPlatformAccount(u) && (!tenantId || !u.tenantId || u.tenantId === tenantId)
+          (u) =>
+            !isHiddenPlatformAccount(u) &&
+            (!tenantId ||
+              !u.tenantId ||
+              u.tenantId === 'default' ||
+              u.tenantId === tenantId ||
+              (currentUser && (u.uid === currentUser.uid || u.id === currentUser.uid)))
         )
       );
       setLoading(false);
@@ -147,22 +158,51 @@ export default function UserManagementPanel() {
       fetchUsers();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isVirtualMode, vUsers, activeTenant?.id]);
+  }, [isVirtualMode, vUsers, activeTenant?.id, currentUser?.uid]);
 
   const fetchUsers = async () => {
     setLoading(true);
     try {
       const usersRef = collection(db, 'users');
       const q = query(usersRef, orderBy('createdAt', 'desc'));
-      const querySnapshot = await getDocs(q);
       const tenantId = activeTenant?.id;
+
+      const [querySnapshot, membershipSnap] = await Promise.all([
+        getDocs(q),
+        tenantId
+          ? getDocs(query(collection(db, 'tenant_memberships'), where('tenantId', '==', tenantId))).catch(
+              () => null
+            )
+          : Promise.resolve(null),
+      ]);
+
+      const memberUserIds = new Set<string>();
+      const memberEmails = new Set<string>();
+      if (membershipSnap) {
+        membershipSnap.forEach((mDoc) => {
+          const m = mDoc.data() as any;
+          if (m?.userId) memberUserIds.add(String(m.userId));
+          if (m?.email) memberEmails.add(String(m.email).trim().toLowerCase());
+        });
+      }
 
       const usersList: (UserProfile & { status?: string; lastLoginAt?: number; tenantId?: string })[] = [];
       querySnapshot.forEach((docSnap) => {
         const data = docSnap.data() as any;
         const normalized = { ...data, uid: data.uid || docSnap.id };
         if (isHiddenPlatformAccount(normalized)) return;
-        if (tenantId && normalized.tenantId && normalized.tenantId !== tenantId) return;
+
+        const isCurrentActor = Boolean(currentUser && normalized.uid === currentUser.uid);
+        const isTenantMember =
+          memberUserIds.has(String(normalized.uid)) ||
+          Boolean(normalized.email && memberEmails.has(String(normalized.email).trim().toLowerCase()));
+        const matchesTenantField =
+          !tenantId ||
+          !normalized.tenantId ||
+          normalized.tenantId === 'default' ||
+          normalized.tenantId === tenantId;
+
+        if (!matchesTenantField && !isTenantMember && !isCurrentActor) return;
         usersList.push(normalized);
       });
 
@@ -354,6 +394,24 @@ export default function UserManagementPanel() {
 
   const paginatedUsers = filteredUsers.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
   const selectedPrimaryMeta = SCHOOL_ROLES_META.find((m) => m.key === draftPrimaryRole);
+
+  const actorOperator = realProfile || profile;
+  const actorCanSelfAssignPrincipal = isExplicitPrincipalOrPlatform(
+    normalizeRoleList(actorOperator?.role, actorOperator?.additionalRoles)
+  );
+  const isEditingOwnAccount = Boolean(
+    selectedUser && currentUser && selectedUser.uid === currentUser.uid
+  );
+  const selectedUserAlreadyPrincipal = hasPrincipalRole(
+    normalizeRoleList(selectedUser?.role, selectedUser?.additionalRoles)
+  );
+  const blockSelfPrincipalAssignment =
+    isEditingOwnAccount && !actorCanSelfAssignPrincipal && !selectedUserAlreadyPrincipal;
+  const draftWillTouchPrincipalRole = Boolean(
+    selectedUser &&
+      selectedUserAlreadyPrincipal !==
+        (draftPrimaryRole === 'admin' || draftAdditionalRoles.includes('admin'))
+  );
 
   return (
     <div className="space-y-6">
@@ -679,13 +737,30 @@ export default function UserManagementPanel() {
                   className="w-full border border-gray-300 rounded-xl px-3.5 py-2.5 text-sm font-medium bg-white outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
                 >
                   {SCHOOL_ROLES_META.map((r) => (
-                    <option key={r.key} value={r.key}>
+                    <option
+                      key={r.key}
+                      value={r.key}
+                      disabled={r.key === 'admin' && blockSelfPrincipalAssignment}
+                    >
                       {r.label}
+                      {r.key === 'admin' && blockSelfPrincipalAssignment
+                        ? ' (Terkunci — Pemisahan Wewenang)'
+                        : ''}
                     </option>
                   ))}
                 </select>
                 {selectedPrimaryMeta && (
                   <p className="text-xs text-gray-500">{selectedPrimaryMeta.desc}</p>
+                )}
+                {blockSelfPrincipalAssignment && (
+                  <p className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                    <strong>Pemisahan Wewenang (Enterprise RBAC):</strong> Admin Sekolah tidak dapat mengangkat akunnya sendiri menjadi Kepala Sekolah.
+                  </p>
+                )}
+                {draftWillTouchPrincipalRole && !blockSelfPrincipalAssignment && (
+                  <p className="text-[11px] font-medium text-blue-800 bg-blue-50 border border-blue-200 rounded-lg px-3 py-2">
+                    <strong>Audit Keamanan Aktif:</strong> Penetapan atau pencabutan peran <strong>Kepala Sekolah</strong> akan dicatat otomatis di Log Sistem dan mengirim notifikasi peringatan ke akun Kepala Sekolah aktif.
+                  </p>
                 )}
               </div>
 
@@ -702,6 +777,7 @@ export default function UserManagementPanel() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {SCHOOL_ROLES_META.map((r) => {
                     const isPrimary = r.key === draftPrimaryRole;
+                    const isLockedPrincipal = r.key === 'admin' && blockSelfPrincipalAssignment;
                     const checked = isPrimary || draftAdditionalRoles.includes(r.key);
                     return (
                       <label
@@ -709,6 +785,8 @@ export default function UserManagementPanel() {
                         className={`flex items-start gap-2.5 p-3 rounded-xl border transition-colors ${
                           isPrimary
                             ? 'bg-blue-50/70 border-blue-200 cursor-not-allowed'
+                            : isLockedPrincipal
+                            ? 'bg-gray-100/80 border-gray-200 opacity-65 cursor-not-allowed'
                             : checked
                             ? 'bg-indigo-50/60 border-indigo-300 cursor-pointer'
                             : 'bg-white border-gray-200 hover:bg-gray-50 cursor-pointer'
@@ -717,16 +795,24 @@ export default function UserManagementPanel() {
                         <input
                           type="checkbox"
                           checked={checked}
-                          disabled={isPrimary}
-                          onChange={() => toggleDraftAdditionalRole(r.key)}
+                          disabled={isPrimary || isLockedPrincipal}
+                          onChange={() => {
+                            if (isLockedPrincipal) return;
+                            toggleDraftAdditionalRole(r.key);
+                          }}
                           className="mt-0.5 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
                         />
                         <div className="min-w-0">
-                          <div className="text-sm font-semibold text-gray-900 flex items-center gap-1.5">
+                          <div className="text-sm font-semibold text-gray-900 flex items-center gap-1.5 flex-wrap">
                             <span>{r.label}</span>
                             {isPrimary && (
                               <span className="text-[10px] font-bold bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded">
                                 Utama
+                              </span>
+                            )}
+                            {isLockedPrincipal && (
+                              <span className="text-[10px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">
+                                Terkunci
                               </span>
                             )}
                           </div>

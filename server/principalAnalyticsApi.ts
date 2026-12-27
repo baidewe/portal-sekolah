@@ -21,14 +21,12 @@ import {
 } from '../src/domains/academic/teacherPerformanceEngine';
 import { safeParseMetadata } from '../src/domains/academic/lmsAssignmentUtils';
 import { dispatchNotificationsToUsers } from './pushService';
+import { PRINCIPAL_EXECUTIVE_ROLE_SET } from '../src/foundation/security/executiveRbac';
 
-const EXECUTIVE_ROLES = new Set([
-  'super_admin',
-  'admin',
-  'principal',
-  'platform_admin',
-  'platform_engineer',
-]);
+// Enterprise Separation of Duties:
+// Pure School Admin (`super_admin`) is intentionally EXCLUDED from executive Principal analytics.
+// Only explicit Kepala Sekolah (`admin` / `principal`) or Platform Engineering/Admin may access.
+const EXECUTIVE_ROLES = PRINCIPAL_EXECUTIVE_ROLE_SET;
 
 const ANALYTICS_COLLECTIONS = [
   'users',
@@ -77,9 +75,6 @@ async function canAccessPrincipalAnalytics(
         String(profile.role || ''),
         ...(Array.isArray(profile.additionalRoles) ? profile.additionalRoles.map(String) : []),
       ];
-      if (roles.some((r) => r === 'platform_admin' || r === 'platform_engineer')) {
-        return true;
-      }
       const userTenantId = String(profile.tenantId || '');
       if ((!userTenantId || userTenantId === tenantId) && roles.some((r) => EXECUTIVE_ROLES.has(r))) {
         return true;
@@ -453,7 +448,7 @@ export function createPrincipalAnalyticsRouter(): Router {
         return res.status(403).json({
           success: false,
           code: 'FORBIDDEN',
-          error: 'Akses ditolak: Ringkasan eksekutif khusus Kepala Sekolah / Admin Sekolah.',
+          error: 'Akses ditolak (Pemisahan Wewenang): Ringkasan eksekutif khusus Kepala Sekolah.',
         });
       }
 
@@ -513,7 +508,7 @@ export function createPrincipalAnalyticsRouter(): Router {
         return res.status(403).json({
           success: false,
           code: 'FORBIDDEN',
-          error: 'Akses ditolak: Asisten AI Eksekutif khusus Kepala Sekolah / Admin Sekolah.',
+          error: 'Akses ditolak (Pemisahan Wewenang): Asisten AI Eksekutif khusus Kepala Sekolah.',
         });
       }
 
@@ -752,7 +747,7 @@ export function createPrincipalAnalyticsRouter(): Router {
         return res.status(403).json({
           success: false,
           code: 'FORBIDDEN',
-          error: 'Akses ditolak (RBAC): Peringkat kinerja seluruh guru khusus Kepala Sekolah / Admin Sekolah.',
+          error: 'Akses ditolak (Pemisahan Wewenang): Peringkat kinerja seluruh guru khusus Kepala Sekolah.',
         });
       }
 
@@ -797,7 +792,7 @@ export function createPrincipalAnalyticsRouter(): Router {
         return res.status(403).json({
           success: false,
           code: 'FORBIDDEN',
-          error: 'Akses ditolak (RBAC): Hanya Kepala Sekolah / Admin yang dapat mengirim apresiasi/pembinaan.',
+          error: 'Akses ditolak (Pemisahan Wewenang): Hanya Kepala Sekolah yang dapat mengirim apresiasi/pembinaan kinerja.',
         });
       }
 

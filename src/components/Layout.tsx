@@ -13,6 +13,7 @@ import { DEMO_SCHOOL_LOGO_SVG, DEMO_SCHOOL_NAME } from '../foundation/sandbox/de
 import UpdatePrompt from './UpdatePrompt';
 import SponsoredAdSlot from './ads/SponsoredAdSlot';
 import NotificationBellMenu, { unregisterCurrentDeviceToken } from './notifications/NotificationBellMenu';
+import { canSwitchToRole, normalizeRoleList } from '../foundation/security/executiveRbac';
 
 export default function Layout({ children }: { children: React.ReactNode }) {
   const { profile, realProfile, isImpersonating, isPublicDemo, impersonateUser, activeRole, switchRole } = useAuth();
@@ -68,19 +69,25 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   
   const isDevMode = import.meta.env.DEV;
   const effectiveOperator = realProfile || profile;
+  const effectiveOperatorRoles = normalizeRoleList(
+    effectiveOperator?.role,
+    effectiveOperator?.additionalRoles
+  );
   const isSuperAdmin = effectiveOperator?.role === 'super_admin';
   const isTestModeAllowed = isSuperAdmin && (isDevMode || isVirtualMode);
   const isRoleSwitchAllowed =
     !isPublicDemo &&
     (isSuperAdmin || Boolean(effectiveOperator?.additionalRoles && effectiveOperator.additionalRoles.length > 0));
 
-  const availableRoles = isSuperAdmin
-    ? allRoles.filter((r) => r.id !== 'platform_admin' && r.id !== 'platform_support')
-    : allRoles.filter(
-        (r) =>
-          r.id === effectiveOperator?.role ||
-          (effectiveOperator?.additionalRoles && effectiveOperator.additionalRoles.includes(r.id))
-      );
+  // Enterprise Separation of Duties:
+  // Pure Admin Sekolah (`super_admin`) CANNOT switch to Kepala Sekolah (`admin`) in Live or Sandbox
+  // unless they explicitly hold the `admin` role or platform staff role.
+  const availableRoles = allRoles.filter(
+    (r) =>
+      r.id !== 'platform_admin' &&
+      r.id !== 'platform_support' &&
+      canSwitchToRole(effectiveOperatorRoles, r.id)
+  );
 
 
   return (

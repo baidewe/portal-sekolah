@@ -1239,16 +1239,12 @@ Kembalikan langsung teks catatannya saja tanpa pembuka atau tanda kutip.`;
         // ignore
       }
     }
-    const isAdminOrPrincipal =
-      roles.has('super_admin') ||
-      roles.has('school_admin') ||
-      roles.has('admin') ||
-      roles.has('principal') ||
-      roles.has('platform_admin') ||
-      roles.has('platform_engineer');
+    // Enterprise Zero-Trust Separation of Duties:
+    // ONLY explicit Kepala Sekolah (`admin` / `principal`) gets executive reflection access.
+    const isPrincipalOrPlatform = roles.has('admin') || roles.has('principal');
     const isCurriculum = roles.has('curriculum');
-    const isTeacher = roles.has('teacher') || isCurriculum || isAdminOrPrincipal;
-    return { roles, isAdminOrPrincipal, isCurriculum, isTeacher };
+    const isTeacher = roles.has('teacher') || isCurriculum || isPrincipalOrPlatform;
+    return { roles, isPrincipalOrPlatform, isCurriculum, isTeacher };
   };
 
   /**
@@ -1304,10 +1300,10 @@ Kembalikan langsung teks catatannya saja tanpa pembuka atau tanda kutip.`;
         return res.json({ success: true, summary: null, cached: false });
       }
 
-      // Strict ownership check for non-admin/non-curriculum teachers
+      // Strict ownership check for non-principal/non-curriculum teachers
       const ownerTeacherId = String(sessionRefs[0].teacherId || '');
       if (
-        !callerRoles.isAdminOrPrincipal &&
+        !callerRoles.isPrincipalOrPlatform &&
         !callerRoles.isCurriculum &&
         ownerTeacherId &&
         ownerTeacherId !== tenantCtx.user.uid
@@ -1430,7 +1426,7 @@ Kembalikan langsung teks catatannya saja tanpa pembuka atau tanda kutip.`;
 
       const callerRoles = await loadCallerRoles(tenantCtx.user.uid);
       const isOwnTeacher = cleanTeacherId && cleanTeacherId === tenantCtx.user.uid;
-      if (!callerRoles.isAdminOrPrincipal && !callerRoles.isCurriculum && !isOwnTeacher) {
+      if (!callerRoles.isPrincipalOrPlatform && !callerRoles.isCurriculum && !isOwnTeacher) {
         return res.status(403).json({
           success: false,
           error: 'Akses ditolak (RBAC): Rekap bulanan guru hanya dapat diakses Kepala Sekolah, Waka Kurikulum, atau guru yang bersangkutan.',

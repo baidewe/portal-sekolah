@@ -21,6 +21,10 @@ import LegalDocumentsConsole from '../../components/legal/LegalDocumentsConsole'
 import SetupChecklistWidget from '../../components/onboarding/SetupChecklistWidget';
 import PrincipalExecutiveHealthCard from '../../components/academic/PrincipalExecutiveHealthCard';
 import PrincipalTeacherPerformancePanel from '../../components/academic/PrincipalTeacherPerformancePanel';
+import {
+  isExplicitPrincipalOrPlatform,
+  normalizeRoleList,
+} from '../../foundation/security/executiveRbac';
 
 interface AnnouncementItem {
   id: string;
@@ -46,7 +50,15 @@ function formatFlexibleDate(value: any): string {
 
 export default function AdminDashboard() {
   const { activeTenant, entitlement } = useTenant();
-  const { profile, activeRole, hasPermission } = useAuth();
+  const { profile, realProfile, activeRole, isPublicDemo, switchRole, hasPermission } = useAuth();
+  const effectivePrincipalAuthorized = useMemo(() => {
+    if (isPublicDemo) return true;
+    const effectiveRoles = normalizeRoleList(
+      (realProfile || profile)?.role,
+      (realProfile || profile)?.additionalRoles
+    );
+    return isExplicitPrincipalOrPlatform(effectiveRoles);
+  }, [isPublicDemo, realProfile, profile]);
   const hasModule = (code: string) =>
     !entitlement?.activeModules || entitlement.activeModules.includes(code);
   const [activeTab, setActiveTab] = useState<'overview' | 'performance' | 'admission' | 'website' | 'supervision' | 'legal'>('overview');
@@ -104,7 +116,7 @@ export default function AdminDashboard() {
   );
 
   useEffect(() => {
-    if (activeRole === 'admission_staff') return;
+    if (activeRole === 'admission_staff' || !effectivePrincipalAuthorized) return;
     let isMounted = true;
 
     const fetchOverviewData = async () => {
@@ -357,6 +369,31 @@ export default function AdminDashboard() {
 
   if (activeRole === 'admission_staff') {
     return <AdmissionStaffDashboard />;
+  }
+
+  if (!effectivePrincipalAuthorized) {
+    return (
+      <div className="max-w-xl mx-auto my-12 bg-white rounded-2xl shadow-sm border border-red-200 p-8 text-center space-y-4">
+        <div className="w-12 h-12 rounded-full bg-red-50 text-red-600 flex items-center justify-center mx-auto">
+          <ShieldCheck className="w-6 h-6" />
+        </div>
+        <h2 className="text-xl font-bold text-gray-900">Portal Kepala Sekolah Terbatas</h2>
+        <p className="text-sm text-gray-600 leading-relaxed">
+          Sesuai kebijakan <strong>Pemisahan Wewenang (Enterprise RBAC)</strong>, data eksekutif, rapor kinerja guru,
+          refleksi anonim siswa, dan supervisi akademik hanya dapat diakses oleh akun yang secara resmi memegang peran{' '}
+          <strong>Kepala Sekolah</strong>.
+        </p>
+        {(realProfile?.role === 'super_admin' || profile?.role === 'super_admin') && (
+          <button
+            type="button"
+            onClick={() => switchRole('super_admin')}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition-colors"
+          >
+            Kembali ke Dashboard Admin Sekolah
+          </button>
+        )}
+      </div>
+    );
   }
 
   return (

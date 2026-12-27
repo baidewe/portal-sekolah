@@ -5,6 +5,10 @@ import path from 'path';
 import { RowDataPacket, ResultSetHeader } from 'mysql2';
 import { getDbPool } from './db';
 import { getSessionUser } from './auth';
+import {
+  PRINCIPAL_SENSITIVE_COLLECTION_SET,
+  isExplicitPrincipalOrPlatform,
+} from '../src/foundation/security/executiveRbac';
 import { getUploadsRootDir } from './storageApi';
 
 /**
@@ -171,6 +175,7 @@ interface AuthCheckResult {
   actorEmail?: string;
   actorName?: string;
   isPlatformStaff?: boolean;
+  isPrincipal?: boolean;
   schoolName?: string;
   isPrimaryTenant?: boolean;
 }
@@ -234,6 +239,7 @@ async function authorizeTenantAdmin(req: Request, rawTenantId: unknown): Promise
       actorEmail: session.email,
       actorName,
       isPlatformStaff: true,
+      isPrincipal: isExplicitPrincipalOrPlatform(allProfileRoles),
       schoolName: tenantData.name || tenantId,
       isPrimaryTenant,
     };
@@ -285,6 +291,7 @@ async function authorizeTenantAdmin(req: Request, rawTenantId: unknown): Promise
     actorEmail: session.email,
     actorName,
     isPlatformStaff: false,
+    isPrincipal: isExplicitPrincipalOrPlatform(allProfileRoles),
     schoolName: tenantData.name || tenantId,
     isPrimaryTenant,
   };
@@ -1232,6 +1239,17 @@ export function createBackupRouter(): Router {
         'school_archives',
       ]);
 
+      // Enterprise Zero-Trust Separation of Duties:
+      // Any operator without explicit Kepala Sekolah (`admin`/`principal`) role MUST NOT
+      // receive confidential Principal collections inside Virtual Sandbox clones.
+      const redactedPrincipalCollections: string[] = [];
+      if (!auth.isPrincipal) {
+        for (const sensitiveCol of PRINCIPAL_SENSITIVE_COLLECTION_SET) {
+          EXCLUDED_COLLECTIONS.add(sensitiveCol);
+          redactedPrincipalCollections.push(sensitiveCol);
+        }
+      }
+
       const [rows] = await pool.query<RowDataPacket[]>(
         `SELECT collection_path, doc_id, tenant_id, data FROM app_documents`
       );
@@ -1285,6 +1303,7 @@ export function createBackupRouter(): Router {
         snapshotAt: Date.now(),
         collectionCount,
         docCount,
+        redactedPrincipalCollections,
         tables,
       });
     } catch (err: any) {

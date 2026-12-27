@@ -391,7 +391,7 @@ async function resolveOrCreateAuthUser(googleUser: {
         name: googleUser.name,
         photoUrl: googleUser.picture,
         role: 'super_admin',
-        additionalRoles: ['platform_admin', 'admin', 'teacher', 'curriculum', 'tu', 'bendahara'],
+        additionalRoles: ['platform_admin'],
         createdAt: now,
       };
       await pool.query(

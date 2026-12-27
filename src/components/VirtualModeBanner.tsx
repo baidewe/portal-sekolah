@@ -4,6 +4,11 @@ import { useTenant } from '../foundation/tenant/TenantContext';
 import { useAuth, UserRole } from '../contexts/AuthContext';
 import { virtualDatabase } from '../foundation/sandbox/VirtualDatabase';
 import {
+  canImpersonateSandboxPersona,
+  isExplicitPrincipalOrPlatform,
+  normalizeRoleList,
+} from '../foundation/security/executiveRbac';
+import {
   Database,
   RotateCcw,
   Download,
@@ -93,6 +98,14 @@ export default function VirtualModeBanner() {
   const [quickLinkedStudentId, setQuickLinkedStudentId] = useState('');
 
   const canSimulateAccounts = realProfile?.role === 'super_admin';
+  const realOperatorRoles = useMemo(
+    () => normalizeRoleList(realProfile?.role, realProfile?.additionalRoles),
+    [realProfile?.role, realProfile?.additionalRoles]
+  );
+  const actorCanAccessPrincipal = useMemo(
+    () => isExplicitPrincipalOrPlatform(realOperatorRoles),
+    [realOperatorRoles]
+  );
 
   useEffect(() => {
     const handler = () => {
@@ -222,6 +235,10 @@ export default function VirtualModeBanner() {
       if (!role || role === 'platform_admin' || role === 'platform_support' || role === 'platform_engineer' || role === 'applicant') {
         return;
       }
+      const targetRoles = normalizeRoleList(role, raw.additionalRoles);
+      if (uid !== realProfile?.uid && !canImpersonateSandboxPersona(realOperatorRoles, targetRoles)) {
+        return;
+      }
       // Enforce strict tenant isolation
       if (activeTenantId) {
         if (raw.tenantId && raw.tenantId !== 'default' && raw.tenantId !== activeTenantId) return;
@@ -260,7 +277,7 @@ export default function VirtualModeBanner() {
       }
       return a.name.localeCompare(b.name);
     });
-  }, [isVirtualMode, canSimulateAccounts, sandboxedTables, activeTenantId, realProfile?.uid]);
+  }, [isVirtualMode, canSimulateAccounts, sandboxedTables, activeTenantId, realProfile?.uid, realOperatorRoles]);
 
   const filteredPersonas = useMemo(() => {
     const q = personaSearch.trim().toLowerCase();
@@ -644,6 +661,14 @@ export default function VirtualModeBanner() {
                       <p className="text-slate-600">
                         Pilih akun spesifik di bawah untuk menguji hasil otomasi jadwal, absensi kelas, input nilai, Prota/Promes, LMS, tagihan SPP, hingga tampilan Wali Murid secara utuh di Sandbox.
                       </p>
+                      {!actorCanAccessPrincipal && (
+                        <p className="text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5 mt-1.5 inline-flex items-center gap-1.5">
+                          <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          <span>
+                            Pemisahan Wewenang Aktif: Akun &amp; data sensitif Kepala Sekolah (refleksi siswa, supervisi, rapor kinerja, AI eksekutif) dikecualikan dari Sandbox.
+                          </span>
+                        </p>
+                      )}
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       {isImpersonating && (
@@ -696,7 +721,7 @@ export default function VirtualModeBanner() {
                             <option value="student">Siswa</option>
                             <option value="parent">Orang Tua</option>
                             <option value="curriculum">Waka Kurikulum</option>
-                            <option value="admin">Kepala Sekolah</option>
+                            {actorCanAccessPrincipal && <option value="admin">Kepala Sekolah</option>}
                             <option value="tu">Tata Usaha</option>
                             <option value="bendahara">Bendahara</option>
                           </select>
@@ -763,7 +788,7 @@ export default function VirtualModeBanner() {
                           { id: 'student', label: 'Siswa' },
                           { id: 'parent', label: 'Orang Tua' },
                           { id: 'curriculum', label: 'Kurikulum' },
-                          { id: 'admin', label: 'Kepala Sekolah' },
+                          ...(actorCanAccessPrincipal ? [{ id: 'admin' as PersonaFilter, label: 'Kepala Sekolah' }] : []),
                           { id: 'tu', label: 'TU' },
                           { id: 'bendahara', label: 'Bendahara' },
                           { id: 'alumni', label: 'Alumni' },
