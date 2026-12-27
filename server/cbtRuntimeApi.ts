@@ -2,6 +2,14 @@ import { Router, Request, Response } from 'express';
 import crypto from 'crypto';
 import { RowDataPacket } from 'mysql2';
 import { getDbPool } from './db';
+import {
+  getCachedPackageById,
+  getCachedPackageItems,
+  getCachedQuestionsByIds,
+  getCachedSessionPackages,
+  type CbtCachedPackageItemRow,
+  type CbtCachedQuestionRow,
+} from './cbtCache';
 import { resolveAuthenticatedTenant } from './aiGateway';
 import {
   assignPackageCodeForStudent,
@@ -78,6 +86,39 @@ function sanitizeContentForStudent(content: CbtQuestionContent): Omit<CbtQuestio
 }
 
 /**
+ * Shared DB fetcher behind the 60s RAM cache for static CBT question bank rows.
+ * NOTE: Student responses always pass through sanitizeContentForStudent and never expose answer_key_json.
+ */
+async function loadCbtQuestionsMapCached(
+  tenantId: string,
+  questionIds: string[]
+): Promise<Map<string, CbtCachedQuestionRow>> {
+  if (questionIds.length === 0) return new Map();
+  return getCachedQuestionsByIds(tenantId, questionIds, async (missingIds) => {
+    const pool = getDbPool();
+    const placeholders = missingIds.map(() => '?').join(',');
+    const [qRows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, item_code, question_type, cognitive_level, difficulty_level,
+              stimulus_group_id, content_json, answer_key_json, default_weight
+       FROM cbt_question_bank
+       WHERE tenant_id = ? AND id IN (${placeholders})`,
+      [tenantId, ...missingIds]
+    );
+    return qRows.map((r) => ({
+      id: String(r.id),
+      item_code: String(r.item_code || ''),
+      question_type: String(r.question_type || 'pg'),
+      cognitive_level: String(r.cognitive_level || 'MOTS'),
+      difficulty_level: r.difficulty_level ? String(r.difficulty_level) : null,
+      stimulus_group_id: r.stimulus_group_id ? String(r.stimulus_group_id) : null,
+      content_json: r.content_json,
+      answer_key_json: r.answer_key_json,
+      default_weight: Number(r.default_weight || 1),
+    }));
+  });
+}
+
+/**
  * Computes and persists deterministic grades for every question in an attempt,
  * then finalizes `cbt_attempts` with `final_score` and `submitted_at`.
  */
@@ -101,17 +142,7 @@ async function gradeAndFinalizeAttempt(params: {
   );
 
   const qIds = lockedOrder.map((e) => e.questionId);
-  const qMap = new Map<string, RowDataPacket>();
-  if (qIds.length > 0) {
-    const placeholders = qIds.map(() => '?').join(',');
-    const [qRows] = await pool.query<RowDataPacket[]>(
-      `SELECT id, question_type, answer_key_json, default_weight
-       FROM cbt_question_bank
-       WHERE tenant_id = ? AND id IN (${placeholders})`,
-      [params.tenantId, ...qIds]
-    );
-    for (const r of qRows) qMap.set(String(r.id), r);
-  }
+  const qMap = await loadCbtQuestionsMapCached(params.tenantId, qIds);
 
   const [ansRows] = await pool.query<RowDataPacket[]>(
     `SELECT id, question_id, answer_json, is_doubtful FROM cbt_answers WHERE tenant_id = ? AND attempt_id = ?`,
@@ -221,18 +252,7 @@ async function buildActiveAttemptPayload(params: {
   );
 
   const qIds = lockedOrder.map((e) => e.questionId);
-  const qMap = new Map<string, RowDataPacket>();
-  if (qIds.length > 0) {
-    const placeholders = qIds.map(() => '?').join(',');
-    const [qRows] = await pool.query<RowDataPacket[]>(
-      `SELECT id, item_code, question_type, cognitive_level, difficulty_level,
-              stimulus_group_id, content_json, default_weight
-       FROM cbt_question_bank
-       WHERE tenant_id = ? AND id IN (${placeholders})`,
-      [params.tenantId, ...qIds]
-    );
-    for (const r of qRows) qMap.set(String(r.id), r);
-  }
+  const qMap = await loadCbtQuestionsMapCached(params.tenantId, qIds);
 
   const [ansRows] = await pool.query<RowDataPacket[]>(
     `SELECT question_id, answer_json, is_doubtful, updated_at
@@ -422,15 +442,22 @@ export function createCbtRuntimeRouter(deps: CbtRuntimeRouterDeps): Router {
           }
         }
 
-        const [pkgRows] = await pool.query<RowDataPacket[]>(
-          `SELECT * FROM cbt_exam_packages WHERE tenant_id = ? AND id = ? LIMIT 1`,
-          [cbtUser.tenantId, String(attempt.package_id || '')]
+        const pkgRow = await getCachedPackageById(
+          cbtUser.tenantId,
+          String(attempt.package_id || ''),
+          async () => {
+            const [rows] = await pool.query<RowDataPacket[]>(
+              `SELECT * FROM cbt_exam_packages WHERE tenant_id = ? AND id = ? LIMIT 1`,
+              [cbtUser.tenantId, String(attempt.package_id || '')]
+            );
+            return rows[0] || null;
+          }
         );
         const payload = await buildActiveAttemptPayload({
           tenantId: cbtUser.tenantId,
           sessionRow: sess,
           attemptRow: attempt,
-          packageRow: pkgRows[0] || null,
+          packageRow: pkgRow,
         });
         return res.json({ success: true, resumed: true, attempt: payload });
       }
@@ -462,10 +489,17 @@ export function createCbtRuntimeRouter(deps: CbtRuntimeRouterDeps): Router {
         });
       }
 
-      // Pick student's assigned package (Paket A/B/C) deterministically
-      const [pkgRows] = await pool.query<RowDataPacket[]>(
-        `SELECT * FROM cbt_exam_packages WHERE tenant_id = ? AND session_id = ? ORDER BY package_code ASC`,
-        [cbtUser.tenantId, cleanSessionId]
+      // Pick student's assigned package (Paket A/B/C) deterministically (cached 60s in RAM)
+      const pkgRows = await getCachedSessionPackages(
+        cbtUser.tenantId,
+        cleanSessionId,
+        async () => {
+          const [rows] = await pool.query<RowDataPacket[]>(
+            `SELECT * FROM cbt_exam_packages WHERE tenant_id = ? AND session_id = ? ORDER BY package_code ASC`,
+            [cbtUser.tenantId, cleanSessionId]
+          );
+          return rows;
+        }
       );
       if (pkgRows.length === 0) {
         return res.status(400).json({
@@ -487,14 +521,29 @@ export function createCbtRuntimeRouter(deps: CbtRuntimeRouterDeps): Router {
       const selectedPkg =
         candidatePkgs.find((p) => String(p.package_code) === assignedCode) || candidatePkgs[0];
 
-      const [piRows] = await pool.query<RowDataPacket[]>(
-        `SELECT pi.question_id, pi.weight_override, pi.order_index,
-                qb.question_type, qb.stimulus_group_id, qb.content_json, qb.default_weight
-         FROM cbt_package_items pi
-         JOIN cbt_question_bank qb ON qb.id = pi.question_id AND qb.tenant_id = pi.tenant_id
-         WHERE pi.tenant_id = ? AND pi.package_id = ?
-         ORDER BY pi.order_index ASC`,
-        [cbtUser.tenantId, String(selectedPkg.id)]
+      const piRows = await getCachedPackageItems(
+        cbtUser.tenantId,
+        String(selectedPkg.id),
+        async (): Promise<CbtCachedPackageItemRow[]> => {
+          const [rows] = await pool.query<RowDataPacket[]>(
+            `SELECT pi.question_id, pi.weight_override, pi.order_index,
+                    qb.question_type, qb.stimulus_group_id, qb.content_json, qb.default_weight
+             FROM cbt_package_items pi
+             JOIN cbt_question_bank qb ON qb.id = pi.question_id AND qb.tenant_id = pi.tenant_id
+             WHERE pi.tenant_id = ? AND pi.package_id = ?
+             ORDER BY pi.order_index ASC`,
+            [cbtUser.tenantId, String(selectedPkg.id)]
+          );
+          return rows.map((r) => ({
+            question_id: String(r.question_id),
+            weight_override: r.weight_override !== null ? Number(r.weight_override) : null,
+            order_index: Number(r.order_index || 0),
+            question_type: String(r.question_type || 'pg'),
+            stimulus_group_id: r.stimulus_group_id ? String(r.stimulus_group_id) : null,
+            content_json: r.content_json,
+            default_weight: Number(r.default_weight || 1),
+          }));
+        }
       );
 
       if (piRows.length === 0) {
@@ -692,17 +741,13 @@ export function createCbtRuntimeRouter(deps: CbtRuntimeRouterDeps): Router {
         }
       }
 
-      // Recalculate answered_count accurately
+      // Recalculate answered_count accurately (question types served from 60s RAM cache)
       const lockedOrder = safeJsonParse<CbtLockedQuestionOrderEntry[]>(attempt.question_order_json, []);
       const qIds = lockedOrder.map((e) => e.questionId);
+      const cachedQuestions = await loadCbtQuestionsMapCached(cbtUser.tenantId, qIds);
       const qTypeMap = new Map<string, CbtQuestionType>();
-      if (qIds.length > 0) {
-        const placeholders = qIds.map(() => '?').join(',');
-        const [qRows] = await pool.query<RowDataPacket[]>(
-          `SELECT id, question_type FROM cbt_question_bank WHERE tenant_id = ? AND id IN (${placeholders})`,
-          [cbtUser.tenantId, ...qIds]
-        );
-        for (const r of qRows) qTypeMap.set(String(r.id), String(r.question_type || 'pg') as CbtQuestionType);
+      for (const [id, q] of cachedQuestions.entries()) {
+        qTypeMap.set(id, String(q.question_type || 'pg') as CbtQuestionType);
       }
 
       const [allAnsRows] = await pool.query<RowDataPacket[]>(

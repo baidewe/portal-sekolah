@@ -102,6 +102,7 @@ export default function CbtStudentExamRunner({
   // Submit modal & state
   const [showSubmitModal, setShowSubmitModal] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [autoSubmittingExpired, setAutoSubmittingExpired] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [finishedInfo, setFinishedInfo] = useState<{
     status: 'SUBMITTED' | 'FORCE_SUBMITTED';
@@ -122,15 +123,18 @@ export default function CbtStudentExamRunner({
   });
 
   const lastViolationTsRef = useRef<number>(0);
+  // Spread periodic sync across 20-30s per student so 150+ devices do not burst MySQL simultaneously
+  const activeSyncIntervalRef = useRef<number>(20000 + Math.floor(Math.random() * 10000));
+  const autoSubmitTimerRef = useRef<number | null>(null);
 
   const isActiveRunning = !finishedInfo && !attempt.isLocked && attempt.status === 'IN_PROGRESS';
 
-  // Persist localStorage instantly on every answer change
+  // Persist localStorage instantly on every answer change (0ms local safety net)
   const updateQuestionAnswer = (
     questionId: string,
     updater: (prev: CbtOfflineAnswerEntry) => CbtOfflineAnswerEntry
   ) => {
-    if (!isActiveRunning) return;
+    if (!isActiveRunning || autoSubmittingExpired || expiredTriggeredRef.current || submitting) return;
     setAnswersMap((prev) => {
       const existing: CbtOfflineAnswerEntry = prev[questionId] || {
         answer: {},
@@ -260,15 +264,15 @@ export default function CbtStudentExamRunner({
     return () => window.clearInterval(t);
   }, [finishedInfo]);
 
-  // Periodic batch auto-save (every 15s while active, every 4s while locked to detect Proctor unlock instantly!)
+  // Periodic batch auto-save (jittered 20-30s while active; fast 4s while locked to detect Proctor unlock instantly!)
   useEffect(() => {
-    if (finishedInfo || deviceKickedMsg) return;
-    const intervalMs = attempt.isLocked ? 4000 : 15000;
+    if (finishedInfo || deviceKickedMsg || autoSubmittingExpired) return;
+    const intervalMs = attempt.isLocked ? 4000 : activeSyncIntervalRef.current;
     const t = window.setInterval(() => {
       void syncWithServer(false);
     }, intervalMs);
     return () => window.clearInterval(t);
-  }, [attempt.isLocked, finishedInfo, deviceKickedMsg, syncWithServer]);
+  }, [attempt.isLocked, autoSubmittingExpired, finishedInfo, deviceKickedMsg, syncWithServer]);
 
   // Online / Offline listeners for instant flush when Wi-Fi recovers
   useEffect(() => {
@@ -399,12 +403,26 @@ export default function CbtStudentExamRunner({
     ]
   );
 
-  // Trigger automatic server submit when countdown hits 00:00
+  // Trigger automatic server submit when countdown hits 00:00 (freeze inputs immediately + 0-4s random jitter to avoid submit thundering herd)
   const expiredTriggeredRef = useRef(false);
+  useEffect(() => {
+    return () => {
+      if (autoSubmitTimerRef.current !== null) {
+        window.clearTimeout(autoSubmitTimerRef.current);
+        autoSubmitTimerRef.current = null;
+      }
+    };
+  }, []);
+
   useEffect(() => {
     if (isActiveRunning && timeState.isExpired && !expiredTriggeredRef.current) {
       expiredTriggeredRef.current = true;
-      void handleConfirmSubmit();
+      setAutoSubmittingExpired(true);
+      const jitterMs = Math.floor(Math.random() * 4000);
+      autoSubmitTimerRef.current = window.setTimeout(() => {
+        autoSubmitTimerRef.current = null;
+        void handleConfirmSubmit();
+      }, jitterMs);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isActiveRunning, timeState.isExpired]);
@@ -772,6 +790,31 @@ export default function CbtStudentExamRunner({
           </div>
         </div>
       </header>
+
+      {autoSubmittingExpired && (
+        <div className="bg-amber-50 border-b border-amber-200 px-4 py-2.5">
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
+            <div className="flex items-center gap-2 font-medium">
+              <RefreshCw className={`w-4 h-4 shrink-0 text-amber-700 ${submitError ? '' : 'animate-spin'}`} strokeWidth={1.5} />
+              <span>
+                {submitError
+                  ? submitError
+                  : 'Waktu ujian telah habis. Jawaban dikunci dan sedang dikirim ke server secara otomatis...'}
+              </span>
+            </div>
+            {submitError && (
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void handleConfirmSubmit()}
+                className="px-3 py-1 rounded-md bg-amber-700 hover:bg-amber-800 disabled:opacity-60 text-white font-medium transition-colors"
+              >
+                {submitting ? 'Mengirim...' : 'Kirim Ulang Sekarang'}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* =================================================================
           MAIN 2-COLUMN EXAM WORKSPACE

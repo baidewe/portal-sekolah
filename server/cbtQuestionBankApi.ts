@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import crypto from 'crypto';
 import { RowDataPacket } from 'mysql2';
 import { getDbPool } from './db';
+import { invalidateCbtCache } from './cbtCache';
 import { callTenantAI, resolveAuthenticatedTenant } from './aiGateway';
 import { resolveCbtCapabilities } from '../src/domains/cbt/cbtAccessUtils';
 import {
@@ -383,6 +384,7 @@ export function createCbtQuestionBankRouter(): Router {
           `SELECT * FROM cbt_question_bank WHERE tenant_id = ? AND id = ? LIMIT 1`,
           [ctx.tenantId, existingRow.id]
         );
+        invalidateCbtCache(ctx.tenantId);
         return res.json({ success: true, versioned: false, question: mapQuestionRow(fresh[0]) });
       }
 
@@ -431,6 +433,7 @@ export function createCbtQuestionBankRouter(): Router {
         `SELECT * FROM cbt_question_bank WHERE tenant_id = ? AND id = ? LIMIT 1`,
         [ctx.tenantId, newId]
       );
+      invalidateCbtCache(ctx.tenantId);
       return res.json({
         success: true,
         versioned: Boolean(existingRow),
@@ -540,6 +543,7 @@ export function createCbtQuestionBankRouter(): Router {
         insertedIds.push(itemId);
       }
 
+      invalidateCbtCache(ctx.tenantId);
       return res.json({
         success: true,
         importedCount: insertedIds.length,
@@ -582,6 +586,7 @@ export function createCbtQuestionBankRouter(): Router {
         `UPDATE cbt_question_bank SET curation_status = ?, updated_at = ? WHERE tenant_id = ? AND id = ?`,
         [String(status), Date.now(), ctx.tenantId, id]
       );
+      invalidateCbtCache(ctx.tenantId);
       return res.json({ success: true, id, curationStatus: status });
     } catch (err) {
       console.error('[cbt/bank/questions/status] Error:', err);
@@ -632,6 +637,7 @@ export function createCbtQuestionBankRouter(): Router {
         updatedCount += 1;
       }
 
+      invalidateCbtCache(ctx.tenantId);
       return res.json({ success: true, updatedCount });
     } catch (err) {
       console.error('[cbt/bank/questions/assign-tp] Error:', err);
@@ -667,6 +673,7 @@ export function createCbtQuestionBankRouter(): Router {
 
       await pool.query(`DELETE FROM cbt_package_items WHERE tenant_id = ? AND question_id = ?`, [ctx.tenantId, id]);
       await pool.query(`DELETE FROM cbt_question_bank WHERE tenant_id = ? AND id = ?`, [ctx.tenantId, id]);
+      invalidateCbtCache(ctx.tenantId);
       return res.json({ success: true, deletedId: id });
     } catch (err) {
       console.error('[cbt/bank/questions/delete] Error:', err);
@@ -954,6 +961,7 @@ Kembalikan HANYA JSON ARRAY murni berisi ${safeCount} objek dengan skema persis 
         ]
       );
 
+      invalidateCbtCache(ctx.tenantId);
       const data = await loadSessionPackagesWithEquivalence(ctx.tenantId, sessionId);
       return res.json({ success: true, createdPackageCode: nextCode, ...data });
     } catch (err) {
@@ -1024,6 +1032,7 @@ Kembalikan HANYA JSON ARRAY murni berisi ${safeCount} objek dengan skema persis 
         );
       }
 
+      invalidateCbtCache(ctx.tenantId);
       const fresh = await loadSessionPackagesWithEquivalence(ctx.tenantId, sessionId);
       return res.json({ success: true, ...fresh });
     } catch (err) {

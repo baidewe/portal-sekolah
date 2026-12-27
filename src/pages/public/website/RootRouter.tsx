@@ -1,34 +1,41 @@
 import React, { useEffect, useState } from 'react';
-import { BrowserRouter, Routes, Route, Navigate, useNavigate, useLocation, useParams } from 'react-router-dom';
-import { AuthProvider, useAuth } from '../../../contexts/AuthContext';
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useParams } from 'react-router-dom';
+import { AuthProvider } from '../../../contexts/AuthContext';
 import { VirtualModeProvider } from '../../../contexts/VirtualModeContext';
 import { PeriodProvider } from '../../../contexts/PeriodContext';
 import { TenantProvider } from '../../../foundation/tenant/TenantContext';
-import Login from '../../../pages/Login';
-import DashboardRouter from '../../../pages/DashboardRouter';
-import PlatformHubDashboard from '../../../pages/platform/PlatformHubDashboard';
-import ApplicantDashboard from '../../../pages/admission/ApplicantDashboard';
-import PlatformLogin from '../../../pages/platform/PlatformLogin';
-import ApplicantLogin from '../../../pages/admission/ApplicantLogin';
 import { PlatformGuard } from '../../../components/guards/PlatformGuard';
 import { TenantGuard } from '../../../components/guards/TenantGuard';
 import { ApplicantGuard } from '../../../components/guards/ApplicantGuard';
-import SetupProfile from '../../../pages/SetupProfile';
-import PPDBLanding from '../../../pages/public/PPDBLanding';
 import { websiteService } from '../../../domains/website/services/WebsiteService';
 import { TenantPublicProfile } from '../../../domains/website/types';
-import PublicWebsiteLayout from './PublicWebsiteLayout';
-import PublicHome from './PublicHome';
-import PublicArticle from './PublicArticle';
-import PublicList from './PublicList';
-import PublicPages from './PublicPages';
-import SaasLanding from '../saas/SaasLanding';
-import SaasSubscribe from '../saas/SaasSubscribe';
-import ActivateSchool from '../saas/ActivateSchool';
-import PublicDemoPage from '../saas/PublicDemoPage';
-import VerifyLegalDocumentPage from '../VerifyLegalDocumentPage';
 
+// Route-level code splitting so lightweight routes (especially /ujian CBT) never download heavy portal/dashboard bundles
+const Login = React.lazy(() => import('../../../pages/Login'));
+const DashboardRouter = React.lazy(() => import('../../../pages/DashboardRouter'));
+const PlatformHubDashboard = React.lazy(() => import('../../../pages/platform/PlatformHubDashboard'));
+const ApplicantDashboard = React.lazy(() => import('../../../pages/admission/ApplicantDashboard'));
+const PlatformLogin = React.lazy(() => import('../../../pages/platform/PlatformLogin'));
+const ApplicantLogin = React.lazy(() => import('../../../pages/admission/ApplicantLogin'));
+const SetupProfile = React.lazy(() => import('../../../pages/SetupProfile'));
+const PPDBLanding = React.lazy(() => import('../../../pages/public/PPDBLanding'));
+const PublicWebsiteLayout = React.lazy(() => import('./PublicWebsiteLayout'));
+const PublicHome = React.lazy(() => import('./PublicHome'));
+const PublicArticle = React.lazy(() => import('./PublicArticle'));
+const PublicList = React.lazy(() => import('./PublicList'));
+const PublicPages = React.lazy(() => import('./PublicPages'));
+const SaasLanding = React.lazy(() => import('../saas/SaasLanding'));
+const SaasSubscribe = React.lazy(() => import('../saas/SaasSubscribe'));
+const ActivateSchool = React.lazy(() => import('../saas/ActivateSchool'));
+const PublicDemoPage = React.lazy(() => import('../saas/PublicDemoPage'));
+const VerifyLegalDocumentPage = React.lazy(() => import('../VerifyLegalDocumentPage'));
 const CbtStandalonePortalPage = React.lazy(() => import('../../cbt/CbtStandalonePortalPage'));
+
+const RouteSuspenseFallback = () => (
+  <div className="min-h-screen flex items-center justify-center bg-slate-50">
+    <div className="animate-spin h-8 w-8 border-4 border-blue-600 rounded-full border-t-transparent" />
+  </div>
+);
 
 const CbtSuspenseWrapper = ({
   tenantProfile,
@@ -37,42 +44,10 @@ const CbtSuspenseWrapper = ({
   tenantProfile?: TenantPublicProfile | null;
   domainSlug?: string;
 }) => (
-  <React.Suspense
-    fallback={
-      <div className="min-h-screen flex items-center justify-center bg-slate-100">
-        <div className="animate-spin h-8 w-8 border-4 border-blue-600 rounded-full border-t-transparent" />
-      </div>
-    }
-  >
+  <React.Suspense fallback={<RouteSuspenseFallback />}>
     <CbtStandalonePortalPage tenantProfile={tenantProfile} domainSlug={domainSlug} />
   </React.Suspense>
 );
-
-const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
-  const { user, profile, loading } = useAuth();
-  
-  if (loading) {
-    return <div className="min-h-screen flex items-center justify-center bg-gray-50"><div className="animate-spin h-8 w-8 border-4 border-blue-500 rounded-full border-t-transparent"></div></div>;
-  }
-  
-  if (!user) {
-    const routingMode = localStorage.getItem('tenantRoutingMode');
-    const lastSubdomain = localStorage.getItem('lastTenantSubdomain');
-    
-    let redirectPath = "/login";
-    if (routingMode === 'saas' && lastSubdomain) {
-      redirectPath = `/s/${lastSubdomain}/login`;
-    }
-    
-    return <Navigate to={redirectPath} replace />;
-  }
-  
-  if (!profile) {
-    return <Navigate to="/setup-profile" replace />;
-  }
-
-  return <>{children}</>;
-};
 
 export default function RootRouter() {
   const [resolving, setResolving] = useState(true);
@@ -143,27 +118,29 @@ export default function RootRouter() {
           <PeriodProvider>
             <TenantProvider domainTenantId={customDomainProfile.tenantId}>
               <BrowserRouter>
-                <Routes>
-                  {/* Common Auth & Public Verification Routes */}
-                  <Route path="/login" element={<Login tenantProfile={customDomainProfile} />} />
-                  <Route path="/setup-profile" element={<SetupProfile />} />
-                  <Route path="/verify-doc/:docId" element={<VerifyLegalDocumentPage />} />
-                  
-                  {/* Standalone Isolated Exam Portal (CBT) */}
-                  <Route path="/ujian" element={<CbtSuspenseWrapper tenantProfile={customDomainProfile} />} />
-                  <Route path="/cbt" element={<CbtSuspenseWrapper tenantProfile={customDomainProfile} />} />
+                <React.Suspense fallback={<RouteSuspenseFallback />}>
+                  <Routes>
+                    {/* Common Auth & Public Verification Routes */}
+                    <Route path="/login" element={<Login tenantProfile={customDomainProfile} />} />
+                    <Route path="/setup-profile" element={<SetupProfile />} />
+                    <Route path="/verify-doc/:docId" element={<VerifyLegalDocumentPage />} />
+                    
+                    {/* Standalone Isolated Exam Portal (CBT) */}
+                    <Route path="/ujian" element={<CbtSuspenseWrapper tenantProfile={customDomainProfile} />} />
+                    <Route path="/cbt" element={<CbtSuspenseWrapper tenantProfile={customDomainProfile} />} />
 
-                  {/* PPDB Admissions */}
-                  <Route path="/ppdb" element={<PPDBLanding tenantProfile={customDomainProfile} />} />
-                  <Route path="/ppdb/login" element={<ApplicantLogin />} />
-                  <Route path="/ppdb/dashboard/*" element={<ApplicantGuard><ApplicantDashboard /></ApplicantGuard>} />
-                  
-                  {/* Protected Tenant Application Dashboard */}
-                  <Route path="/app/*" element={<TenantGuard><DashboardRouter /></TenantGuard>} />
-                  
-                  {/* Public Website lives at root for Custom Domain */}
-                  <Route path="/*" element={<TenantPublicWebsite profile={customDomainProfile} />} />
-                </Routes>
+                    {/* PPDB Admissions */}
+                    <Route path="/ppdb" element={<PPDBLanding tenantProfile={customDomainProfile} />} />
+                    <Route path="/ppdb/login" element={<ApplicantLogin />} />
+                    <Route path="/ppdb/dashboard/*" element={<ApplicantGuard><ApplicantDashboard /></ApplicantGuard>} />
+                    
+                    {/* Protected Tenant Application Dashboard */}
+                    <Route path="/app/*" element={<TenantGuard><DashboardRouter /></TenantGuard>} />
+                    
+                    {/* Public Website lives at root for Custom Domain */}
+                    <Route path="/*" element={<TenantPublicWebsite profile={customDomainProfile} />} />
+                  </Routes>
+                </React.Suspense>
               </BrowserRouter>
             </TenantProvider>
           </PeriodProvider>
@@ -179,45 +156,47 @@ export default function RootRouter() {
         <PeriodProvider>
           <TenantProvider>
             <BrowserRouter>
-              <Routes>
-                {/* SaaS Public Routes */}
-                <Route path="/" element={<SaasLanding />} />
-                <Route path="/demo" element={<PublicDemoPage />} />
-                <Route path="/subscribe" element={<SaasSubscribe />} />
-                <Route path="/activate" element={<ActivateSchool />} />
-                
-                {/* Tenant Public Website via Path (e.g. /s/dipowagir) */}
-                <Route path="/s/:domain/*" element={<PublicWebsiteLoader />} />
-                {/* Legacy redirect for old /school/:domain pattern */}
-                <Route path="/school/:domain/*" element={<LegacySchoolRedirect />} />
+              <React.Suspense fallback={<RouteSuspenseFallback />}>
+                <Routes>
+                  {/* SaaS Public Routes */}
+                  <Route path="/" element={<SaasLanding />} />
+                  <Route path="/demo" element={<PublicDemoPage />} />
+                  <Route path="/subscribe" element={<SaasSubscribe />} />
+                  <Route path="/activate" element={<ActivateSchool />} />
+                  
+                  {/* Tenant Public Website via Path (e.g. /s/dipowagir) */}
+                  <Route path="/s/:domain/*" element={<PublicWebsiteLoader />} />
+                  {/* Legacy redirect for old /school/:domain pattern */}
+                  <Route path="/school/:domain/*" element={<LegacySchoolRedirect />} />
 
-                {/* Authentication & Public Legal Verification */}
-                <Route path="/login" element={<Login />} />
-                <Route path="/setup-profile" element={<SetupProfile />} />
-                <Route path="/verify-doc/:docId" element={<VerifyLegalDocumentPage />} />
-                
-                {/* Platform Admin */}
-                <Route path="/platform/login" element={<PlatformLogin />} />
-                <Route path="/platform/*" element={<PlatformGuard><PlatformHubDashboard /></PlatformGuard>} />
-                {/* Legacy paths */}
-                <Route path="/platform-hub/login" element={<Navigate to="/platform/login" replace />} />
-                <Route path="/platform-hub/*" element={<Navigate to="/platform" replace />} />
+                  {/* Authentication & Public Legal Verification */}
+                  <Route path="/login" element={<Login />} />
+                  <Route path="/setup-profile" element={<SetupProfile />} />
+                  <Route path="/verify-doc/:docId" element={<VerifyLegalDocumentPage />} />
+                  
+                  {/* Platform Admin */}
+                  <Route path="/platform/login" element={<PlatformLogin />} />
+                  <Route path="/platform/*" element={<PlatformGuard><PlatformHubDashboard /></PlatformGuard>} />
+                  {/* Legacy paths */}
+                  <Route path="/platform-hub/login" element={<Navigate to="/platform/login" replace />} />
+                  <Route path="/platform-hub/*" element={<Navigate to="/platform" replace />} />
 
-                {/* Standalone Isolated Exam Portal (CBT) */}
-                <Route path="/ujian" element={<CbtSuspenseWrapper />} />
-                <Route path="/cbt" element={<CbtSuspenseWrapper />} />
+                  {/* Standalone Isolated Exam Portal (CBT) */}
+                  <Route path="/ujian" element={<CbtSuspenseWrapper />} />
+                  <Route path="/cbt" element={<CbtSuspenseWrapper />} />
 
-                {/* PPDB Admissions (can be specific to tenant later, keeping global for now) */}
-                <Route path="/ppdb" element={<PPDBLanding />} />
-                <Route path="/ppdb/login" element={<ApplicantLogin />} />
-                <Route path="/ppdb/dashboard/*" element={<ApplicantGuard><ApplicantDashboard /></ApplicantGuard>} />
-                
-                {/* Protected Tenant Application Dashboard */}
-                <Route path="/app/*" element={<TenantGuard><DashboardRouter /></TenantGuard>} />
-                
-                {/* Catch-all fallback */}
-                <Route path="*" element={<Navigate to="/" replace />} />
-              </Routes>
+                  {/* PPDB Admissions (can be specific to tenant later, keeping global for now) */}
+                  <Route path="/ppdb" element={<PPDBLanding />} />
+                  <Route path="/ppdb/login" element={<ApplicantLogin />} />
+                  <Route path="/ppdb/dashboard/*" element={<ApplicantGuard><ApplicantDashboard /></ApplicantGuard>} />
+                  
+                  {/* Protected Tenant Application Dashboard */}
+                  <Route path="/app/*" element={<TenantGuard><DashboardRouter /></TenantGuard>} />
+                  
+                  {/* Catch-all fallback */}
+                  <Route path="*" element={<Navigate to="/" replace />} />
+                </Routes>
+              </React.Suspense>
             </BrowserRouter>
           </TenantProvider>
         </PeriodProvider>

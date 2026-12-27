@@ -21,6 +21,7 @@ import { resolveCbtCapabilities } from '../src/domains/cbt/cbtAccessUtils';
 import { createCbtQuestionBankRouter } from './cbtQuestionBankApi';
 import { createCbtRuntimeRouter } from './cbtRuntimeApi';
 import { createCbtAnalyticsRouter } from './cbtAnalyticsApi';
+import { getCachedSessionPackages, invalidateCbtCache } from './cbtCache';
 import type {
   CbtAuthMode,
   CbtCapabilities,
@@ -830,9 +831,16 @@ export function createCbtRouter(): Router {
       }
       clearFailedAttempts(tokenRateKey);
 
-      const [pkgRows] = await pool.query<RowDataPacket[]>(
-        `SELECT package_code, question_count FROM cbt_exam_packages WHERE tenant_id = ? AND session_id = ? ORDER BY package_code ASC`,
-        [cbtCookie.tenantId, sess.id]
+      const pkgRows = await getCachedSessionPackages(
+        cbtCookie.tenantId,
+        sess.id,
+        async () => {
+          const [rows] = await pool.query<RowDataPacket[]>(
+            `SELECT * FROM cbt_exam_packages WHERE tenant_id = ? AND session_id = ? ORDER BY package_code ASC`,
+            [cbtCookie.tenantId, sess.id]
+          );
+          return rows;
+        }
       );
       const pkgCodes = pkgRows.map((p) => String(p.package_code || 'A'));
       const assignedPackageCode = assignPackageCodeForStudent({
@@ -1648,6 +1656,8 @@ export function createCbtRouter(): Router {
         `SELECT * FROM cbt_exam_packages WHERE tenant_id = ? AND session_id = ? ORDER BY package_code ASC`,
         [ctx.tenantId, sessionId]
       );
+
+      invalidateCbtCache(ctx.tenantId);
 
       return res.json({
         success: true,
