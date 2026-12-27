@@ -29,12 +29,20 @@ import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
 import { ExamRoom, ExamSchedule } from '../../domains/academic/types';
 import CurriculumCbtControlPanel from '../../components/cbt/CurriculumCbtControlPanel';
 import type { CbtParticipantCredential } from '../../domains/cbt/cbtTypes';
+import {
+  extractRoomClassesLabel,
+  formatAcademicYearWords,
+  formatClockDot,
+  formatIndonesianDateParts,
+  numberToIndonesianWords,
+} from '../../domains/cbt/beritaAcaraUtils';
 
 const CbtQuestionBankStudio = React.lazy(() => import('../../components/cbt/CbtQuestionBankStudio'));
 const CbtAnalyticsAndGradingPanel = React.lazy(() => import('../../components/cbt/CbtAnalyticsAndGradingPanel'));
 
 type ExamPrintDocType =
   | 'berita_acara'
+  | 'daftar_hadir'
   | 'denah_ruangan'
   | 'label_meja'
   | 'jadwal_ruangan'
@@ -2633,6 +2641,8 @@ export function ExamPrintCenter({
     initialDocType || 'denah_ruangan'
   );
   const [roomFilter, setRoomFilter] = useState<string>(initialRoomId || '');
+  const [examEventTitle, setExamEventTitle] = useState<string>('Ujian Berbasis Komputer (CBT)');
+  const [includeAttendanceSheet, setIncludeAttendanceSheet] = useState<boolean>(false);
 
   useEffect(() => {
     if (initialRoomId !== undefined && initialRoomId !== null) setRoomFilter(initialRoomId);
@@ -2670,60 +2680,212 @@ export function ExamPrintCenter({
   };
 
   const filteredRooms = rooms.filter(r => (roomFilter ? r.id === roomFilter : true));
+  const availableScheduleDates: string[] = Array.from(
+    new Set<string>(schedules.map(s => String(s.date || '').trim()).filter(Boolean))
+  ).sort();
   const filteredSchedules = schedules.filter(s => {
     const matchDate = dateFilter ? s.date === dateFilter : true;
     const matchRoom = roomFilter ? s.roomId === roomFilter : true;
     return matchDate && matchRoom;
   });
 
+  const renderDaftarHadirPage = (schedule: ExamSchedule, room: ExamRoom | undefined, keyPrefix: string) => {
+    const studentsList = room?.students || [];
+    const dateParts = formatIndonesianDateParts(schedule.date);
+    const locationLabel = (letterhead.district || letterhead.city || '').trim();
+    return (
+      <div
+        key={`${keyPrefix}-${schedule.id}`}
+        className="print-page w-full max-w-4xl mx-auto bg-white p-8 mb-8 border border-gray-300 rounded-xl shadow-xs print:border-none print:shadow-none print:p-0 print:m-0"
+        style={{ pageBreakAfter: 'always' }}
+      >
+        <OfficialSchoolLetterhead letterhead={letterhead} compact className="mb-4" />
+        <div className="text-center mb-4">
+          <h1 className="font-black text-base uppercase tracking-wide">
+            DAFTAR HADIR PESERTA {(examEventTitle || 'UJIAN BERBASIS KOMPUTER (CBT)').toUpperCase()}
+          </h1>
+          <p className="text-xs text-gray-600 mt-0.5">{periodLabel}</p>
+        </div>
+
+        <div className="grid grid-cols-2 gap-x-8 gap-y-1.5 mb-5 text-xs font-semibold p-3 border border-black rounded-lg bg-gray-50">
+          <div className="flex"><span className="w-28 text-gray-600">Mata Pelajaran:</span> <strong className="text-black uppercase">{schedule.subject}</strong></div>
+          <div className="flex"><span className="w-28 text-gray-600">Hari / Tanggal:</span> <strong className="text-black">{dateParts.isValid ? `${dateParts.weekdayName}, ${dateParts.fullDateText}` : schedule.date}</strong></div>
+          <div className="flex"><span className="w-28 text-gray-600">Sesi &amp; Waktu:</span> <strong className="text-black">{schedule.sessionName ? `${schedule.sessionName} (${formatClockDot(schedule.startTime)} - ${formatClockDot(schedule.endTime)} WIB)` : `${formatClockDot(schedule.startTime)} - ${formatClockDot(schedule.endTime)} WIB`}</strong></div>
+          <div className="flex"><span className="w-28 text-gray-600">Ruangan:</span> <strong className="text-black uppercase">{schedule.roomName}</strong></div>
+          <div className="flex"><span className="w-28 text-gray-600">Guru Pengawas:</span> <strong className="text-black">{schedule.supervisorName || '...........................'}</strong></div>
+          <div className="flex"><span className="w-28 text-gray-600">Jumlah Peserta:</span> <strong className="text-black">{studentsList.length} Siswa</strong></div>
+        </div>
+
+        <table className="w-full border-collapse border border-black text-xs mb-5">
+          <thead>
+            <tr className="bg-gray-100">
+              <th className="border border-black p-2 w-10 text-center">No</th>
+              <th className="border border-black p-2 w-28 text-center">No. Peserta CBT</th>
+              <th className="border border-black p-2 text-left">Nama Peserta / NISN</th>
+              <th className="border border-black p-2 w-20 text-center">Kelas</th>
+              <th className="border border-black p-2 w-18 text-center">Meja</th>
+              <th className="border border-black p-2 w-44 text-center" colSpan={2}>Tanda Tangan Peserta</th>
+            </tr>
+          </thead>
+          <tbody>
+            {studentsList.length > 0 ? (
+              studentsList.map((st: any, i: number) => {
+                const seatNum = st.seatNumber || (i + 1);
+                const cred = cbtCredByStudentUid.get(String(st.uid || st.id || ''));
+                return (
+                  <tr key={st.uid || i}>
+                    <td className="border border-black p-1.5 text-center">{i + 1}</td>
+                    <td className="border border-black p-1.5 text-center font-mono text-[11px] font-semibold">
+                      {cred?.participantNumber || '-'}
+                    </td>
+                    <td className="border border-black p-1.5">
+                      <span className="font-bold">{st.name}</span>
+                      {st.nisn && <span className="block text-[10px] text-gray-500 font-mono">{st.nisn}</span>}
+                    </td>
+                    <td className="border border-black p-1.5 text-center font-semibold">{st.className}</td>
+                    <td className="border border-black p-1.5 text-center font-bold">#{String(seatNum).padStart(2, '0')}</td>
+                    <td className="border border-black p-1.5 h-9 w-22 align-top">
+                      {i % 2 === 0 ? <span className="text-[10px]">{i + 1}.</span> : null}
+                    </td>
+                    <td className="border border-black p-1.5 h-9 w-22 align-top">
+                      {i % 2 !== 0 ? <span className="text-[10px]">{i + 1}.</span> : null}
+                    </td>
+                  </tr>
+                );
+              })
+            ) : (
+              <tr>
+                <td colSpan={7} className="border border-black p-4 text-center text-gray-500">
+                  Tidak ada peserta pada ruangan ini.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+
+        <div className="grid grid-cols-3 gap-3 mb-6 border border-black p-2.5 text-xs">
+          <div>Jumlah Peserta Seharusnya: <strong>{studentsList.length}</strong> orang</div>
+          <div>Jumlah Hadir: <strong>............</strong> orang</div>
+          <div>Jumlah Tidak Hadir: <strong>............</strong> orang</div>
+        </div>
+
+        <div className="flex justify-between text-xs pt-2 px-4">
+          <div className="text-center">
+            <p className="mb-14">Mengetahui,<br />Proktor / Panitia Ujian CBT</p>
+            <p className="font-bold underline">( _________________________ )</p>
+          </div>
+          <div className="text-center">
+            <p className="mb-14">
+              {locationLabel ? `${locationLabel}, ` : ''}{dateParts.fullDateText}<br />Pengawas Ruang
+            </p>
+            <p className="font-bold underline">{schedule.supervisorName || '( _________________________ )'}</p>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-6" id="exam-print-center">
       {/* Control Panel (Hidden on Print) */}
-      <div className="bg-white p-5 rounded-2xl border border-gray-200 shadow-sm flex flex-col md:flex-row items-end justify-between gap-4 print:hidden">
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 flex-1 w-full">
-          <div>
-            <label className="text-xs font-bold text-gray-700 block mb-1.5 uppercase tracking-wider">
-              Pilih Jenis Dokumen Cetak
-            </label>
-            <select
-              value={docType}
-              onChange={e => setDocType(e.target.value as any)}
-              className="w-full border border-gray-300 rounded-xl px-3.5 py-2.5 text-sm font-semibold bg-white outline-none focus:ring-2 focus:ring-blue-500"
-            >
-              <option value="denah_ruangan">📄 Denah Tempat Duduk Ruangan (A4)</option>
-              <option value="jadwal_ruangan">📅 Jadwal Ujian Ruangan (Ditempel di Pintu / Dinding)</option>
-              <option value="label_meja">🏷️ Label Meja / Nomor Meja &amp; Nomor Peserta</option>
-              <option value="kartu_peserta">🪪 Kartu Peserta Ujian CBT (Foto + Nomor Peserta + Password)</option>
-              <option value="kartu_proktor">🛡️ Kartu Tugas Pengawas / Proktor Ruang</option>
-              <option value="berita_acara">📋 Berita Acara &amp; Daftar Hadir Peserta</option>
-            </select>
+      <div className="bg-white p-5 rounded-2xl border border-gray-200 shadow-sm space-y-4 print:hidden">
+        <div className="flex flex-col md:flex-row items-end justify-between gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 flex-1 w-full">
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1.5 uppercase tracking-wider">
+                Pilih Jenis Dokumen Cetak
+              </label>
+              <select
+                value={docType}
+                onChange={e => setDocType(e.target.value as any)}
+                className="w-full border border-gray-300 rounded-xl px-3.5 py-2.5 text-sm font-semibold bg-white outline-none focus:ring-2 focus:ring-blue-500"
+              >
+                <option value="denah_ruangan">📄 Denah Tempat Duduk Ruangan (A4)</option>
+                <option value="jadwal_ruangan">📅 Jadwal Ujian Ruangan (Ditempel di Pintu / Dinding)</option>
+                <option value="label_meja">🏷️ Label Meja / Nomor Meja &amp; Nomor Peserta</option>
+                <option value="kartu_peserta">🪪 Kartu Peserta Ujian CBT (Foto + Nomor Peserta + Password)</option>
+                <option value="kartu_proktor">🛡️ Kartu Tugas Pengawas / Proktor Ruang</option>
+                <option value="berita_acara">📋 Berita Acara Penyelenggaraan Ujian CBT (Resmi)</option>
+                <option value="daftar_hadir">✍️ Daftar Hadir &amp; Tanda Tangan Peserta</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1.5 uppercase tracking-wider">
+                Pilih Ruangan
+              </label>
+              <select
+                value={roomFilter}
+                onChange={e => setRoomFilter(e.target.value)}
+                className="w-full border border-gray-300 rounded-xl px-3.5 py-2.5 text-sm font-medium bg-white outline-none focus:ring-2 focus:ring-blue-500"
+              >
+                <option value="">-- Semua Ruangan ({rooms.length}) --</option>
+                {rooms.map(r => (
+                  <option key={r.id} value={r.id}>
+                    {r.name} ({r.capacity} Siswa - {r.format})
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
-          <div>
-            <label className="text-xs font-bold text-gray-700 block mb-1.5 uppercase tracking-wider">
-              Pilih Ruangan
-            </label>
-            <select
-              value={roomFilter}
-              onChange={e => setRoomFilter(e.target.value)}
-              className="w-full border border-gray-300 rounded-xl px-3.5 py-2.5 text-sm font-medium bg-white outline-none focus:ring-2 focus:ring-blue-500"
-            >
-              <option value="">-- Semua Ruangan ({rooms.length}) --</option>
-              {rooms.map(r => (
-                <option key={r.id} value={r.id}>
-                  {r.name} ({r.capacity} Siswa - {r.format})
-                </option>
-              ))}
-            </select>
-          </div>
+          <button
+            onClick={handlePrint}
+            className="w-full md:w-auto px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold shadow-sm flex items-center justify-center gap-2 h-[42px]"
+          >
+            <Printer className="w-4 h-4" /> Cetak Dokumen (PDF/Printer)
+          </button>
         </div>
 
-        <button
-          onClick={handlePrint}
-          className="w-full md:w-auto px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold shadow-sm flex items-center justify-center gap-2 h-[42px]"
-        >
-          <Printer className="w-4 h-4" /> Cetak Dokumen (PDF/Printer)
-        </button>
+        {(docType === 'berita_acara' || docType === 'daftar_hadir') && (
+          <div className="pt-3 border-t border-gray-100 grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
+            <div className="md:col-span-1">
+              <label className="text-xs font-bold text-gray-700 block mb-1.5 uppercase tracking-wider">
+                Nama Kegiatan Ujian (Judul Dokumen)
+              </label>
+              <input
+                type="text"
+                value={examEventTitle}
+                onChange={e => setExamEventTitle(e.target.value)}
+                placeholder="Mis. Asesmen Sumatif Akhir Semester (ASAS) CBT"
+                className="w-full border border-gray-300 rounded-xl px-3.5 py-2 text-sm bg-white outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1.5 uppercase tracking-wider">
+                Filter Tanggal Ujian
+              </label>
+              <select
+                value={dateFilter}
+                onChange={e => setDateFilter(e.target.value)}
+                className="w-full border border-gray-300 rounded-xl px-3.5 py-2 text-sm bg-white outline-none focus:ring-2 focus:ring-blue-500"
+              >
+                <option value="">-- Semua Tanggal ({availableScheduleDates.length}) --</option>
+                {availableScheduleDates.map(dt => {
+                  const p = formatIndonesianDateParts(dt);
+                  return (
+                    <option key={dt} value={dt}>
+                      {p.isValid ? `${p.weekdayName}, ${p.fullDateText}` : dt}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+
+            {docType === 'berita_acara' && (
+              <label className="flex items-center gap-2.5 px-3.5 py-2 rounded-xl border border-gray-200 bg-gray-50 cursor-pointer text-xs font-semibold text-gray-700 h-[38px]">
+                <input
+                  type="checkbox"
+                  checked={includeAttendanceSheet}
+                  onChange={e => setIncludeAttendanceSheet(e.target.checked)}
+                  className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                />
+                <span>Lampirkan Daftar Hadir (Halaman 2)</span>
+              </label>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Printable Preview Area */}
@@ -3011,91 +3173,196 @@ export function ExamPrintCenter({
           )
         )}
 
-        {/* 4. BERITA ACARA & DAFTAR HADIR PER SESI / MAPEL */}
+        {/* 4A. BERITA ACARA PENYELENGGARAAN UJIAN CBT (FORMAT RESMI SEKOLAH) */}
         {docType === 'berita_acara' && (
           filteredSchedules.length === 0 ? (
             <p className="text-center text-gray-500 py-12">Belum ada jadwal pelaksanaan ujian yang sesuai filter.</p>
           ) : (
             filteredSchedules.map(schedule => {
               const room = rooms.find(r => r.id === schedule.roomId);
+              const totalExpected = room?.students?.length || 0;
+              const expectedWords = numberToIndonesianWords(totalExpected);
+              const academicYearDisplay = (schedule.academicYear || viewingYear?.name || '').trim() || `${new Date().getFullYear()}/${new Date().getFullYear() + 1}`;
+              const academicYearWords = formatAcademicYearWords(academicYearDisplay);
+              const dateParts = formatIndonesianDateParts(schedule.date);
+              const classesLabel = extractRoomClassesLabel(room, schedule);
+              const eventTitleText = (examEventTitle || 'Ujian Berbasis Komputer (CBT)').trim();
+              const locationLabel = (letterhead.district || letterhead.city || '').trim() || '........................';
+              const startClock = formatClockDot(schedule.startTime);
+              const endClock = formatClockDot(schedule.endTime);
+
               return (
-                <div
-                  key={schedule.id}
-                  className="print-page w-full max-w-4xl mx-auto bg-white p-8 mb-8 border border-gray-300 rounded-xl shadow-xs print:border-none print:shadow-none print:p-0 print:m-0"
-                  style={{ pageBreakAfter: 'always' }}
-                >
-                  <OfficialSchoolLetterhead letterhead={letterhead} compact className="mb-4" />
-                  <div className="text-center mb-5">
-                    <h1 className="font-black text-lg uppercase">BERITA ACARA &amp; DAFTAR HADIR UJIAN</h1>
-                    <p className="text-xs text-gray-600">{periodLabel}</p>
-                  </div>
+                <React.Fragment key={schedule.id}>
+                  <div
+                    className="print-page w-full max-w-4xl mx-auto bg-white p-10 mb-8 border border-gray-300 rounded-xl shadow-xs print:border-none print:shadow-none print:p-0 print:m-0 text-black"
+                    style={{
+                      pageBreakAfter: 'always',
+                      fontFamily: "'Times New Roman', Georgia, serif",
+                    }}
+                  >
+                    <OfficialSchoolLetterhead letterhead={letterhead} compact className="mb-5" />
 
-                  <div className="grid grid-cols-2 gap-x-8 gap-y-2 mb-6 text-xs font-semibold p-3 border border-black rounded-lg bg-gray-50">
-                    <div className="flex"><span className="w-28 text-gray-600">Mata Pelajaran:</span> <strong className="text-black uppercase">{schedule.subject}</strong></div>
-                    <div className="flex"><span className="w-28 text-gray-600">Tanggal Ujian:</span> <strong className="text-black">{schedule.date}</strong></div>
-                    <div className="flex"><span className="w-28 text-gray-600">Sesi & Waktu:</span> <strong className="text-black">{schedule.sessionName ? `${schedule.sessionName} (${schedule.startTime} - ${schedule.endTime})` : `${schedule.startTime} - ${schedule.endTime}`}</strong></div>
-                    <div className="flex"><span className="w-28 text-gray-600">Ruangan:</span> <strong className="text-black uppercase">{schedule.roomName}</strong></div>
-                    <div className="flex"><span className="w-28 text-gray-600">Guru Pengawas:</span> <strong className="text-black">{schedule.supervisorName}</strong></div>
-                    <div className="flex"><span className="w-28 text-gray-600">Jumlah Peserta:</span> <strong className="text-black">{room?.students?.length || 0} Siswa</strong></div>
-                  </div>
-
-                  <table className="w-full border-collapse border border-black text-xs mb-6">
-                    <thead>
-                      <tr className="bg-gray-100">
-                        <th className="border border-black p-2 w-10 text-center">No</th>
-                        <th className="border border-black p-2 text-left">Nama Peserta</th>
-                        <th className="border border-black p-2 w-24 text-center">Kelas</th>
-                        <th className="border border-black p-2 w-24 text-center">Nomor Meja</th>
-                        <th className="border border-black p-2 w-44" colSpan={2}>Tanda Tangan Peserta</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {room?.students?.map((st: any, i: number) => {
-                        const seatNum = st.seatNumber || (i + 1);
-                        return (
-                          <tr key={st.uid || i}>
-                            <td className="border border-black p-2 text-center">{i + 1}</td>
-                            <td className="border border-black p-2">
-                              <span className="font-bold">{st.name}</span>
-                              <span className="block text-[10px] text-gray-500 font-mono">{st.nisn}</span>
-                            </td>
-                            <td className="border border-black p-2 text-center font-semibold">{st.className}</td>
-                            <td className="border border-black p-2 text-center font-bold">Meja #{seatNum}</td>
-                            <td className="border border-black p-2 h-10 w-22">
-                              {i % 2 === 0 ? <span className="text-[10px]">{i + 1}. .........</span> : null}
-                            </td>
-                            <td className="border border-black p-2 h-10 w-22">
-                              {i % 2 !== 0 ? <span className="text-[10px]">{i + 1}. .........</span> : null}
-                            </td>
-                          </tr>
-                        );
-                      }) || (
-                        <tr>
-                          <td colSpan={6} className="border border-black p-4 text-center text-gray-500">
-                            Tidak ada peserta pada ruangan ini.
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-
-                  <div className="mb-6 border border-black p-3 text-xs">
-                    <p className="font-bold mb-1">Catatan Pelaksanaan Ujian (Kejadian Penting):</p>
-                    <p className="text-gray-400 italic">.....................................................................................................................................................................................</p>
-                  </div>
-
-                  <div className="flex justify-between text-xs pt-4">
-                    <div className="text-center">
-                      <p className="mb-14">Panitia Pelaksana Ujian</p>
-                      <p className="font-bold underline">( _________________________ )</p>
+                    {/* Formal Centered Title */}
+                    <div className="text-center mb-6 leading-snug">
+                      <h1 className="font-bold text-[15px] uppercase tracking-wide">BERITA ACARA</h1>
+                      <h2 className="font-bold text-[14px] uppercase tracking-wide">
+                        PENYELENGGARAAN {eventTitleText.toUpperCase()}
+                      </h2>
+                      <p className="font-bold text-[13px] uppercase">
+                        TAHUN PELAJARAN {academicYearDisplay}
+                        {viewingSemester?.name ? ` — SEMESTER ${viewingSemester.name.toUpperCase()}` : ''}
+                      </p>
                     </div>
-                    <div className="text-center">
-                      <p className="mb-14">Pengawas Ruang</p>
-                      <p className="font-bold underline">{schedule.supervisorName}</p>
+
+                    {/* Opening Formal Narrative Paragraph */}
+                    <p className="text-[13px] leading-[1.9] text-justify mb-4">
+                      Pada hari ini <strong className="font-bold">{dateParts.weekdayName}</strong> tanggal{' '}
+                      <strong className="font-bold">{dateParts.dayNumber}</strong> bulan{' '}
+                      <strong className="font-bold">{dateParts.monthName}</strong> tahun{' '}
+                      <strong className="font-bold">{dateParts.yearWords}</strong> telah diselenggarakan{' '}
+                      <strong className="font-bold">{eventTitleText}</strong> Tahun Pelajaran{' '}
+                      <strong className="font-bold">{academicYearWords}</strong>, Mata Pelajaran{' '}
+                      <strong className="font-bold">{schedule.subject || '........................................'}</strong>,{' '}
+                      kelas <strong className="font-bold">{classesLabel}</strong>, dilaksanakan dari pukul{' '}
+                      <strong className="font-bold">{startClock}</strong> sampai dengan pukul{' '}
+                      <strong className="font-bold">{endClock}</strong> WIB di ruang{' '}
+                      <strong className="font-bold">{schedule.roomName || room?.name || '......................'}</strong>.
+                    </p>
+
+                    {/* Participant Attendance Summary Block */}
+                    <div className="text-[13px] leading-[1.9] mb-4 space-y-1">
+                      <div className="grid grid-cols-[210px_14px_1fr] items-baseline">
+                        <span>Jumlah Peserta seharusnya</span>
+                        <span>:</span>
+                        <span>
+                          <strong className="font-bold">{totalExpected}</strong> ({' '}
+                          <span className="italic">{expectedWords}</span> ) orang
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-[210px_14px_1fr] items-baseline">
+                        <span>Yang hadir</span>
+                        <span>:</span>
+                        <span>
+                          ................ ( ........................................................ ) orang
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-[210px_14px_1fr] items-baseline">
+                        <span>Yang tidak hadir</span>
+                        <span>:</span>
+                        <span>
+                          ................ ( .......................................... ) orang, yakni nomor peserta :
+                        </span>
+                      </div>
+                      <div className="pt-1 space-y-3">
+                        <div className="border-b border-dotted border-black h-5 w-full" />
+                        <div className="border-b border-dotted border-black h-5 w-full" />
+                      </div>
+                    </div>
+
+                    {/* CBT-Adapted Operational Verification Block (replaces paper envelope opening) */}
+                    <p className="text-[13px] leading-[1.85] text-justify mb-3">
+                      Sesi ujian telah dibuka secara resmi melalui sistem{' '}
+                      <strong className="font-bold">Portal Ujian Berbasis Komputer (CBT)</strong> sekolah dengan
+                      menerbitkan <strong className="font-bold">Token Akses Sesi</strong> yang disaksikan oleh para
+                      peserta. Distribusi soal digital menggunakan sebanyak{' '}
+                      <strong>..........</strong> paket soal (<em>Paket A / B / C</em>) yang terverifikasi pada sistem
+                      CBT. Sebelum ujian dimulai, kesiapan server, koneksi jaringan, kartu/akun login peserta, serta
+                      perangkat ujian telah diperiksa dan dinyatakan dalam keadaan baik/siap digunakan.
+                    </p>
+
+                    <div className="text-[12.5px] leading-[1.8] mb-4 pl-1">
+                      <p className="font-bold mb-1">Rincian Pelaksanaan Teknis CBT Ruang Ujian:</p>
+                      <div className="grid grid-cols-[310px_14px_1fr] items-baseline">
+                        <span>1. Kondisi server &amp; jaringan selama sesi</span>
+                        <span>:</span>
+                        <span>[ &nbsp; ] Normal / Lancar &nbsp;&nbsp;&nbsp; [ &nbsp; ] Kendala Teknis</span>
+                      </div>
+                      <div className="grid grid-cols-[310px_14px_1fr] items-baseline">
+                        <span>2. Peserta berhasil masuk (login) sistem CBT</span>
+                        <span>:</span>
+                        <span>................ orang</span>
+                      </div>
+                      <div className="grid grid-cols-[310px_14px_1fr] items-baseline">
+                        <span>3. Peserta dilakukan reset login / ganti perangkat</span>
+                        <span>:</span>
+                        <span>................ orang</span>
+                      </div>
+                      <div className="grid grid-cols-[310px_14px_1fr] items-baseline">
+                        <span>4. Peserta terkunci otomatis (auto-lock) / buka kunci</span>
+                        <span>:</span>
+                        <span>................ orang</span>
+                      </div>
+                      <div className="grid grid-cols-[310px_14px_1fr] items-baseline">
+                        <span>5. Peserta berhasil mengumpulkan (submit) jawaban</span>
+                        <span>:</span>
+                        <span>................ orang</span>
+                      </div>
+                    </div>
+
+                    {/* Notes during execution */}
+                    <div className="text-[13px] leading-[1.85] mb-4">
+                      <p>
+                        Catatan selama pelaksanaan {eventTitleText} (kendala teknis, pelanggaran tata tertib, peserta
+                        susulan, dll.) :
+                      </p>
+                      <div className="pt-1 space-y-3">
+                        <div className="border-b border-dotted border-black h-5 w-full" />
+                        <div className="border-b border-dotted border-black h-5 w-full" />
+                        <div className="border-b border-dotted border-black h-5 w-full" />
+                      </div>
+                    </div>
+
+                    {/* Formal Closing Line */}
+                    <p className="text-[13px] leading-[1.85] mb-8">
+                      Seluruh jawaban peserta telah terekam dan tersimpan secara digital pada server CBT sekolah.
+                      Berita acara ini dibuat dengan sesungguhnya untuk dapat dipergunakan sebagaimana mestinya.
+                    </p>
+
+                    {/* Official Signatures */}
+                    <div className="grid grid-cols-2 gap-8 text-[13px] pt-2 px-4">
+                      <div className="text-center">
+                        <p className="leading-snug mb-16">
+                          Mengetahui,
+                          <br />
+                          PROKTOR / PANITIA UJIAN CBT
+                        </p>
+                        <p className="font-bold">( ................................................ )</p>
+                        <p className="text-left inline-block mt-0.5 text-[12px]">
+                          NIP / NIY : ........................................
+                        </p>
+                      </div>
+
+                      <div className="text-center">
+                        <p className="leading-snug mb-16">
+                          {locationLabel}, {dateParts.fullDateText}
+                          <br />
+                          PENGAWAS RUANG
+                        </p>
+                        <p className="font-bold">
+                          ( {schedule.supervisorName || '................................................'} )
+                        </p>
+                        <p className="text-left inline-block mt-0.5 text-[12px]">
+                          NIP / NIY : ........................................
+                        </p>
+                      </div>
                     </div>
                   </div>
-                </div>
+
+                  {includeAttendanceSheet && renderDaftarHadirPage(schedule, room, 'lampiran-dh')}
+                </React.Fragment>
               );
+            })
+          )
+        )}
+
+        {/* 4B. DAFTAR HADIR & TANDA TANGAN PESERTA PER SESI / MAPEL */}
+        {docType === 'daftar_hadir' && (
+          filteredSchedules.length === 0 ? (
+            <p className="text-center text-gray-500 py-12">Belum ada jadwal pelaksanaan ujian yang sesuai filter.</p>
+          ) : (
+            filteredSchedules.map(schedule => {
+              const room = rooms.find(r => r.id === schedule.roomId);
+              return renderDaftarHadirPage(schedule, room, 'dh');
             })
           )
         )}
