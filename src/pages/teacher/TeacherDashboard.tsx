@@ -21,6 +21,7 @@ import TeacherLmsPanel from './TeacherLmsPanel';
 import TeacherLegalDocsPanel from './TeacherLegalDocsPanel';
 import TeacherStudentEngagementPanel from '../../components/teacher/TeacherStudentEngagementPanel';
 import TeacherPersonalAiButton from '../../components/teacher/TeacherPersonalAiModal';
+import TeacherSelfPerformanceCard from '../../components/teacher/TeacherSelfPerformanceCard';
 import { exportToCSV } from '../../lib/exportUtils';
 import {
   groupConsecutiveScheduleSessions,
@@ -77,6 +78,7 @@ import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
 
 export default function TeacherDashboard() {
   const { profile } = useAuth();
+  const { activeTenant } = useTenant();
   const { isVirtualMode, vSchedules } = useVirtualMode();
   const [activeTab, setActiveTab] = useState('absensi');
   const [frozen, setFrozen] = useState(false);
@@ -137,6 +139,8 @@ export default function TeacherDashboard() {
       <SchoolNotReadyBanner roleLabel="Guru" />
 
       <TeacherTodaySummary profile={profile} frozen={frozen} onNavigateTab={setActiveTab} />
+
+      <TeacherSelfPerformanceCard tenantId={activeTenant?.id} onNavigateTab={setActiveTab} />
 
       <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
         <div className="border-b border-gray-200">

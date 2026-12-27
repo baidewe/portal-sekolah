@@ -20,6 +20,7 @@ import SupervisorDashboardTab from './supervision/SupervisorDashboardTab';
 import LegalDocumentsConsole from '../../components/legal/LegalDocumentsConsole';
 import SetupChecklistWidget from '../../components/onboarding/SetupChecklistWidget';
 import PrincipalExecutiveHealthCard from '../../components/academic/PrincipalExecutiveHealthCard';
+import PrincipalTeacherPerformancePanel from '../../components/academic/PrincipalTeacherPerformancePanel';
 
 interface AnnouncementItem {
   id: string;
@@ -48,7 +49,7 @@ export default function AdminDashboard() {
   const { profile, activeRole, hasPermission } = useAuth();
   const hasModule = (code: string) =>
     !entitlement?.activeModules || entitlement.activeModules.includes(code);
-  const [activeTab, setActiveTab] = useState<'overview' | 'admission' | 'website' | 'supervision' | 'legal'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'performance' | 'admission' | 'website' | 'supervision' | 'legal'>('overview');
   const [announcements, setAnnouncements] = useState<AnnouncementItem[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [newAnnouncement, setNewAnnouncement] = useState('');
@@ -372,6 +373,12 @@ export default function AdminDashboard() {
           >
             Overview
           </button>
+          <button
+            onClick={() => setActiveTab('performance')}
+            className={`px-6 py-4 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap flex items-center gap-1.5 ${activeTab === 'performance' ? 'border-blue-600 text-blue-700' : 'border-transparent text-gray-500 hover:text-gray-700 hover:bg-gray-50'}`}
+          >
+            <span>Rapor Kinerja Guru</span>
+          </button>
           {hasModule('supervision') && (
           <button 
             onClick={() => setActiveTab('supervision')}
@@ -409,10 +416,16 @@ export default function AdminDashboard() {
       <SetupChecklistWidget
         currentRole="admin"
         onNavigateTab={(tab) => setActiveTab(tab as any)}
-        supportedTabs={['overview', 'supervision', 'legal', 'admission', 'website']}
+        supportedTabs={['overview', 'performance', 'supervision', 'legal', 'admission', 'website']}
       />
 
-      {activeTab === 'website' ? (
+      {activeTab === 'performance' ? (
+        <PrincipalTeacherPerformancePanel
+          tenantId={activeTenant?.id}
+          monthYm={selectedAttendanceMonth}
+          onMonthChange={setSelectedAttendanceMonth}
+        />
+      ) : activeTab === 'website' ? (
         <WebsiteAdminPanel />
       ) : activeTab === 'admission' ? (
         <AdmissionAdminPanel />
