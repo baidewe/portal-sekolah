@@ -76,6 +76,8 @@ import { HybridGeminiBelajarIdModal } from '../../components/academic/HybridGemi
 import { loadSchoolLetterhead } from '../../domains/legal/legalDocumentService';
 import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
 
+const CbtQuestionBankStudio = React.lazy(() => import('../../components/cbt/CbtQuestionBankStudio'));
+
 export default function TeacherDashboard() {
   const { profile } = useAuth();
   const { activeTenant } = useTenant();
@@ -118,6 +120,7 @@ export default function TeacherDashboard() {
     { id: 'promes', label: 'Prota & Promes', icon: <BookOpen className="w-5 h-5" /> },
     { id: 'materi', label: 'RPP & LKPD', icon: <FileText className="w-5 h-5" /> },
     { id: 'lms', label: 'Kelas Digital (LMS)', icon: <CheckSquare className="w-5 h-5" /> },
+    { id: 'cbt_bank', label: 'Bank Soal CBT', icon: <BookOpen className="w-5 h-5 text-indigo-600" /> },
     { id: 'nilai', label: 'Input Nilai', icon: <Award className="w-5 h-5" /> },
     { id: 'supervisi', label: 'Supervisi Admin', icon: <CheckCircle className="w-5 h-5" /> },
     { id: 'legal', label: 'Berkas Legal', icon: <ShieldCheck className="w-5 h-5" /> },
@@ -170,6 +173,17 @@ export default function TeacherDashboard() {
           {activeTab === 'promes' && <ProtaPromesPanel />}
           {activeTab === 'materi' && <MateriPanel profile={profile} frozen={frozen} />}
           {activeTab === 'lms' && <TeacherLmsPanel profile={profile} frozen={frozen} />}
+          {activeTab === 'cbt_bank' && (
+            <React.Suspense
+              fallback={
+                <div className="py-12 text-center text-sm text-gray-500">
+                  Memuat Studio Bank Soal CBT...
+                </div>
+              }
+            >
+              <CbtQuestionBankStudio mode="teacher" />
+            </React.Suspense>
+          )}
           {activeTab === 'nilai' && <NilaiPanel profile={profile} frozen={frozen} />}
           {activeTab === 'supervisi' && <SupervisiAdministrasiPanel />}
           {activeTab === 'legal' && <TeacherLegalDocsPanel profile={profile} />}

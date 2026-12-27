@@ -30,6 +30,8 @@ import { ExamRoom, ExamSchedule } from '../../domains/academic/types';
 import CurriculumCbtControlPanel from '../../components/cbt/CurriculumCbtControlPanel';
 import type { CbtParticipantCredential } from '../../domains/cbt/cbtTypes';
 
+const CbtQuestionBankStudio = React.lazy(() => import('../../components/cbt/CbtQuestionBankStudio'));
+
 type ExamPrintDocType =
   | 'berita_acara'
   | 'denah_ruangan'
@@ -50,14 +52,14 @@ export default function ExamManagementPanel({
   accessMode?: 'full' | 'committee' | 'operator';
 }) {
   const isOperatorOnly = accessMode === 'operator';
-  const [activeSubTab, setActiveSubTab] = useState<'rooms' | 'schedules' | 'cbt' | 'print'>(
+  const [activeSubTab, setActiveSubTab] = useState<'rooms' | 'schedules' | 'cbt' | 'bank' | 'print'>(
     isOperatorOnly ? 'cbt' : 'rooms'
   );
   const [initialPrintRoomId, setInitialPrintRoomId] = useState<string | null>(null);
   const [initialPrintDocType, setInitialPrintDocType] = useState<ExamPrintDocType>('denah_ruangan');
 
   useEffect(() => {
-    if (isOperatorOnly && (activeSubTab === 'rooms' || activeSubTab === 'schedules')) {
+    if (isOperatorOnly && (activeSubTab === 'rooms' || activeSubTab === 'schedules' || activeSubTab === 'bank')) {
       setActiveSubTab('cbt');
     }
   }, [isOperatorOnly, activeSubTab]);
@@ -112,6 +114,20 @@ export default function ExamManagementPanel({
           <Sparkles className="w-4 h-4" />
           CBT &amp; Token Ujian
         </button>
+        {!isOperatorOnly && (
+        <button 
+          id="tab-bank-btn"
+          onClick={() => setActiveSubTab('bank')} 
+          className={`flex-1 md:flex-none px-5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 flex items-center justify-center gap-2 whitespace-nowrap ${
+            activeSubTab === 'bank' 
+              ? 'bg-indigo-600 text-white shadow-sm' 
+              : 'text-gray-600 hover:bg-gray-100'
+          }`}
+        >
+          <Layers className="w-4 h-4" />
+          Bank Soal &amp; Paket
+        </button>
+        )}
         <button 
           id="tab-print-btn"
           onClick={() => setActiveSubTab('print')} 
@@ -143,6 +159,17 @@ export default function ExamManagementPanel({
         <CurriculumCbtControlPanel
           onQuickPrintCards={(docType, roomId) => handleQuickPrint(roomId || '', docType)}
         />
+      )}
+      {!isOperatorOnly && activeSubTab === 'bank' && (
+        <React.Suspense
+          fallback={
+            <div className="py-12 text-center text-sm text-gray-500">
+              Memuat Studio Bank Soal &amp; Multi-Paket CBT...
+            </div>
+          }
+        >
+          <CbtQuestionBankStudio mode="committee" />
+        </React.Suspense>
       )}
       {activeSubTab === 'print' && (
         <ExamPrintCenter 

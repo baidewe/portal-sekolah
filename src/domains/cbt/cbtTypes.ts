@@ -49,6 +49,170 @@ export interface CbtCapabilities {
   effectiveExamRoleLabel: string;
 }
 
+export interface CbtOptionItem {
+  id: string; // 'A', 'B', 'C', 'D', 'E'
+  text: string;
+  images?: string[];
+}
+
+export interface CbtStatementItem {
+  id: string;
+  statement: string;
+  images?: string[];
+}
+
+export interface CbtMatchingItem {
+  id: string;
+  text: string;
+  images?: string[];
+}
+
+export interface CbtQuestionTableData {
+  title?: string;
+  headers: string[];
+  rows: string[][];
+  caption?: string;
+}
+
+export interface CbtQuestionContent {
+  stimulusTitle?: string;
+  stimulusText?: string;
+  stimulusImages?: string[];
+  stimulusSource?: string;
+  stimulusTable?: CbtQuestionTableData;
+  stimulusHighlightBox?: string;
+  questionText: string;
+  questionImages?: string[];
+  instructionText?: string;
+  options?: CbtOptionItem[];
+  statements?: CbtStatementItem[];
+  trueLabel?: string;
+  falseLabel?: string;
+  premises?: CbtMatchingItem[];
+  responses?: CbtMatchingItem[];
+  placeholder?: string;
+  explanation?: string;
+}
+
+export interface CbtAnswerKey {
+  correctOptionId?: string; // pg
+  correctOptionIds?: string[]; // pgk (All-or-Nothing)
+  statementAnswers?: Record<string, 'Benar' | 'Salah'>; // bs
+  correctPairs?: Record<string, string>; // matching: premiseId -> responseId
+  acceptedShortAnswers?: string[]; // short (case-insensitive)
+  essayRubric?: string; // essay
+  essaySampleAnswer?: string; // essay
+}
+
+export interface CbtQuestionBankItem {
+  id: string;
+  tenantId: string;
+  itemCode: string;
+  version: number;
+  parentItemId?: string | null;
+  subject: string;
+  phase: string;
+  classLevel: string;
+  tpId?: string | null;
+  tpText?: string | null;
+  questionType: CbtQuestionType;
+  cognitiveLevel: CbtCognitiveLevel;
+  stimulusGroupId?: string | null;
+  content: CbtQuestionContent;
+  answerKey: CbtAnswerKey;
+  defaultWeight: number;
+  curationStatus: CbtCurationStatus;
+  usageCount: number;
+  lastUsedAt?: number | null;
+  createdBy: string;
+  createdByName?: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CbtPackageItemDetail {
+  packageItemId: string;
+  packageId: string;
+  questionId: string;
+  orderIndex: number;
+  weightOverride?: number | null;
+  effectiveWeight: number;
+  question: CbtQuestionBankItem;
+}
+
+export interface CbtPackageEquivalenceReport {
+  overallStatus: 'VALID' | 'MISMATCH';
+  referenceWeight: number;
+  warnings: string[];
+  packages: Array<{
+    packageId: string;
+    packageCode: string;
+    title: string;
+    questionCount: number;
+    totalWeight: number;
+    weightMatchesReference: boolean;
+    lotsCount: number;
+    motsCount: number;
+    hotsCount: number;
+    tpCount: number;
+    cooldownItemCount: number;
+  }>;
+}
+
+export const CBT_QUESTION_TYPE_META: Record<
+  CbtQuestionType,
+  { code: string; label: string; shortLabel: string; badgeClass: string }
+> = {
+  pg: {
+    code: '[PG]',
+    label: 'Pilihan Ganda Tunggal',
+    shortLabel: 'PG',
+    badgeClass: 'bg-blue-50 text-blue-700 border-blue-200',
+  },
+  pgk: {
+    code: '[PGK]',
+    label: 'Pilihan Ganda Kompleks (All-or-Nothing)',
+    shortLabel: 'PGK',
+    badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+  },
+  bs: {
+    code: '[BS]',
+    label: 'Benar / Salah Majemuk',
+    shortLabel: 'Benar/Salah',
+    badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  },
+  matching: {
+    code: '[JODOH]',
+    label: 'Menjodohkan',
+    shortLabel: 'Menjodohkan',
+    badgeClass: 'bg-purple-50 text-purple-700 border-purple-200',
+  },
+  short: {
+    code: '[ISIAN]',
+    label: 'Isian Singkat / Numerik',
+    shortLabel: 'Isian Singkat',
+    badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+  },
+  essay: {
+    code: '[ESAI]',
+    label: 'Uraian / Esai',
+    shortLabel: 'Esai',
+    badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
+  },
+};
+
+export const CBT_CURATION_STATUS_META: Record<
+  CbtCurationStatus,
+  { label: string; badgeClass: string }
+> = {
+  DRAFT: { label: 'Draft', badgeClass: 'bg-gray-100 text-gray-700 border-gray-200' },
+  SIAP_UJI: { label: 'Siap Uji', badgeClass: 'bg-blue-50 text-blue-700 border-blue-200' },
+  SOAL_EMAS: { label: 'Soal Emas', badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-300' },
+  PERLU_REVISI: { label: 'Perlu Revisi', badgeClass: 'bg-amber-50 text-amber-800 border-amber-200' },
+  GUGUR: { label: 'Anomali / Gugur', badgeClass: 'bg-rose-50 text-rose-700 border-rose-200' },
+  COOLDOWN: { label: 'Cooldown', badgeClass: 'bg-slate-100 text-slate-600 border-slate-300' },
+};
+
 export interface CbtParticipantCredential {
   id: string;
   tenantId: string;

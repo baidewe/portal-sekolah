@@ -18,6 +18,7 @@ import {
   verifyExamToken,
 } from '../src/domains/cbt/cbtFoundationUtils';
 import { resolveCbtCapabilities } from '../src/domains/cbt/cbtAccessUtils';
+import { createCbtQuestionBankRouter } from './cbtQuestionBankApi';
 import type {
   CbtAuthMode,
   CbtCapabilities,
@@ -405,6 +406,9 @@ function mapCredentialRow(row: RowDataPacket): CbtParticipantCredential {
 
 export function createCbtRouter(): Router {
   const router = Router();
+
+  // Phase 2: Living Item Bank, Versioning, BYOK AI Generator & Multi-Package Studio
+  router.use('/bank', createCbtQuestionBankRouter());
 
   // =========================================================================
   // 1. PUBLIC PORTAL INFO (Safe, zero-secret metadata for /ujian shell)
