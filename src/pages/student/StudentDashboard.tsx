@@ -92,66 +92,92 @@ export default function StudentDashboard() {
   return (
     <div className="space-y-6">
       <SchoolNotReadyBanner roleLabel="Siswa" />
-      <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
-        <div className="p-6 sm:p-8 bg-gradient-to-br from-blue-600 to-blue-800 text-white">
-          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
-            <div>
-              <div className="flex items-center gap-3"><h2 className="text-2xl font-bold mb-1">Halo, {profile?.name || 'Siswa'}!</h2>{profile?.className && <span className="px-3 py-1 bg-white/20 text-white rounded-full text-sm font-semibold border border-white/30">Kelas {profile.className}</span>}</div>
-              <p className="text-blue-100">Selamat datang di portal pembelajaran.</p>
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                <button className="flex items-center space-x-2 text-sm bg-white/10 hover:bg-white/20 transition-colors border border-white/20 rounded-lg px-3 py-1.5 backdrop-blur-sm" onClick={() => setShowIdCard(true)}><User className="w-4 h-4" /><span>Lihat Kartu Pelajar</span></button>
-                <a
-                  href={(() => {
-                    try {
-                      const mode = localStorage.getItem('tenantRoutingMode');
-                      const sub = localStorage.getItem('lastTenantSubdomain');
-                      if (mode === 'saas' && sub) return `/s/${sub}/ujian`;
-                    } catch {
-                      // ignore
-                    }
-                    return '/ujian';
-                  })()}
-                  className="flex items-center space-x-2 text-sm bg-emerald-500 hover:bg-emerald-400 text-white font-bold transition-colors border border-emerald-300/60 rounded-lg px-3.5 py-1.5 shadow-xs"
-                >
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>Portal Ujian (CBT)</span>
-                </a>
-              </div>
-            </div>
-            <div className="bg-white/10 backdrop-blur-sm px-6 py-4 rounded-xl border border-white/20 text-center w-full sm:w-auto">
-              <div className="flex items-center justify-center space-x-2 text-blue-100 mb-1">
-                <Award className="w-5 h-5" />
-                <span className="text-sm font-medium uppercase tracking-wider">Total Poin</span>
-              </div>
-              <div className="text-4xl font-extrabold">{liveSemesterPoints ?? profile?.points ?? 0}</div>
-              {liveMonthPoints !== null && (
-                <div className="text-[11px] text-blue-100 mt-1 font-medium">
-                  Bulan ini: +{liveMonthPoints} Poin
-                </div>
+      <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.04)] border border-neutral-900/[0.08] overflow-hidden">
+        <div className="p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-5">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h2 className="text-xl sm:text-2xl font-semibold tracking-[-0.015em] text-neutral-900">
+                {profile?.name || 'Portal Siswa'}
+              </h2>
+              {profile?.className && (
+                <span className="font-mono tabular-nums px-2 py-0.5 bg-neutral-100 text-neutral-700 rounded-md text-xs font-medium border border-neutral-900/[0.08]">
+                  Kelas {profile.className}
+                </span>
               )}
             </div>
+            <p className="text-sm text-neutral-500 mt-1">
+              Portal pembelajaran, jadwal pelajaran, dan rekap poin kedisiplinan
+            </p>
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              <a
+                href={(() => {
+                  try {
+                    const mode = localStorage.getItem('tenantRoutingMode');
+                    const sub = localStorage.getItem('lastTenantSubdomain');
+                    if (mode === 'saas' && sub) return `/s/${sub}/ujian`;
+                  } catch {
+                    // ignore
+                  }
+                  return '/ujian';
+                })()}
+                className="inline-flex items-center gap-2 text-xs sm:text-sm bg-blue-700 hover:bg-blue-800 text-white font-medium transition-colors duration-150 rounded-lg px-3.5 py-2"
+              >
+                <ShieldCheck className="w-4 h-4" strokeWidth={1.5} />
+                <span>Portal ujian (CBT)</span>
+              </a>
+              <button
+                type="button"
+                className="inline-flex items-center gap-2 text-xs sm:text-sm bg-white hover:bg-neutral-50 text-neutral-800 font-medium transition-colors duration-150 border border-neutral-900/[0.12] rounded-lg px-3.5 py-2"
+                onClick={() => setShowIdCard(true)}
+              >
+                <User className="w-4 h-4 text-neutral-500" strokeWidth={1.5} />
+                <span>Lihat kartu pelajar</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="bg-neutral-50 px-5 py-3.5 rounded-xl border border-neutral-900/[0.08] w-full sm:w-auto sm:min-w-[176px]">
+            <div className="flex items-center justify-between gap-2 text-neutral-500">
+              <span className="text-xs font-medium">Total poin</span>
+              <Award className="w-4 h-4 text-neutral-400" strokeWidth={1.5} />
+            </div>
+            <div className="font-mono tabular-nums text-3xl font-medium text-neutral-900 mt-1 leading-none">
+              {liveSemesterPoints ?? profile?.points ?? 0}
+            </div>
+            {liveMonthPoints !== null && (
+              <div className="font-mono tabular-nums text-xs text-emerald-700 mt-1.5 font-medium">
+                +{liveMonthPoints} poin bulan ini
+              </div>
+            )}
           </div>
         </div>
-        <div className="flex border-t border-gray-100 overflow-x-auto">
-          {['dashboard', 'schedule', 'lms', 'engagement', 'payment', 'profile'].map(tab => (
-            <button 
-              key={tab}
-              onClick={() => setActiveTab(tab as any)}
-              className={`flex-1 whitespace-nowrap px-4 py-4 text-center font-bold text-sm capitalize ${activeTab === tab ? 'text-blue-600 border-b-2 border-blue-600 bg-blue-50/50' : 'text-gray-500 hover:bg-gray-50'}`}
-            >
-              {tab === 'dashboard'
-                ? 'Dashboard'
-                : tab === 'schedule'
-                  ? 'Jadwal'
-                  : tab === 'lms'
-                    ? 'Kelas Digital'
-                    : tab === 'engagement'
-                      ? 'Minat & Ekskul'
-                      : tab === 'payment'
-                        ? 'Pembayaran'
-                        : 'Profil'}
-            </button>
-          ))}
+
+        <div className="px-4 sm:px-5 py-2.5 bg-neutral-50/80 border-t border-neutral-900/[0.06]">
+          <nav className="flex items-center gap-1 overflow-x-auto" aria-label="Navigasi Portal Siswa">
+            {['dashboard', 'schedule', 'lms', 'engagement', 'payment', 'profile'].map(tab => (
+              <button
+                key={tab}
+                onClick={() => setActiveTab(tab as any)}
+                className={`whitespace-nowrap px-3.5 py-1.5 rounded-lg border font-medium text-xs sm:text-[13px] transition-colors duration-150 ${
+                  activeTab === tab
+                    ? 'bg-white text-neutral-900 border-neutral-900/[0.08] shadow-[0_1px_2px_rgba(0,0,0,0.05)]'
+                    : 'border-transparent text-neutral-600 hover:text-neutral-900 hover:bg-neutral-200/50'
+                }`}
+              >
+                {tab === 'dashboard'
+                  ? 'Dashboard'
+                  : tab === 'schedule'
+                    ? 'Jadwal'
+                    : tab === 'lms'
+                      ? 'Kelas Digital'
+                      : tab === 'engagement'
+                        ? 'Minat & Ekskul'
+                        : tab === 'payment'
+                          ? 'Pembayaran'
+                          : 'Profil'}
+              </button>
+            ))}
+          </nav>
         </div>
       </div>
 
@@ -186,23 +212,24 @@ export default function StudentDashboard() {
       {activeTab === 'profile' && <ProfileTab profile={profile} refreshProfile={refreshProfile} />}
 
       {showIdCard && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-xl overflow-hidden relative">
-            <div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between bg-gray-50">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+          <div className="bg-white rounded-2xl shadow-[0_8px_24px_rgba(0,0,0,0.12)] border border-neutral-900/[0.08] w-full max-w-xl overflow-hidden relative">
+            <div className="px-6 py-4 border-b border-neutral-900/[0.08] flex items-center justify-between bg-neutral-50">
               <div>
-                <h3 className="font-bold text-gray-900 flex items-center gap-2 text-base">
-                  <CreditCard className="w-5 h-5 text-blue-600" />
-                  Kartu Pelajar Digital Resmi
+                <h3 className="font-semibold text-neutral-900 flex items-center gap-2 text-base">
+                  <CreditCard className="w-4 h-4 text-neutral-500" strokeWidth={1.5} />
+                  Kartu pelajar digital resmi
                 </h3>
-                <p className="text-xs text-gray-500">
-                  Desain standar CR80 dari Tata Usaha sekolah — tunjukkan kode QR untuk presensi &amp; layanan sekolah.
+                <p className="text-xs text-neutral-500 mt-0.5">
+                  Desain standar CR80 dari Tata Usaha sekolah — tunjukkan kode QR untuk presensi dan layanan sekolah
                 </p>
               </div>
               <button
                 onClick={() => setShowIdCard(false)}
-                className="text-gray-400 hover:text-gray-700 p-1 rounded-full hover:bg-gray-200/70"
+                className="text-neutral-400 hover:text-neutral-700 p-1.5 rounded-lg hover:bg-neutral-200/70 transition-colors duration-150"
+                aria-label="Tutup kartu pelajar"
               >
-                <XCircle className="w-6 h-6" />
+                <XCircle className="w-5 h-5" strokeWidth={1.5} />
               </button>
             </div>
             <div className="p-6">
@@ -222,12 +249,12 @@ export default function StudentDashboard() {
                 />
               ) : (
                 <div className="py-16 flex justify-center">
-                  <div className="animate-spin h-8 w-8 border-4 border-blue-500 rounded-full border-t-transparent" />
+                  <div className="animate-spin h-7 w-7 border-2 border-blue-700 rounded-full border-t-transparent" />
                 </div>
               )}
               {(!profile?.photoUrl || !(profile as any)?.address) && (
-                <p className="mt-4 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-3">
-                  Foto 3×4 atau alamat singkat Anda belum lengkap. Anda dapat melengkapinya di tab <strong>Profil</strong> atau melalui Tata Usaha (TU).
+                <p className="mt-4 text-xs text-amber-900 bg-amber-50 border border-amber-200/80 rounded-lg p-3 leading-relaxed">
+                  Foto 3×4 atau alamat singkat Anda belum lengkap. Anda dapat melengkapinya di tab <strong className="font-medium">Profil</strong> atau melalui Tata Usaha (TU).
                 </p>
               )}
             </div>
@@ -260,41 +287,41 @@ function DashboardTab({
         />
       </div>
       <div className="space-y-6">
-        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 space-y-3">
-          <h3 className="text-base font-bold text-gray-900 flex items-center gap-2">
-            <Award className="w-4 h-4 text-amber-500" />
-            Cara Meraih Poin Disiplin
+        <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.04)] border border-neutral-900/[0.08] p-5 space-y-3">
+          <h3 className="text-sm font-semibold text-neutral-900 flex items-center gap-2">
+            <Award className="w-4 h-4 text-neutral-500" strokeWidth={1.5} />
+            Cara meraih poin disiplin
           </h3>
-          <ul className="space-y-2 text-xs text-gray-600">
-            <li className="flex items-center justify-between bg-emerald-50/70 px-3 py-1.5 rounded-lg">
-              <span>Hadir Tepat Waktu</span>
-              <strong className="text-emerald-700">+4 Poin</strong>
+          <ul className="divide-y divide-neutral-900/[0.06] text-xs text-neutral-600">
+            <li className="flex items-center justify-between py-2 gap-3">
+              <span>Hadir tepat waktu</span>
+              <span className="font-mono tabular-nums font-medium text-emerald-700 shrink-0">+4 poin</span>
             </li>
-            <li className="flex items-center justify-between bg-teal-50/70 px-3 py-1.5 rounded-lg">
-              <span>Dispensasi / Tugas Sekolah (OSIS/Lomba)</span>
-              <strong className="text-teal-700">+4 Poin</strong>
+            <li className="flex items-center justify-between py-2 gap-3">
+              <span>Dispensasi / tugas sekolah (OSIS/lomba)</span>
+              <span className="font-mono tabular-nums font-medium text-emerald-700 shrink-0">+4 poin</span>
             </li>
-            <li className="flex items-center justify-between bg-indigo-50/70 px-3 py-1.5 rounded-lg">
-              <span>Kumpul Tugas / LKS Tepat Waktu</span>
-              <strong className="text-indigo-700">+5 Poin</strong>
+            <li className="flex items-center justify-between py-2 gap-3">
+              <span>Kumpul tugas / LKS tepat waktu</span>
+              <span className="font-mono tabular-nums font-medium text-blue-700 shrink-0">+5 poin</span>
             </li>
-            <li className="flex items-center justify-between bg-amber-50/70 px-3 py-1.5 rounded-lg">
-              <span>Tugas Terlambat / Terlambat Masuk</span>
-              <strong className="text-amber-700">+2 Poin</strong>
+            <li className="flex items-center justify-between py-2 gap-3">
+              <span>Tugas terlambat / terlambat masuk</span>
+              <span className="font-mono tabular-nums font-medium text-amber-700 shrink-0">+2 poin</span>
             </li>
-            <li className="flex items-center justify-between bg-violet-50/70 px-3 py-1.5 rounded-lg">
-              <span>Apresiasi / Prestasi dari Guru</span>
-              <strong className="text-violet-700">+3 s.d. +10</strong>
+            <li className="flex items-center justify-between py-2 gap-3">
+              <span>Apresiasi / prestasi dari guru</span>
+              <span className="font-mono tabular-nums font-medium text-blue-700 shrink-0">+3 s.d. +10</span>
             </li>
-            <li className="flex items-center justify-between bg-gray-50 px-3 py-1.5 rounded-lg">
-              <span>Alfa (Tanpa Keterangan)</span>
-              <strong className="text-gray-500">0 Poin</strong>
+            <li className="flex items-center justify-between py-2 gap-3">
+              <span>Alfa (tanpa keterangan)</span>
+              <span className="font-mono tabular-nums font-medium text-neutral-500 shrink-0">0 poin</span>
             </li>
           </ul>
         </div>
-        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
-          <h3 className="text-base font-bold text-gray-900 mb-3">Pengumuman</h3>
-          <p className="text-gray-500 text-xs">Pengumuman resmi sekolah &amp; pembinaan wali kelas muncul di sini.</p>
+        <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.04)] border border-neutral-900/[0.08] p-5">
+          <h3 className="text-sm font-semibold text-neutral-900 mb-2">Pengumuman</h3>
+          <p className="text-neutral-500 text-xs leading-relaxed">Pengumuman resmi sekolah dan pembinaan wali kelas muncul di sini.</p>
         </div>
       </div>
     </div>

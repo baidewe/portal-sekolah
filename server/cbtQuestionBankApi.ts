@@ -5,8 +5,10 @@ import { getDbPool } from './db';
 import { callTenantAI, resolveAuthenticatedTenant } from './aiGateway';
 import { resolveCbtCapabilities } from '../src/domains/cbt/cbtAccessUtils';
 import {
+  buildCognitiveDifficultyCalibrationRule,
   evaluatePackageEquivalence,
   generateItemCode,
+  normalizeDifficultyLevel,
 } from '../src/domains/cbt/cbtQuestionBankUtils';
 import { deepSanitizeScienceObject } from './scienceTextSanitizer';
 import { isScienceFormulaSubject } from './rppSkillEngine';
@@ -15,6 +17,7 @@ import type {
   CbtCapabilities,
   CbtCognitiveLevel,
   CbtCurationStatus,
+  CbtDifficultyLevel,
   CbtPackageItemDetail,
   CbtQuestionBankItem,
   CbtQuestionContent,
@@ -60,6 +63,7 @@ function mapQuestionRow(row: RowDataPacket): CbtQuestionBankItem {
     cognitiveLevel: (VALID_COG_LEVELS.has(String(row.cognitive_level))
       ? String(row.cognitive_level)
       : 'MOTS') as CbtCognitiveLevel,
+    difficultyLevel: normalizeDifficultyLevel(row.difficulty_level),
     stimulusGroupId: row.stimulus_group_id ? String(row.stimulus_group_id) : null,
     content: safeJsonParse<CbtQuestionContent>(row.content_json, { questionText: '' }),
     answerKey: safeJsonParse<CbtAnswerKey>(row.answer_key_json, {}),
@@ -205,6 +209,7 @@ export function createCbtQuestionBankRouter(): Router {
       const subject = String(req.query.subject || '').trim();
       const classLevel = String(req.query.classLevel || '').trim();
       const qType = String(req.query.type || '').trim();
+      const difficulty = String(req.query.difficulty || '').trim().toUpperCase();
       const status = String(req.query.status || '').trim();
       const mineOnly = String(req.query.mineOnly || '') === '1';
       const search = String(req.query.search || '').trim().toLowerCase();
@@ -214,7 +219,7 @@ export function createCbtQuestionBankRouter(): Router {
       const params: any[] = [ctx.tenantId];
 
       if (subject) {
-        whereParts.push('subject = ?');
+        whereParts.push('LOWER(TRIM(subject)) = LOWER(?)');
         params.push(subject);
       }
       if (classLevel) {
@@ -224,6 +229,10 @@ export function createCbtQuestionBankRouter(): Router {
       if (qType && VALID_Q_TYPES.has(qType)) {
         whereParts.push('question_type = ?');
         params.push(qType);
+      }
+      if (difficulty === 'EASY' || difficulty === 'MEDIUM' || difficulty === 'HARD') {
+        whereParts.push('difficulty_level = ?');
+        params.push(difficulty);
       }
       if (status && VALID_CURATION_STATUSES.has(status)) {
         whereParts.push('curation_status = ?');
@@ -293,12 +302,23 @@ export function createCbtQuestionBankRouter(): Router {
       const cognitiveLevel = (VALID_COG_LEVELS.has(String(body.cognitiveLevel))
         ? String(body.cognitiveLevel)
         : 'MOTS') as CbtCognitiveLevel;
+      const difficultyLevel: CbtDifficultyLevel = normalizeDifficultyLevel(body.difficultyLevel);
       const curationStatus = (VALID_CURATION_STATUSES.has(String(body.curationStatus))
         ? String(body.curationStatus)
         : 'SIAP_UJI') as CbtCurationStatus;
       const phase = String(body.phase || 'E').trim().slice(0, 16);
       const classLevel = String(body.classLevel || 'X').trim().slice(0, 32);
       const defaultWeight = Math.max(0.5, Math.min(100, Number(body.defaultWeight ?? (questionType === 'essay' ? 10 : 2))));
+
+      const cleanTpText = String(body.tpText || '').trim();
+      const cleanTpId = body.tpId ? String(body.tpId).trim() : '';
+      if (!cleanTpText && !cleanTpId) {
+        return res.status(400).json({
+          success: false,
+          error:
+            'Tujuan Pembelajaran (TP) / Nama Modul wajib diisi agar Bank Soal tersusun rapi per modul dan terhubung ke E-Raport.',
+        });
+      }
 
       let content: CbtQuestionContent = body.content || { questionText: '' };
       if (!String(content.questionText || '').trim()) {
@@ -336,7 +356,7 @@ export function createCbtQuestionBankRouter(): Router {
         await pool.query(
           `UPDATE cbt_question_bank
            SET subject = ?, phase = ?, class_level = ?, tp_id = ?, tp_text = ?,
-               question_type = ?, cognitive_level = ?, stimulus_group_id = ?,
+               question_type = ?, cognitive_level = ?, difficulty_level = ?, stimulus_group_id = ?,
                content_json = ?, answer_key_json = ?, default_weight = ?,
                curation_status = ?, updated_at = ?
            WHERE tenant_id = ? AND id = ?`,
@@ -348,6 +368,7 @@ export function createCbtQuestionBankRouter(): Router {
             body.tpText ? String(body.tpText) : null,
             questionType,
             cognitiveLevel,
+            difficultyLevel,
             body.stimulusGroupId ? String(body.stimulusGroupId) : null,
             JSON.stringify(content),
             JSON.stringify(answerKey),
@@ -376,10 +397,10 @@ export function createCbtQuestionBankRouter(): Router {
       await pool.query(
         `INSERT INTO cbt_question_bank (
           id, tenant_id, item_code, version, parent_item_id, subject, phase, class_level,
-          tp_id, tp_text, question_type, cognitive_level, stimulus_group_id,
+          tp_id, tp_text, question_type, cognitive_level, difficulty_level, stimulus_group_id,
           content_json, answer_key_json, default_weight, curation_status,
           usage_count, last_used_at, created_by, created_by_name, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?, ?)`,
         [
           newId,
           ctx.tenantId,
@@ -393,6 +414,7 @@ export function createCbtQuestionBankRouter(): Router {
           body.tpText ? String(body.tpText) : null,
           questionType,
           cognitiveLevel,
+          difficultyLevel,
           body.stimulusGroupId ? String(body.stimulusGroupId) : null,
           JSON.stringify(content),
           JSON.stringify(answerKey),
@@ -447,6 +469,13 @@ export function createCbtQuestionBankRouter(): Router {
       if (!Array.isArray(questions) || questions.length === 0) {
         return res.status(400).json({ success: false, error: 'Tidak ada soal untuk diimpor.' });
       }
+      if (!String(tpText || '').trim() && !String(tpId || '').trim()) {
+        return res.status(400).json({
+          success: false,
+          error:
+            'Tujuan Pembelajaran (TP) / Nama Modul wajib dipilih atau diisi sebelum mengimpor soal massal.',
+        });
+      }
       if (questions.length > 200) {
         return res.status(400).json({ success: false, error: 'Maksimal 200 butir soal per sekali impor.' });
       }
@@ -473,6 +502,7 @@ export function createCbtQuestionBankRouter(): Router {
         const cog = (VALID_COG_LEVELS.has(String(rawItem?.cognitiveLevel))
           ? String(rawItem.cognitiveLevel)
           : 'MOTS') as CbtCognitiveLevel;
+        const diff: CbtDifficultyLevel = normalizeDifficultyLevel(rawItem?.difficultyLevel);
         const weight = Math.max(0.5, Math.min(100, Number(rawItem?.defaultWeight ?? (qType === 'essay' ? 10 : 2))));
         const answerKey: CbtAnswerKey = rawItem?.answerKey || {};
         const itemId = `cbtq_${now}_${crypto.randomBytes(3).toString('hex')}`;
@@ -481,10 +511,10 @@ export function createCbtQuestionBankRouter(): Router {
         await pool.query(
           `INSERT INTO cbt_question_bank (
             id, tenant_id, item_code, version, parent_item_id, subject, phase, class_level,
-            tp_id, tp_text, question_type, cognitive_level, stimulus_group_id,
+            tp_id, tp_text, question_type, cognitive_level, difficulty_level, stimulus_group_id,
             content_json, answer_key_json, default_weight, curation_status,
             usage_count, last_used_at, created_by, created_by_name, created_at, updated_at
-          ) VALUES (?, ?, ?, 1, NULL, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 0, NULL, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, 1, NULL, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 0, NULL, ?, ?, ?, ?)`,
           [
             itemId,
             ctx.tenantId,
@@ -496,6 +526,7 @@ export function createCbtQuestionBankRouter(): Router {
             rawItem?.tpText ? String(rawItem.tpText) : tpText ? String(tpText) : null,
             qType,
             cog,
+            diff,
             JSON.stringify(content),
             JSON.stringify(answerKey),
             weight,
@@ -558,6 +589,56 @@ export function createCbtQuestionBankRouter(): Router {
     }
   });
 
+  // Bulk assign TP / Module to existing questions (e.g. organizing legacy unlinked items into Library shelves)
+  router.post('/questions/assign-tp', async (req: Request, res: Response) => {
+    try {
+      const { tenantId: rawTid, questionIds = [], tpId = null, tpText = '' } = req.body || {};
+      const ctx = await resolveAuthenticatedTenant(req, rawTid);
+      if (!ctx.ok || !ctx.tenantId || !ctx.user) {
+        return res.status(ctx.status || 401).json({ success: false, error: ctx.error || 'Autentikasi diperlukan.' });
+      }
+      const caller = await resolveBankCaller(ctx.user.uid, ctx.user.email || '', ctx.tenantId);
+      if (!caller.isTeacher && !caller.canReviewAll) {
+        return res.status(403).json({ success: false, error: 'Akses ditolak (RBAC).' });
+      }
+
+      const cleanTpText = String(tpText || '').trim();
+      const cleanTpId = tpId ? String(tpId).trim() : null;
+      if (!cleanTpText) {
+        return res.status(400).json({ success: false, error: 'Nama Modul / TP wajib diisi.' });
+      }
+      if (!Array.isArray(questionIds) || questionIds.length === 0) {
+        return res.status(400).json({ success: false, error: 'Pilih minimal 1 soal untuk ditautkan.' });
+      }
+
+      const pool = getDbPool();
+      const now = Date.now();
+      let updatedCount = 0;
+
+      for (const rawId of questionIds.slice(0, 200)) {
+        const qid = String(rawId || '').trim();
+        if (!qid) continue;
+        const [rows] = await pool.query<RowDataPacket[]>(
+          `SELECT created_by FROM cbt_question_bank WHERE tenant_id = ? AND id = ? LIMIT 1`,
+          [ctx.tenantId, qid]
+        );
+        if (rows.length === 0) continue;
+        if (!caller.canReviewAll && String(rows[0].created_by) !== ctx.user.uid) continue;
+
+        await pool.query(
+          `UPDATE cbt_question_bank SET tp_id = ?, tp_text = ?, updated_at = ? WHERE tenant_id = ? AND id = ?`,
+          [cleanTpId, cleanTpText, now, ctx.tenantId, qid]
+        );
+        updatedCount += 1;
+      }
+
+      return res.json({ success: true, updatedCount });
+    } catch (err) {
+      console.error('[cbt/bank/questions/assign-tp] Error:', err);
+      return res.status(500).json({ success: false, error: 'Gagal menautkan modul/TP pada soal.' });
+    }
+  });
+
   router.delete('/questions/:id', async (req: Request, res: Response) => {
     try {
       const id = String(req.params.id || '').trim();
@@ -607,6 +688,7 @@ export function createCbtQuestionBankRouter(): Router {
         topicHint = '',
         questionType = 'pg',
         cognitiveLevel = 'MOTS',
+        difficultyLevel = 'MEDIUM',
         count = 5,
       } = req.body || {};
 
@@ -625,16 +707,21 @@ export function createCbtQuestionBankRouter(): Router {
       }
       const safeType = (VALID_Q_TYPES.has(String(questionType)) ? String(questionType) : 'pg') as CbtQuestionType;
       const safeCog = (VALID_COG_LEVELS.has(String(cognitiveLevel)) ? String(cognitiveLevel) : 'MOTS') as CbtCognitiveLevel;
+      const rawDiffUpper = String(difficultyLevel || 'MEDIUM').trim().toUpperCase();
+      const safeDiffMode: CbtDifficultyLevel | 'MIXED' =
+        rawDiffUpper === 'MIXED' ? 'MIXED' : normalizeDifficultyLevel(rawDiffUpper);
+      const schemaDiffExample = safeDiffMode === 'MIXED' ? 'MEDIUM' : safeDiffMode;
       const safeCount = Math.max(1, Math.min(10, Number(count) || 5));
       const isStem = isScienceFormulaSubject(cleanSubject);
+      const calibrationBlock = buildCognitiveDifficultyCalibrationRule(safeCog, safeDiffMode);
 
       const typeSchemaHint: Record<CbtQuestionType, string> = {
-        pg: `{"questionType":"pg","cognitiveLevel":"${safeCog}","defaultWeight":2,"content":{"stimulusText":"opsional stimulus kontekstual","questionText":"pertanyaan","options":[{"id":"A","text":"..."},{"id":"B","text":"..."},{"id":"C","text":"..."},{"id":"D","text":"..."},{"id":"E","text":"..."}],"explanation":"pembahasan ringkas"},"answerKey":{"correctOptionId":"B"}}`,
-        pgk: `{"questionType":"pgk","cognitiveLevel":"${safeCog}","defaultWeight":4,"content":{"stimulusText":"opsional","questionText":"Pilih semua pernyataan yang benar:","options":[{"id":"A","text":"..."},{"id":"B","text":"..."},{"id":"C","text":"..."},{"id":"D","text":"..."}],"explanation":"..."},"answerKey":{"correctOptionIds":["A","C"]}}`,
-        bs: `{"questionType":"bs","cognitiveLevel":"${safeCog}","defaultWeight":3,"content":{"stimulusText":"opsional","questionText":"Tentukan Benar atau Salah untuk setiap pernyataan berikut:","statements":[{"id":"S1","statement":"..."},{"id":"S2","statement":"..."},{"id":"S3","statement":"..."}],"trueLabel":"Benar","falseLabel":"Salah","explanation":"..."},"answerKey":{"statementAnswers":{"S1":"Benar","S2":"Salah","S3":"Benar"}}}`,
-        matching: `{"questionType":"matching","cognitiveLevel":"${safeCog}","defaultWeight":4,"content":{"questionText":"Pasangkan pernyataan di kolom kiri dengan jawaban tepat di kolom kanan:","premises":[{"id":"P1","text":"..."},{"id":"P2","text":"..."},{"id":"P3","text":"..."}],"responses":[{"id":"R1","text":"..."},{"id":"R2","text":"..."},{"id":"R3","text":"..."}],"explanation":"..."},"answerKey":{"correctPairs":{"P1":"R1","P2":"R2","P3":"R3"}}}`,
-        short: `{"questionType":"short","cognitiveLevel":"${safeCog}","defaultWeight":2,"content":{"questionText":"pertanyaan isian singkat / numerik","placeholder":"Tulis jawaban singkat...","explanation":"..."},"answerKey":{"acceptedShortAnswers":["jawaban utama","variasi jawaban"]}}`,
-        essay: `{"questionType":"essay","cognitiveLevel":"${safeCog}","defaultWeight":10,"content":{"stimulusText":"opsional studi kasus","questionText":"pertanyaan uraian","explanation":"..."},"answerKey":{"essaySampleAnswer":"contoh jawaban ideal lengkap","essayRubric":"rincian rubrik penskoran 0-10"}}`,
+        pg: `{"questionType":"pg","cognitiveLevel":"${safeCog}","difficultyLevel":"${schemaDiffExample}","defaultWeight":2,"content":{"stimulusText":"opsional stimulus kontekstual","questionText":"pertanyaan","options":[{"id":"A","text":"..."},{"id":"B","text":"..."},{"id":"C","text":"..."},{"id":"D","text":"..."},{"id":"E","text":"..."}],"explanation":"pembahasan ringkas"},"answerKey":{"correctOptionId":"B"}}`,
+        pgk: `{"questionType":"pgk","cognitiveLevel":"${safeCog}","difficultyLevel":"${schemaDiffExample}","defaultWeight":4,"content":{"stimulusText":"opsional","questionText":"Pilih semua pernyataan yang benar:","options":[{"id":"A","text":"..."},{"id":"B","text":"..."},{"id":"C","text":"..."},{"id":"D","text":"..."}],"explanation":"..."},"answerKey":{"correctOptionIds":["A","C"]}}`,
+        bs: `{"questionType":"bs","cognitiveLevel":"${safeCog}","difficultyLevel":"${schemaDiffExample}","defaultWeight":3,"content":{"stimulusText":"opsional","questionText":"Tentukan Benar atau Salah untuk setiap pernyataan berikut:","statements":[{"id":"S1","statement":"..."},{"id":"S2","statement":"..."},{"id":"S3","statement":"..."}],"trueLabel":"Benar","falseLabel":"Salah","explanation":"..."},"answerKey":{"statementAnswers":{"S1":"Benar","S2":"Salah","S3":"Benar"}}}`,
+        matching: `{"questionType":"matching","cognitiveLevel":"${safeCog}","difficultyLevel":"${schemaDiffExample}","defaultWeight":4,"content":{"questionText":"Pasangkan pernyataan di kolom kiri dengan jawaban tepat di kolom kanan:","premises":[{"id":"P1","text":"..."},{"id":"P2","text":"..."},{"id":"P3","text":"..."}],"responses":[{"id":"R1","text":"..."},{"id":"R2","text":"..."},{"id":"R3","text":"..."}],"explanation":"..."},"answerKey":{"correctPairs":{"P1":"R1","P2":"R2","P3":"R3"}}}`,
+        short: `{"questionType":"short","cognitiveLevel":"${safeCog}","difficultyLevel":"${schemaDiffExample}","defaultWeight":2,"content":{"questionText":"pertanyaan isian singkat / numerik","placeholder":"Tulis jawaban singkat...","explanation":"..."},"answerKey":{"acceptedShortAnswers":["jawaban utama","variasi jawaban"]}}`,
+        essay: `{"questionType":"essay","cognitiveLevel":"${safeCog}","difficultyLevel":"${schemaDiffExample}","defaultWeight":10,"content":{"stimulusText":"opsional studi kasus","questionText":"pertanyaan uraian","explanation":"..."},"answerKey":{"essaySampleAnswer":"contoh jawaban ideal lengkap","essayRubric":"rincian rubrik penskoran 0-10"}}`,
       };
 
       const prompt = `Anda adalah pakar asesmen Kurikulum Merdeka (PPA Revisi 2025 & standar AKM Pusmendik).
@@ -644,7 +731,9 @@ Buat tepat ${safeCount} butir soal CBT bermutu tinggi dalam Bahasa Indonesia bak
 - Tujuan Pembelajaran (TP): ${tpText || topicHint || 'Sesuai materi pokok kelas tersebut'}
 - Catatan Topik Tambahan: ${topicHint || '-'}
 - Tipe Soal: ${safeType}
-- Target Kognitif: ${safeCog} (${safeCog === 'HOTS' ? 'penalaran, analisis kasus nyata, stimulus kontekstual' : safeCog === 'MOTS' ? 'aplikasi & pemahaman relasional' : 'pemahaman konsep dasar'})
+
+MATRIKS KALIBRASI KOGNITIF × TINGKAT KESULITAN (WAJIB DIPATUHI):
+${calibrationBlock}
 ${isStem ? '- WAJIB STEM KaTeX: Bungkus rumus matematika/fisika/kimia dengan $...$ (misal $\\frac{1}{2}$, $x^2 + 3x = 0$, $\\text{H}_2\\text{O}$). Gunakan double backslash pada JSON agar valid JSON.' : '- Hindari simbol matematika yang tidak relevan dengan disiplin ilmu ini.'}
 
 Kembalikan HANYA JSON ARRAY murni berisi ${safeCount} objek dengan skema persis seperti contoh ini:
@@ -689,6 +778,10 @@ Kembalikan HANYA JSON ARRAY murni berisi ${safeCount} objek dengan skema persis 
         return {
           questionType: safeType,
           cognitiveLevel: safeCog,
+          difficultyLevel:
+            safeDiffMode === 'MIXED'
+              ? normalizeDifficultyLevel(item?.difficultyLevel)
+              : safeDiffMode,
           defaultWeight: Number(item?.defaultWeight) > 0 ? Number(item.defaultWeight) : safeType === 'essay' ? 10 : 2,
           content,
           answerKey: (item?.answerKey || {}) as CbtAnswerKey,

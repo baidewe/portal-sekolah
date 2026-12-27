@@ -31,6 +31,7 @@ import CurriculumCbtControlPanel from '../../components/cbt/CurriculumCbtControl
 import type { CbtParticipantCredential } from '../../domains/cbt/cbtTypes';
 
 const CbtQuestionBankStudio = React.lazy(() => import('../../components/cbt/CbtQuestionBankStudio'));
+const CbtAnalyticsAndGradingPanel = React.lazy(() => import('../../components/cbt/CbtAnalyticsAndGradingPanel'));
 
 type ExamPrintDocType =
   | 'berita_acara'
@@ -52,14 +53,14 @@ export default function ExamManagementPanel({
   accessMode?: 'full' | 'committee' | 'operator';
 }) {
   const isOperatorOnly = accessMode === 'operator';
-  const [activeSubTab, setActiveSubTab] = useState<'rooms' | 'schedules' | 'cbt' | 'bank' | 'print'>(
+  const [activeSubTab, setActiveSubTab] = useState<'rooms' | 'schedules' | 'cbt' | 'bank' | 'analytics' | 'print'>(
     isOperatorOnly ? 'cbt' : 'rooms'
   );
   const [initialPrintRoomId, setInitialPrintRoomId] = useState<string | null>(null);
   const [initialPrintDocType, setInitialPrintDocType] = useState<ExamPrintDocType>('denah_ruangan');
 
   useEffect(() => {
-    if (isOperatorOnly && (activeSubTab === 'rooms' || activeSubTab === 'schedules' || activeSubTab === 'bank')) {
+    if (isOperatorOnly && (activeSubTab === 'rooms' || activeSubTab === 'schedules' || activeSubTab === 'bank' || activeSubTab === 'analytics')) {
       setActiveSubTab('cbt');
     }
   }, [isOperatorOnly, activeSubTab]);
@@ -128,6 +129,20 @@ export default function ExamManagementPanel({
           Bank Soal &amp; Paket
         </button>
         )}
+        {!isOperatorOnly && (
+        <button 
+          id="tab-analytics-btn"
+          onClick={() => setActiveSubTab('analytics')} 
+          className={`flex-1 md:flex-none px-5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 flex items-center justify-center gap-2 whitespace-nowrap ${
+            activeSubTab === 'analytics' 
+              ? 'bg-emerald-600 text-white shadow-sm' 
+              : 'text-gray-600 hover:bg-gray-100'
+          }`}
+        >
+          <CheckSquare className="w-4 h-4" />
+          Nilai, Psikometri &amp; E-Raport
+        </button>
+        )}
         <button 
           id="tab-print-btn"
           onClick={() => setActiveSubTab('print')} 
@@ -169,6 +184,17 @@ export default function ExamManagementPanel({
           }
         >
           <CbtQuestionBankStudio mode="committee" />
+        </React.Suspense>
+      )}
+      {!isOperatorOnly && activeSubTab === 'analytics' && (
+        <React.Suspense
+          fallback={
+            <div className="py-12 text-center text-sm text-gray-500">
+              Memuat Analisis Psikometri, Koreksi Esai &amp; E-Raport CBT...
+            </div>
+          }
+        >
+          <CbtAnalyticsAndGradingPanel />
         </React.Suspense>
       )}
       {activeSubTab === 'print' && (
@@ -1374,6 +1400,73 @@ interface DailySessionRow {
   supervisorId: string;
 }
 
+const HOURS_24 = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'));
+const MINUTES_STEP_5 = ['00', '05', '10', '15', '20', '25', '30', '35', '40', '45', '50', '55'];
+
+function parseHhMm(val: string): { h: string; m: string } {
+  const m = String(val || '07:30').trim().match(/^(\d{1,2}):(\d{1,2})/);
+  if (!m) return { h: '07', m: '30' };
+  const hh = String(Math.min(23, Math.max(0, Number(m[1])))).padStart(2, '0');
+  const mm = String(Math.min(59, Math.max(0, Number(m[2])))).padStart(2, '0');
+  return { h: hh, m: mm };
+}
+
+function calcTimeRangeMinutes(start: string, end: string): number {
+  const s = parseHhMm(start);
+  const e = parseHhMm(end);
+  return Number(e.h) * 60 + Number(e.m) - (Number(s.h) * 60 + Number(s.m));
+}
+
+function addMinutesToTime24(start: string, deltaMinutes: number): string {
+  const s = parseHhMm(start);
+  const total = Math.min(23 * 60 + 55, Math.max(0, Number(s.h) * 60 + Number(s.m) + deltaMinutes));
+  const hh = String(Math.floor(total / 60)).padStart(2, '0');
+  const mm = String(total % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function Time24Picker({
+  value,
+  onChange,
+  label,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  label: string;
+}) {
+  const { h, m } = parseHhMm(value);
+  const minuteOptions = MINUTES_STEP_5.includes(m)
+    ? MINUTES_STEP_5
+    : [...MINUTES_STEP_5, m].sort();
+
+  return (
+    <div className="inline-flex items-center gap-1 bg-white border border-gray-300 rounded-lg px-2 py-1 focus-within:ring-2 focus-within:ring-blue-500">
+      <span className="text-[10px] font-bold text-gray-500 uppercase mr-0.5">{label}</span>
+      <select
+        aria-label={`${label} Jam`}
+        value={h}
+        onChange={(e) => onChange(`${e.target.value}:${m}`)}
+        className="text-xs font-mono font-bold text-gray-900 bg-transparent outline-none cursor-pointer"
+      >
+        {HOURS_24.map((hh) => (
+          <option key={hh} value={hh}>{hh}</option>
+        ))}
+      </select>
+      <span className="text-xs font-black text-gray-400">:</span>
+      <select
+        aria-label={`${label} Menit`}
+        value={m}
+        onChange={(e) => onChange(`${h}:${e.target.value}`)}
+        className="text-xs font-mono font-bold text-gray-900 bg-transparent outline-none cursor-pointer"
+      >
+        {minuteOptions.map((mm) => (
+          <option key={mm} value={mm}>{mm}</option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
 function ExamSchedulesManager({
   initialTeachers,
   initialLoads,
@@ -1391,6 +1484,10 @@ function ExamSchedulesManager({
   const [rooms, setRooms] = useState<ExamRoom[]>([]);
   const [teachers, setTeachers] = useState<any[]>([]);
   const [subjectsList, setSubjectsList] = useState<string[]>(STANDARD_EXAM_SUBJECTS);
+  const [curriculumSubjects, setCurriculumSubjects] = useState<string[]>([]);
+  const [subjectsByClass, setSubjectsByClass] = useState<Record<string, string[]>>({});
+  const [schoolStartTime, setSchoolStartTime] = useState<string>('07:30');
+  const [customSubjectInputs, setCustomSubjectInputs] = useState<Record<string, boolean>>({});
   const [calendarEvents, setCalendarEvents] = useState<any[]>([]);
   const [syncToCalendarOnPublish, setSyncToCalendarOnPublish] = useState<boolean>(true);
   const [syncGradeScope, setSyncGradeScope] = useState<'ALL' | 'AUTO'>('AUTO');
@@ -1495,10 +1592,24 @@ function ExamSchedulesManager({
         console.warn('Could not fetch DB teachers:', e);
       }
 
-      // D. Attach taught subjects from teaching loads
+      // D. Fetch Master Curriculum Config FIRST so real `teachingLoads` (Kelas <-> Mapel <-> Guru) are always connected!
+      let masterVal: any = null;
+      try {
+        const masterRes = await getMasterCurriculumConfig();
+        masterVal = masterRes.isSuccess ? (masterRes.getValue() as any) : null;
+      } catch (e) {
+        console.warn('Could not fetch master config:', e);
+      }
+
+      const detectedStart = String(masterVal?.startTime || vMaster?.startTime || '07:30').trim();
+      if (/^\d{1,2}:\d{2}/.test(detectedStart)) {
+        setSchoolStartTime(detectedStart.slice(0, 5));
+      }
+
       const allLoads = [
         ...(initialLoads || []),
-        ...(vMaster?.teachingLoads || [])
+        ...(vMaster?.teachingLoads || []),
+        ...(Array.isArray(masterVal?.teachingLoads) ? masterVal.teachingLoads : []),
       ];
 
       allLoads.forEach((ld: any) => {
@@ -1515,34 +1626,38 @@ function ExamSchedulesManager({
       const loadedTeachers = Array.from(teacherMap.values()).sort((a, b) => a.name.localeCompare(b.name));
       setTeachers(loadedTeachers);
 
-      // 3. Fetch Subjects
-      const subjectsSet = new Set<string>(STANDARD_EXAM_SUBJECTS);
+      // 3. Build Relational Curriculum Subjects (per-class + school-wide from Kurikulum teachingLoads)
+      const perClassMap = new Map<string, Set<string>>();
+      const currSubjSet = new Set<string>();
 
-      if (vMaster?.subjects && Array.isArray(vMaster.subjects)) {
-        vMaster.subjects.forEach((s: string) => {
-          if (s && s) subjectsSet.add(s);
-        });
+      const addCurriculumSubject = (rawSubj: any, rawClass?: any) => {
+        const cleanSubj = String(rawSubj || '').trim();
+        if (!cleanSubj) return;
+        currSubjSet.add(cleanSubj);
+        const cleanCls = String(rawClass || '').trim();
+        if (cleanCls) {
+          if (!perClassMap.has(cleanCls)) perClassMap.set(cleanCls, new Set());
+          perClassMap.get(cleanCls)!.add(cleanSubj);
+        }
+      };
+
+      allLoads.forEach((ld: any) => addCurriculumSubject(ld?.subject, ld?.className));
+      if (Array.isArray(vMaster?.subjects)) {
+        vMaster.subjects.forEach((s: string) => addCurriculumSubject(s));
+      }
+      if (Array.isArray(masterVal?.subjects)) {
+        masterVal.subjects.forEach((s: string) => addCurriculumSubject(s));
       }
 
-      allLoads.forEach((ld: any) => {
-        if (ld.subject && ld.subject) {
-          subjectsSet.add(ld.subject);
-        }
+      const perClassObj: Record<string, string[]> = {};
+      perClassMap.forEach((set, cls) => {
+        perClassObj[cls] = Array.from(set).sort((a, b) => a.localeCompare(b, 'id'));
       });
+      const sortedCurrSubjects = Array.from(currSubjSet).sort((a, b) => a.localeCompare(b, 'id'));
 
-      try {
-        const masterRes = await getMasterCurriculumConfig();
-        const masterVal = masterRes.isSuccess ? (masterRes.getValue() as any) : null;
-        if (masterVal?.subjects && Array.isArray(masterVal.subjects)) {
-          masterVal.subjects.forEach((s: string) => {
-            if (s && s) subjectsSet.add(s);
-          });
-        }
-      } catch (e) {
-        console.warn('Could not fetch master config subjects:', e);
-      }
-
-      setSubjectsList(Array.from(subjectsSet));
+      setSubjectsByClass(perClassObj);
+      setCurriculumSubjects(sortedCurrSubjects);
+      setSubjectsList(sortedCurrSubjects.length > 0 ? sortedCurrSubjects : STANDARD_EXAM_SUBJECTS);
     } catch (e) {
       console.error('Error fetching exam schedule dependencies:', e);
     } finally {
@@ -1587,21 +1702,28 @@ function ExamSchedulesManager({
     setSessions(updated);
   };
 
-  const handleApplyPreset = (presetType: '1_sesi' | '2_sesi' | '3_sesi') => {
+  const handleApplyPreset = (presetType: '1_sesi' | '2_sesi' | '3_sesi', customStart?: string) => {
+    const base = customStart || sessions[0]?.startTime || schoolStartTime || '07:30';
+    const s1End = addMinutesToTime24(base, 90);
+    const s2Start = addMinutesToTime24(s1End, 30);
+    const s2End = addMinutesToTime24(s2Start, 90);
+    const s3Start = addMinutesToTime24(s2End, 15);
+    const s3End = addMinutesToTime24(s3Start, 90);
+
     if (presetType === '1_sesi') {
       setSessions([
-        { sessionName: 'Sesi 1 (Pagi)', startTime: '07:30', endTime: '09:00', subject: '', supervisorId: '' }
+        { sessionName: 'Sesi 1', startTime: base, endTime: s1End, subject: '', supervisorId: '' }
       ]);
     } else if (presetType === '2_sesi') {
       setSessions([
-        { sessionName: 'Sesi 1 (Pagi)', startTime: '07:30', endTime: '09:00', subject: '', supervisorId: '' },
-        { sessionName: 'Sesi 2 (Siang)', startTime: '09:30', endTime: '11:00', subject: '', supervisorId: '' }
+        { sessionName: 'Sesi 1', startTime: base, endTime: s1End, subject: '', supervisorId: '' },
+        { sessionName: 'Sesi 2', startTime: s2Start, endTime: s2End, subject: '', supervisorId: '' }
       ]);
     } else if (presetType === '3_sesi') {
       setSessions([
-        { sessionName: 'Sesi 1 (Pagi)', startTime: '07:30', endTime: '09:00', subject: '', supervisorId: '' },
-        { sessionName: 'Sesi 2 (Pagi Ke-2)', startTime: '09:30', endTime: '11:00', subject: '', supervisorId: '' },
-        { sessionName: 'Sesi 3 (Siang)', startTime: '11:15', endTime: '12:45', subject: '', supervisorId: '' }
+        { sessionName: 'Sesi 1', startTime: base, endTime: s1End, subject: '', supervisorId: '' },
+        { sessionName: 'Sesi 2', startTime: s2Start, endTime: s2End, subject: '', supervisorId: '' },
+        { sessionName: 'Sesi 3', startTime: s3Start, endTime: s3End, subject: '', supervisorId: '' }
       ]);
     }
   };
@@ -1620,6 +1742,10 @@ function ExamSchedulesManager({
     // Validate sessions
     for (let i = 0; i < sessions.length; i++) {
       const s = sessions[i];
+      if (calcTimeRangeMinutes(s.startTime, s.endTime) <= 0) {
+        alert(`Jam Selesai untuk ${s.sessionName || `Sesi ${i + 1}`} harus lebih besar dari Jam Mulai (${s.startTime}–${s.endTime}).`);
+        return;
+      }
       if (!s.subject) {
         alert(`Mata pelajaran untuk ${s.sessionName || `Sesi ${i + 1}`} belum diisi.`);
         return;
@@ -1931,7 +2057,17 @@ function ExamSchedulesManager({
               />
               <span>Terapkan susunan sesi ini serentak ke <strong>Semua {rooms.length} Ruangan</strong></span>
             </label>
-            <div className="flex gap-1">
+            <div className="flex flex-wrap gap-1">
+              {schoolStartTime && schoolStartTime !== '07:30' && (
+                <button
+                  type="button"
+                  onClick={() => handleApplyPreset(sessions.length === 1 ? '1_sesi' : sessions.length === 3 ? '3_sesi' : '2_sesi', schoolStartTime)}
+                  className="text-[11px] font-bold px-2 py-0.5 bg-emerald-50 border border-emerald-200 rounded text-emerald-700 hover:bg-emerald-100"
+                  title={`Mulai jam ujian mengikuti jam masuk Kurikulum (${schoolStartTime})`}
+                >
+                  Mulai {schoolStartTime}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => handleApplyPreset('1_sesi')}
@@ -1971,11 +2107,66 @@ function ExamSchedulesManager({
               </button>
             </div>
 
-            {sessions.map((ses, idx) => (
+            {sessions.map((ses, idx) => {
+              const durationMin = calcTimeRangeMinutes(ses.startTime, ses.endTime);
+              const singleClass = uniqueTargetClasses.length === 1 ? uniqueTargetClasses[0] : '';
+              const singleClassSubjects = singleClass ? subjectsByClass[singleClass] || [] : [];
+              const otherSchoolSubjects = (curriculumSubjects.length > 0 ? curriculumSubjects : subjectsList).filter(
+                (s) => !singleClassSubjects.includes(s)
+              );
+
+              const updateClassSubjectMapping = (cls: string, newSub: string) => {
+                const newMapping = { ...(ses.subjectsMapping || {}), [cls]: newSub };
+                const subjectsStr = Object.entries(newMapping)
+                  .filter(([_, v]) => v)
+                  .map(([k, v]) => `Kls ${k}: ${v}`)
+                  .join(' | ');
+
+                const updatedSessions = [...sessions];
+                updatedSessions[idx] = {
+                  ...ses,
+                  subjectsMapping: newMapping,
+                  subject: subjectsStr,
+                };
+
+                if (newSub && !ses.supervisorId) {
+                  const match = teachers.find(
+                    (t) =>
+                      t.teachingSubjects &&
+                      t.teachingSubjects.some(
+                        (ts: string) =>
+                          ts.toLowerCase().includes(newSub.toLowerCase()) ||
+                          newSub.toLowerCase().includes(ts.toLowerCase())
+                      )
+                  );
+                  if (match) {
+                    updatedSessions[idx].supervisorId = match.uid;
+                  }
+                }
+                setSessions(updatedSessions);
+              };
+
+              const applySameSubjectToAllClasses = (subjectName: string) => {
+                if (!subjectName) return;
+                const newMapping: Record<string, string> = {};
+                uniqueTargetClasses.forEach((c) => {
+                  newMapping[c] = subjectName;
+                });
+                const subjectsStr = uniqueTargetClasses.map((c) => `Kls ${c}: ${subjectName}`).join(' | ');
+                const updatedSessions = [...sessions];
+                updatedSessions[idx] = {
+                  ...ses,
+                  subjectsMapping: newMapping,
+                  subject: subjectsStr,
+                };
+                setSessions(updatedSessions);
+              };
+
+              return (
               <div key={idx} className="p-4 bg-gray-50 rounded-2xl border border-gray-200 space-y-3 relative">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="w-6 h-6 rounded-full bg-blue-600 text-white font-black text-xs flex items-center justify-center">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <span className="w-6 h-6 rounded-full bg-blue-600 text-white font-black text-xs flex items-center justify-center shrink-0">
                       {idx + 1}
                     </span>
                     <input
@@ -1983,110 +2174,198 @@ function ExamSchedulesManager({
                       value={ses.sessionName}
                       onChange={e => handleUpdateSession(idx, 'sessionName', e.target.value)}
                       placeholder="Nama Sesi (contoh: Sesi 1)"
-                      className="font-bold text-sm text-gray-900 bg-transparent border-b border-dashed border-gray-300 focus:border-blue-500 outline-none w-36"
+                      className="font-bold text-sm text-gray-900 bg-transparent border-b border-dashed border-gray-300 focus:border-blue-500 outline-none w-44"
                     />
                   </div>
-                  <div className="flex items-center gap-2">
-                    <div className="flex items-center gap-1 text-xs text-gray-600 bg-white px-2 py-1 rounded-lg border border-gray-200">
-                      <Clock className="w-3.5 h-3.5 text-blue-600" />
-                      <input
-                        type="time"
-                        value={ses.startTime}
-                        onChange={e => handleUpdateSession(idx, 'startTime', e.target.value)}
-                        className="bg-transparent text-xs font-bold outline-none"
-                      />
-                      <span>-</span>
-                      <input
-                        type="time"
-                        value={ses.endTime}
-                        onChange={e => handleUpdateSession(idx, 'endTime', e.target.value)}
-                        className="bg-transparent text-xs font-bold outline-none"
-                      />
-                    </div>
-                    {sessions.length > 1 && (
+                  {sessions.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveSessionRow(idx)}
+                      className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg shrink-0"
+                      title="Hapus Sesi"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+
+                {/* Dedicated 24-Hour Exam Time Bar (Locale-Independent HH:MM) */}
+                <div className="p-2.5 bg-white rounded-xl border border-blue-100 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Clock className="w-4 h-4 text-blue-600 shrink-0" />
+                    <Time24Picker
+                      label="Mulai"
+                      value={ses.startTime}
+                      onChange={(nextStart) => {
+                        const prevDur = calcTimeRangeMinutes(ses.startTime, ses.endTime);
+                        const keepDur = prevDur > 0 ? prevDur : 90;
+                        const updated = [...sessions];
+                        updated[idx] = {
+                          ...ses,
+                          startTime: nextStart,
+                          endTime: addMinutesToTime24(nextStart, keepDur),
+                        };
+                        setSessions(updated);
+                      }}
+                    />
+                    <span className="text-xs font-bold text-gray-400">s/d</span>
+                    <Time24Picker
+                      label="Selesai"
+                      value={ses.endTime}
+                      onChange={(nextEnd) => handleUpdateSession(idx, 'endTime', nextEnd)}
+                    />
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                        durationMin > 0
+                          ? 'bg-blue-50 text-blue-700 border-blue-200'
+                          : 'bg-rose-50 text-rose-700 border-rose-200'
+                      }`}
+                    >
+                      {durationMin > 0 ? `${durationMin} menit` : 'Jam tidak valid'}
+                    </span>
+                    {[60, 90, 120].map((m) => (
                       <button
+                        key={m}
                         type="button"
-                        onClick={() => handleRemoveSessionRow(idx)}
-                        className="p-1 text-red-500 hover:bg-red-50 rounded-lg"
-                        title="Hapus Sesi"
+                        onClick={() =>
+                          handleUpdateSession(idx, 'endTime', addMinutesToTime24(ses.startTime, m))
+                        }
+                        className="px-1.5 py-0.5 rounded bg-gray-100 hover:bg-blue-100 text-[10px] font-bold text-gray-700 hover:text-blue-700"
+                        title={`Set durasi ${m} menit dari jam mulai`}
                       >
-                        <Trash2 className="w-4 h-4" />
+                        {m}m
                       </button>
-                    )}
+                    ))}
                   </div>
                 </div>
 
-                {/* Subject Selection for this Session */}
+                {/* Subject Selection for this Session (Relational to Kurikulum teachingLoads) */}
                 <div>
-                  <div className="flex items-center justify-between mb-1">
+                  <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
                     <label className="text-[11px] font-bold text-gray-700">
                       Mata Pelajaran Sesi {idx + 1} <span className="text-red-500">*</span>
                     </label>
+                    {curriculumSubjects.length > 0 && (
+                      <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                        Terhubung Kurikulum ({curriculumSubjects.length} mapel)
+                      </span>
+                    )}
                   </div>
 
                   {uniqueTargetClasses.length > 1 ? (
-                    <div className="space-y-2 mb-2 p-2.5 bg-gray-50 border border-gray-200 rounded-xl">
-                      {uniqueTargetClasses.map(cls => (
-                        <div key={cls} className="flex items-center gap-2">
-                          <span className="text-[10px] font-bold text-gray-600 bg-gray-200 px-2 py-1 rounded w-20 text-center truncate" title={`Kelas ${cls}`}>Kelas {cls}</span>
-                          <div className="flex-1">
-                            <input
-                              type="text"
-                              list={`subjects-list-${idx}`}
-                              placeholder="Pilih/Ketik Mapel..."
-                              value={ses.subjectsMapping?.[cls] || ''}
-                              onChange={e => {
-                                const newMapping = { ...(ses.subjectsMapping || {}), [cls]: e.target.value };
-                                const subjectsStr = Object.entries(newMapping)
-                                  .filter(([_, v]) => v)
-                                  .map(([k, v]) => `Kls ${k}: ${v}`)
-                                  .join(' | ');
-                                
-                                const updatedSessions = [...sessions];
-                                updatedSessions[idx] = { 
-                                  ...ses, 
-                                  subjectsMapping: newMapping, 
-                                  subject: subjectsStr 
-                                };
+                    <div className="space-y-2 mb-2 p-2.5 bg-white border border-gray-200 rounded-xl">
+                      {uniqueTargetClasses.map((cls, cIdx) => {
+                        const clsSubjects = subjectsByClass[cls] || [];
+                        const otherSubjects = (curriculumSubjects.length > 0 ? curriculumSubjects : subjectsList).filter(
+                          (s) => !clsSubjects.includes(s)
+                        );
+                        const currentVal = ses.subjectsMapping?.[cls] || '';
+                        const customKey = `${idx}:${cls}`;
+                        const isKnownOption =
+                          !currentVal ||
+                          clsSubjects.includes(currentVal) ||
+                          otherSubjects.includes(currentVal);
+                        const isCustomMode = Boolean(customSubjectInputs[customKey]) || !isKnownOption;
 
-                                // Auto-suggest supervisor logic
-                                if (e.target.value && !ses.supervisorId) {
-                                  const newSub = e.target.value;
-                                  const match = teachers.find(t => 
-                                    t.teachingSubjects && t.teachingSubjects.some((ts: string) => 
-                                      ts.toLowerCase().includes(newSub.toLowerCase()) || 
-                                      newSub.toLowerCase().includes(ts.toLowerCase())
-                                    )
-                                  );
-                                  if (match) {
-                                    updatedSessions[idx].supervisorId = match.uid;
-                                  }
-                                }
-                                setSessions(updatedSessions);
-                              }}
-                              className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs text-gray-800 bg-white focus:ring-1 focus:ring-blue-500 outline-none"
-                            />
+                        return (
+                          <div key={cls} className="space-y-1">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className="text-[10px] font-bold text-indigo-800 bg-indigo-50 border border-indigo-200 px-2 py-1.5 rounded-lg w-22 text-center truncate shrink-0"
+                                title={`Kelas ${cls}`}
+                              >
+                                Kelas {cls}
+                              </span>
+                              <div className="flex-1 min-w-0">
+                                {isCustomMode ? (
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      type="text"
+                                      placeholder={`Ketik nama mapel khusus Kelas ${cls}...`}
+                                      value={currentVal}
+                                      onChange={(e) => updateClassSubjectMapping(cls, e.target.value)}
+                                      className="flex-1 border border-blue-300 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-gray-900 bg-white focus:ring-1 focus:ring-blue-500 outline-none"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setCustomSubjectInputs((prev) => ({ ...prev, [customKey]: false }))
+                                      }
+                                      className="text-[10px] font-bold text-gray-500 hover:text-blue-700 px-1.5"
+                                    >
+                                      Daftar
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <select
+                                    value={currentVal}
+                                    onChange={(e) => {
+                                      if (e.target.value === '__CUSTOM__') {
+                                        setCustomSubjectInputs((prev) => ({ ...prev, [customKey]: true }));
+                                        return;
+                                      }
+                                      updateClassSubjectMapping(cls, e.target.value);
+                                    }}
+                                    className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs font-bold text-gray-900 bg-white focus:ring-2 focus:ring-blue-500 outline-none"
+                                  >
+                                    <option value="">-- Pilih Mapel Kelas {cls} --</option>
+                                    {clsSubjects.length > 0 && (
+                                      <optgroup label={`Mapel Kurikulum Kelas ${cls} (${clsSubjects.length})`}>
+                                        {clsSubjects.map((sub) => (
+                                          <option key={sub} value={sub}>{sub}</option>
+                                        ))}
+                                      </optgroup>
+                                    )}
+                                    {otherSubjects.length > 0 && (
+                                      <optgroup label="Mapel Kurikulum Sekolah Lainnya">
+                                        {otherSubjects.map((sub) => (
+                                          <option key={sub} value={sub}>{sub}</option>
+                                        ))}
+                                      </optgroup>
+                                    )}
+                                    <option value="__CUSTOM__">+ Ketik Nama Mapel Manual...</option>
+                                  </select>
+                                )}
+                              </div>
+                              {cIdx === 0 && currentVal && (
+                                <button
+                                  type="button"
+                                  onClick={() => applySameSubjectToAllClasses(currentVal)}
+                                  className="text-[10px] font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 px-2 py-1.5 rounded-lg whitespace-nowrap shrink-0"
+                                  title={`Terapkan "${currentVal}" ke seluruh kelas di ruangan ini`}
+                                >
+                                  Samakan Semua
+                                </button>
+                              )}
+                            </div>
                           </div>
-                        </div>
-                      ))}
-                      <datalist id={`subjects-list-${idx}`}>
-                        {subjectsList.map((s, i) => (
-                          <option key={i} value={s} />
-                        ))}
-                      </datalist>
+                        );
+                      })}
                     </div>
                   ) : (
                     <>
                       <select
-                        value={ses.subject}
+                        value={
+                          !ses.subject ||
+                          singleClassSubjects.includes(ses.subject) ||
+                          otherSchoolSubjects.includes(ses.subject)
+                            ? ses.subject
+                            : '__CUSTOM__'
+                        }
                         onChange={e => {
+                          if (e.target.value === '__CUSTOM__') {
+                            setCustomSubjectInputs((prev) => ({ ...prev, [`single:${idx}`]: true }));
+                            return;
+                          }
+                          setCustomSubjectInputs((prev) => ({ ...prev, [`single:${idx}`]: false }));
                           const newSub = e.target.value;
                           handleUpdateSession(idx, 'subject', newSub);
-                          // Auto-suggest real teacher for this subject
                           if (newSub && !ses.supervisorId) {
-                            const match = teachers.find(t => 
-                              t.teachingSubjects && t.teachingSubjects.some((ts: string) => 
-                                ts.toLowerCase().includes(newSub.toLowerCase()) || 
+                            const match = teachers.find(t =>
+                              t.teachingSubjects && t.teachingSubjects.some((ts: string) =>
+                                ts.toLowerCase().includes(newSub.toLowerCase()) ||
                                 newSub.toLowerCase().includes(ts.toLowerCase())
                               )
                             );
@@ -2097,32 +2376,36 @@ function ExamSchedulesManager({
                         }}
                         className="w-full border border-gray-300 rounded-xl px-3 py-2 text-xs font-bold outline-none focus:ring-2 focus:ring-blue-500 bg-white text-gray-900 mb-1.5"
                       >
-                        <option value="">-- Pilih Mata Pelajaran --</option>
-                        <optgroup label="Muatan Umum">
-                          {subjectsList.slice(0, 11).map((sub, sIdx) => (
-                            <option key={sIdx} value={sub}>{sub}</option>
-                          ))}
-                        </optgroup>
-                        <optgroup label="Peminatan & Lainnya">
-                          {subjectsList.slice(11).map((sub, sIdx) => (
-                            <option key={sIdx} value={sub}>{sub}</option>
-                          ))}
-                        </optgroup>
+                        <option value="">-- Pilih Mata Pelajaran Kurikulum --</option>
+                        {singleClassSubjects.length > 0 && (
+                          <optgroup label={`Mapel Kurikulum Kelas ${singleClass} (${singleClassSubjects.length})`}>
+                            {singleClassSubjects.map((sub) => (
+                              <option key={sub} value={sub}>{sub}</option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {otherSchoolSubjects.length > 0 && (
+                          <optgroup label={singleClassSubjects.length > 0 ? 'Mapel Kurikulum Sekolah Lainnya' : 'Daftar Mapel Kurikulum Sekolah'}>
+                            {otherSchoolSubjects.map((sub) => (
+                              <option key={sub} value={sub}>{sub}</option>
+                            ))}
+                          </optgroup>
+                        )}
+                        <option value="__CUSTOM__">+ Ketik Nama Mapel Manual...</option>
                       </select>
 
-                      <input
-                        type="text"
-                        list={`subjects-list-${idx}`}
-                        placeholder="Atau ketik nama mata pelajaran..."
-                        value={ses.subject}
-                        onChange={e => handleUpdateSession(idx, 'subject', e.target.value)}
-                        className="w-full border border-gray-200 rounded-lg px-2.5 py-1 text-xs text-gray-700 bg-white focus:ring-1 focus:ring-blue-500 outline-none"
-                      />
-                      <datalist id={`subjects-list-${idx}`}>
-                        {subjectsList.map((s, i) => (
-                          <option key={i} value={s} />
-                        ))}
-                      </datalist>
+                      {(customSubjectInputs[`single:${idx}`] ||
+                        (ses.subject &&
+                          !singleClassSubjects.includes(ses.subject) &&
+                          !otherSchoolSubjects.includes(ses.subject))) && (
+                        <input
+                          type="text"
+                          placeholder="Ketik nama mata pelajaran khusus..."
+                          value={ses.subject}
+                          onChange={e => handleUpdateSession(idx, 'subject', e.target.value)}
+                          className="w-full border border-blue-300 rounded-lg px-2.5 py-1.5 text-xs text-gray-900 bg-white focus:ring-1 focus:ring-blue-500 outline-none"
+                        />
+                      )}
                     </>
                   )}
                 </div>
@@ -2149,7 +2432,8 @@ function ExamSchedulesManager({
                   </select>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
 
           {/* Submit Button */}

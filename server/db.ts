@@ -478,6 +478,7 @@ export async function initDatabase(): Promise<void> {
       tp_text TEXT NULL,
       question_type VARCHAR(24) NOT NULL DEFAULT 'pg',
       cognitive_level VARCHAR(16) NOT NULL DEFAULT 'MOTS',
+      difficulty_level VARCHAR(16) NOT NULL DEFAULT 'MEDIUM',
       stimulus_group_id VARCHAR(120) NULL,
       content_json LONGTEXT NOT NULL,
       answer_key_json LONGTEXT NOT NULL,
@@ -494,6 +495,17 @@ export async function initDatabase(): Promise<void> {
       INDEX idx_cbt_qb_code (tenant_id, item_code, version)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+
+  // Safe idempotent migration: add difficulty_level (EASY/MEDIUM/HARD) to existing cbt_question_bank
+  const [qbDiffCol] = await db.query<mysql.RowDataPacket[]>(
+    `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'cbt_question_bank' AND COLUMN_NAME = 'difficulty_level'`
+  );
+  if (qbDiffCol.length === 0) {
+    await db.query(
+      `ALTER TABLE cbt_question_bank ADD COLUMN difficulty_level VARCHAR(16) NOT NULL DEFAULT 'MEDIUM' AFTER cognitive_level`
+    );
+  }
 
   await db.query(`
     CREATE TABLE IF NOT EXISTS cbt_exam_sessions (

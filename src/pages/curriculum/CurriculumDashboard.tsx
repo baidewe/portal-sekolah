@@ -307,33 +307,38 @@ export default function CurriculumDashboard() {
   };
 
   const tabs = [
-    { id: 'waktu', label: 'Struktur Waktu', icon: <Clock className="w-5 h-5" /> },
-    { id: 'master', label: 'Parameter Kelas', icon: <CalendarDays className="w-5 h-5" /> },
-    { id: 'kalender', label: 'Kalender Akademik', icon: <Calendar className="w-5 h-5" /> },
-    { id: 'siswa', label: 'Manajemen Siswa', icon: <UserCircle className="w-5 h-5" /> },
-    { id: 'guru', label: 'Ketersediaan Guru (Time-Off)', icon: <Clock className="w-5 h-5" /> },
-    { id: 'beban', label: 'Beban Mengajar', icon: <BookOpen className="w-5 h-5" /> },
-    { id: 'otomatisasi', label: 'Otomatisasi Jadwal', icon: <Settings className="w-5 h-5" /> },
-    { id: 'exam', label: 'Manajemen Ujian', icon: <FileText className="w-5 h-5" /> },
-    { id: 'prota_verif', label: 'Verifikasi Prota/Promes', icon: <ClipboardCheck className="w-5 h-5" /> },
-    { id: 'ekskul_minat', label: 'Ekskul & Minat', icon: <Sparkles className="w-5 h-5 text-emerald-600" /> },
-    { id: 'supervisi', label: 'Supervisi Guru', icon: <CheckCircle2 className="w-5 h-5" /> },
-    { id: 'kb_kurikulum', label: 'Basis Pengetahuan AI (KOSP & CP)', icon: <Sparkles className="w-5 h-5" /> },
-    { id: 'rollover', label: 'Rollover Jadwal', icon: <RefreshCw className="w-5 h-5" /> },
+    { id: 'waktu', label: 'Struktur Waktu', icon: <Clock className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'master', label: 'Parameter Kelas', icon: <CalendarDays className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'kalender', label: 'Kalender Akademik', icon: <Calendar className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'siswa', label: 'Manajemen Siswa', icon: <UserCircle className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'guru', label: 'Ketersediaan Guru', icon: <Clock className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'beban', label: 'Beban Mengajar', icon: <BookOpen className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'otomatisasi', label: 'Otomatisasi Jadwal', icon: <Settings className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'exam', label: 'Manajemen Ujian', icon: <FileText className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'prota_verif', label: 'Verifikasi Prota/Promes', icon: <ClipboardCheck className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'ekskul_minat', label: 'Ekskul & Minat', icon: <Users className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'supervisi', label: 'Supervisi Guru', icon: <CheckCircle2 className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'kb_kurikulum', label: 'Basis Pengetahuan AI (KOSP & CP)', icon: <BookOpen className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'rollover', label: 'Rollover Jadwal', icon: <RefreshCw className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
   ];
 
   return (
     <div className="space-y-6">
-      <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
-        <h2 className="text-2xl font-bold text-gray-900 mb-2">Dashboard Kurikulum</h2>
-        <p className="text-gray-500 text-sm">Pusat kendali struktur waktu, rombel, kalender, jadwal KBM, ujian, verifikasi Prota/Promes, dan basis pengetahuan AI sekolah.</p>
+      <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.04)] border border-neutral-900/[0.08] p-6">
+        <h2 className="text-xl sm:text-2xl font-semibold tracking-[-0.015em] text-neutral-900">
+          Dashboard Kurikulum
+        </h2>
+        <p className="text-neutral-500 text-sm mt-1">
+          Pusat kendali struktur waktu, rombel, kalender, jadwal KBM, ujian, verifikasi Prota/Promes, dan basis pengetahuan sekolah
+        </p>
       </div>
 
       {isReadOnly && (
-        <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex items-center gap-3 text-sm text-amber-900">
-          <Lock className="w-5 h-5 text-amber-600 shrink-0" />
+        <div className="bg-amber-50 border border-amber-200/90 rounded-xl p-4 flex items-center gap-3 text-sm text-amber-900">
+          <Lock className="w-4 h-4 text-amber-700 shrink-0" strokeWidth={1.5} />
           <div>
-            <strong>Mode Arsip / Read-Only Aktif:</strong> Anda sedang meninjau periode <strong>{viewingYear?.name || 'historis'}</strong>. Perubahan data dinonaktifkan untuk menjaga integritas arsip akademik.
+            <strong className="font-semibold">Mode arsip (hanya baca):</strong> Anda sedang meninjau periode{' '}
+            <span className="font-mono tabular-nums font-medium">{viewingYear?.name || 'historis'}</span>. Perubahan data dinonaktifkan untuk menjaga integritas arsip akademik.
           </div>
         </div>
       )}
@@ -344,20 +349,22 @@ export default function CurriculumDashboard() {
         supportedTabs={['waktu', 'master', 'kalender', 'siswa', 'guru', 'beban', 'otomatisasi', 'exam', 'prota_verif', 'ekskul_minat', 'supervisi', 'kb_kurikulum', 'rollover']}
       />
 
-      <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
-        <div className="border-b border-gray-200">
-          <nav className="flex -mb-px overflow-x-auto scrollbar-hide">
+      <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.04)] border border-neutral-900/[0.08] overflow-hidden">
+        <div className="px-4 sm:px-5 py-2.5 bg-neutral-50/80 border-b border-neutral-900/[0.06]">
+          <nav className="flex items-center gap-1 overflow-x-auto lg:flex-wrap lg:overflow-visible" aria-label="Navigasi Dashboard Kurikulum">
             {tabs.map((tab) => (
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id)}
-                className={`whitespace-nowrap py-4 px-6 border-b-2 font-medium text-sm flex items-center space-x-2 transition-colors ${
+                className={`whitespace-nowrap px-3 py-1.5 rounded-lg border font-medium text-xs sm:text-[13px] flex items-center gap-2 transition-colors duration-150 ${
                   activeTab === tab.id
-                    ? 'border-blue-500 text-blue-600 bg-blue-50/50'
-                    : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
+                    ? 'bg-white text-neutral-900 border-neutral-900/[0.08] shadow-[0_1px_2px_rgba(0,0,0,0.05)]'
+                    : 'border-transparent text-neutral-600 hover:text-neutral-900 hover:bg-neutral-200/50'
                 }`}
               >
-                {tab.icon}
+                <span className={activeTab === tab.id ? 'text-blue-700' : 'text-neutral-500'}>
+                  {tab.icon}
+                </span>
                 <span>{tab.label}</span>
               </button>
             ))}

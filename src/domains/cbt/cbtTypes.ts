@@ -8,6 +8,32 @@ export type CbtQuestionType = 'pg' | 'pgk' | 'bs' | 'matching' | 'short' | 'essa
 
 export type CbtCognitiveLevel = 'LOTS' | 'MOTS' | 'HOTS';
 
+export type CbtDifficultyLevel = 'EASY' | 'MEDIUM' | 'HARD';
+
+export const CBT_DIFFICULTY_LEVEL_META: Record<
+  CbtDifficultyLevel,
+  { label: string; shortLabel: string; badgeClass: string; pRangeHint: string }
+> = {
+  EASY: {
+    label: 'Mudah',
+    shortLabel: 'Mudah',
+    badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    pRangeHint: 'Estimasi P > 0,70',
+  },
+  MEDIUM: {
+    label: 'Sedang',
+    shortLabel: 'Sedang',
+    badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+    pRangeHint: 'Estimasi P 0,30–0,70',
+  },
+  HARD: {
+    label: 'Sukar',
+    shortLabel: 'Sukar',
+    badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
+    pRangeHint: 'Estimasi P < 0,30',
+  },
+};
+
 export type CbtCurationStatus =
   | 'DRAFT'
   | 'SIAP_UJI'
@@ -117,6 +143,7 @@ export interface CbtQuestionBankItem {
   tpText?: string | null;
   questionType: CbtQuestionType;
   cognitiveLevel: CbtCognitiveLevel;
+  difficultyLevel: CbtDifficultyLevel;
   stimulusGroupId?: string | null;
   content: CbtQuestionContent;
   answerKey: CbtAnswerKey;
@@ -154,6 +181,9 @@ export interface CbtPackageEquivalenceReport {
     lotsCount: number;
     motsCount: number;
     hotsCount: number;
+    easyCount: number;
+    mediumCount: number;
+    hardCount: number;
     tpCount: number;
     cooldownItemCount: number;
   }>;
@@ -361,3 +391,110 @@ export const CBT_SESSION_STATUS_META: Record<
   ACTIVE: { label: 'Berlangsung (Aktif)', badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
   CLOSED: { label: 'Ditutup', badgeClass: 'bg-slate-100 text-slate-600 border-slate-200' },
 };
+
+// =========================================================================
+// Phase 3 Runtime Types: Student Exam Runner & Live Proctor Dashboard
+// =========================================================================
+
+export type CbtAttemptStatus = 'IN_PROGRESS' | 'LOCKED' | 'SUBMITTED' | 'FORCE_SUBMITTED';
+
+export interface CbtStudentAnswerValue {
+  selectedOptionId?: string; // pg (always stored as canonical option ID)
+  selectedOptionIds?: string[]; // pgk
+  statementAnswers?: Record<string, 'Benar' | 'Salah'>; // bs
+  matchedPairs?: Record<string, string>; // matching: premiseId -> responseId
+  shortAnswer?: string; // short
+  essayAnswer?: string; // essay
+}
+
+/**
+ * Sanitized question sent to student browser — NEVER contains answerKey!
+ */
+export interface CbtRunnerQuestion {
+  questionId: string;
+  itemCode: string;
+  displayNumber: number;
+  questionType: CbtQuestionType;
+  cognitiveLevel: CbtCognitiveLevel;
+  difficultyLevel: CbtDifficultyLevel;
+  weight: number;
+  stimulusGroupId?: string | null;
+  content: Omit<CbtQuestionContent, 'explanation'>;
+  /** Option order locked for this student attempt (canonical option IDs) */
+  optionOrder?: string[];
+  /** Statement order locked for BS */
+  statementOrder?: string[];
+  /** Right-column response order locked for Matching */
+  responseOrder?: string[];
+}
+
+export interface CbtActiveAttemptPayload {
+  attemptId: string;
+  sessionId: string;
+  sessionTitle: string;
+  subject: string;
+  packageId: string;
+  packageCode: string;
+  packageTitle: string;
+  status: CbtAttemptStatus;
+  isLocked: boolean;
+  lockReason?: string | null;
+  tabViolations: number;
+  unlockCount: number;
+  lockAfterViolations: number;
+  maxTotalViolations: number;
+  startedAt: number;
+  serverNow: number;
+  examDate?: string;
+  startTime?: string;
+  endTime?: string;
+  scheduleEndAt?: number | null;
+  durationMinutes: number;
+  extraMinutes: number;
+  minMinutesBeforeFinish: number;
+  showScoreAfterSubmit: boolean;
+  requireExambro: boolean;
+  deviceSessionToken: string;
+  totalQuestions: number;
+  answeredCount: number;
+  finalScore: number | null;
+  submittedAt: number | null;
+  questions: CbtRunnerQuestion[];
+  savedAnswers: Record<
+    string,
+    {
+      answer: CbtStudentAnswerValue;
+      isDoubtful: boolean;
+      updatedAt: number;
+    }
+  >;
+}
+
+export interface CbtProctorAttemptRow {
+  attemptId: string;
+  sessionId: string;
+  packageId: string;
+  packageCode: string;
+  studentUid: string;
+  studentName: string;
+  className: string;
+  participantNumber: string;
+  roomId: string;
+  roomName: string;
+  seatNumber: number;
+  authMethodUsed: string;
+  status: CbtAttemptStatus;
+  isLocked: boolean;
+  lockReason?: string | null;
+  tabViolations: number;
+  unlockCount: number;
+  maxTotalViolations: number;
+  extraMinutes: number;
+  answeredCount: number;
+  totalQuestions: number;
+  finalScore: number | null;
+  startedAt: number;
+  lastHeartbeatAt: number | null;
+  submittedAt: number | null;
+  isOnline: boolean;
+}

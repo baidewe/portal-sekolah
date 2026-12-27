@@ -113,28 +113,32 @@ export default function TeacherDashboard() {
   }, [profile?.uid, isVirtualMode]);
 
   const tabs = [
-    { id: 'absensi', label: 'Absensi & Jurnal', icon: <Users className="w-5 h-5" /> },
-    { id: 'interaksi', label: 'Siswa & Ekskul', icon: <MessageSquare className="w-5 h-5 text-indigo-600" /> },
-    { id: 'piket', label: 'Guru Piket', icon: <AlertCircle className="w-5 h-5" /> },
-    ...(homeroomClass ? [{ id: 'walikelas', label: 'Wali Kelas', icon: <Users className="w-5 h-5 text-indigo-500" /> }] : []),
-    { id: 'promes', label: 'Prota & Promes', icon: <BookOpen className="w-5 h-5" /> },
-    { id: 'materi', label: 'RPP & LKPD', icon: <FileText className="w-5 h-5" /> },
-    { id: 'lms', label: 'Kelas Digital (LMS)', icon: <CheckSquare className="w-5 h-5" /> },
-    { id: 'cbt_bank', label: 'Bank Soal CBT', icon: <BookOpen className="w-5 h-5 text-indigo-600" /> },
-    { id: 'nilai', label: 'Input Nilai', icon: <Award className="w-5 h-5" /> },
-    { id: 'supervisi', label: 'Supervisi Admin', icon: <CheckCircle className="w-5 h-5" /> },
-    { id: 'legal', label: 'Berkas Legal', icon: <ShieldCheck className="w-5 h-5" /> },
-    { id: 'catatan', label: 'Catatan Khusus', icon: <MessageSquare className="w-5 h-5" /> },
-    { id: 'ketersediaan', label: 'Ketersediaan Waktu', icon: <Clock className="w-5 h-5" /> },
-    { id: 'tools', label: 'Alat Guru', icon: <Key className="w-5 h-5" /> },
+    { id: 'absensi', label: 'Absensi & Jurnal', icon: <Users className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'interaksi', label: 'Siswa & Ekskul', icon: <MessageSquare className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'piket', label: 'Guru Piket', icon: <AlertCircle className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    ...(homeroomClass ? [{ id: 'walikelas', label: 'Wali Kelas', icon: <Users className="w-4 h-4 shrink-0" strokeWidth={1.5} /> }] : []),
+    { id: 'promes', label: 'Prota & Promes', icon: <BookOpen className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'materi', label: 'RPP & LKPD', icon: <FileText className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'lms', label: 'Kelas Digital (LMS)', icon: <CheckSquare className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'cbt_bank', label: 'Bank Soal CBT', icon: <BookOpen className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'nilai', label: 'Input Nilai', icon: <Award className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'supervisi', label: 'Supervisi Admin', icon: <CheckCircle className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'legal', label: 'Berkas Legal', icon: <ShieldCheck className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'catatan', label: 'Catatan Khusus', icon: <MessageSquare className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'ketersediaan', label: 'Ketersediaan Waktu', icon: <Clock className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'tools', label: 'Alat Guru', icon: <Key className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
   ];
 
   return (
     <div className="space-y-6">
-      <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.04)] border border-neutral-900/[0.08] p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h2 className="text-2xl font-bold text-gray-900 mb-1">Dashboard Guru</h2>
-          <p className="text-gray-500">Kelola kelas, absensi, materi, dan nilai siswa.</p>
+          <h2 className="text-xl sm:text-2xl font-semibold tracking-[-0.015em] text-neutral-900">
+            Dashboard Guru
+          </h2>
+          <p className="text-neutral-500 text-sm mt-1">
+            Kelola kelas, absensi, materi, bank soal, dan nilai siswa
+          </p>
         </div>
         <TeacherPersonalAiButton />
       </div>
@@ -145,20 +149,22 @@ export default function TeacherDashboard() {
 
       <TeacherSelfPerformanceCard tenantId={activeTenant?.id} onNavigateTab={setActiveTab} />
 
-      <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
-        <div className="border-b border-gray-200">
-          <nav className="flex -mb-px overflow-x-auto">
+      <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.04)] border border-neutral-900/[0.08] overflow-hidden">
+        <div className="px-4 sm:px-5 py-2.5 bg-neutral-50/80 border-b border-neutral-900/[0.06]">
+          <nav className="flex items-center gap-1 overflow-x-auto lg:flex-wrap lg:overflow-visible" aria-label="Navigasi Dashboard Guru">
             {tabs.map((tab) => (
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id)}
-                className={`whitespace-nowrap py-4 px-6 border-b-2 font-medium text-sm flex items-center space-x-2 transition-colors ${
+                className={`whitespace-nowrap px-3 py-1.5 rounded-lg border font-medium text-xs sm:text-[13px] flex items-center gap-2 transition-colors duration-150 ${
                   activeTab === tab.id
-                    ? 'border-blue-500 text-blue-600'
-                    : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
+                    ? 'bg-white text-neutral-900 border-neutral-900/[0.08] shadow-[0_1px_2px_rgba(0,0,0,0.05)]'
+                    : 'border-transparent text-neutral-600 hover:text-neutral-900 hover:bg-neutral-200/50'
                 }`}
               >
-                {tab.icon}
+                <span className={activeTab === tab.id ? 'text-blue-700' : 'text-neutral-500'}>
+                  {tab.icon}
+                </span>
                 <span>{tab.label}</span>
               </button>
             ))}

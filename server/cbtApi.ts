@@ -19,6 +19,8 @@ import {
 } from '../src/domains/cbt/cbtFoundationUtils';
 import { resolveCbtCapabilities } from '../src/domains/cbt/cbtAccessUtils';
 import { createCbtQuestionBankRouter } from './cbtQuestionBankApi';
+import { createCbtRuntimeRouter } from './cbtRuntimeApi';
+import { createCbtAnalyticsRouter } from './cbtAnalyticsApi';
 import type {
   CbtAuthMode,
   CbtCapabilities,
@@ -409,6 +411,25 @@ export function createCbtRouter(): Router {
 
   // Phase 2: Living Item Bank, Versioning, BYOK AI Generator & Multi-Package Studio
   router.use('/bank', createCbtQuestionBankRouter());
+
+  // Phase 3: Student Exam Runtime, Hard Proctoring & Live Proctor Room
+  router.use(
+    '/',
+    createCbtRuntimeRouter({
+      getCbtSessionPayload,
+      resolveCallerCbtCapabilities,
+      writeCbtAuditLog,
+    })
+  );
+
+  // Phase 4: Layer 1 CTT Psychometrics, Layer 2 AI Item Curator, Essay Grading & E-Raport Sync
+  router.use(
+    '/analytics',
+    createCbtAnalyticsRouter({
+      resolveCallerCbtCapabilities,
+      writeCbtAuditLog,
+    })
+  );
 
   // =========================================================================
   // 1. PUBLIC PORTAL INFO (Safe, zero-secret metadata for /ujian shell)

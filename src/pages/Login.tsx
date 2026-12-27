@@ -232,12 +232,12 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-slate-50 via-white to-slate-100/80 flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-8">
+    <div className="min-h-screen bg-[#fafafa] text-neutral-900 flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-8">
       <div className="mx-auto w-full max-w-md">
-        {/* School Identity Header (Cleanly separated from "Login") */}
+        {/* School Identity Header */}
         <div className="flex flex-col items-center text-center">
           {tenantProfile?.logoUrl ? (
-            <div className="h-20 w-20 rounded-2xl bg-white p-2.5 shadow-sm ring-1 ring-slate-200/80 flex items-center justify-center">
+            <div className="h-16 w-16 rounded-2xl bg-white p-2 border border-neutral-900/[0.08] shadow-[0_1px_2px_rgba(0,0,0,0.05)] flex items-center justify-center">
               <img
                 src={tenantProfile.logoUrl}
                 alt={schoolDisplayName}
@@ -246,76 +246,73 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
             </div>
           ) : (
             <div
-              className="h-20 w-20 rounded-2xl shadow-md flex items-center justify-center"
+              className="h-16 w-16 rounded-2xl flex items-center justify-center"
               style={{ backgroundColor: brandColor }}
             >
-              <span className="text-white font-bold text-3xl">
+              <span className="text-white font-semibold text-2xl">
                 {schoolDisplayName.substring(0, 1).toUpperCase()}
               </span>
             </div>
           )}
 
-          <span
-            className="mt-5 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-[0.16em] bg-white border border-slate-200/80 shadow-2xs"
-            style={{ color: brandColor }}
-          >
-            <ShieldCheck className="w-3.5 h-3.5" />
-            {tenantProfile ? 'Portal Login Sekolah' : 'Portal Platform Admin'}
-          </span>
+          <div className="mt-4 inline-flex items-center gap-1.5 text-xs font-medium text-neutral-500">
+            <ShieldCheck className="w-4 h-4 shrink-0" style={{ color: brandColor }} strokeWidth={1.5} />
+            <span>{tenantProfile ? 'Portal login sekolah' : 'Portal administrator platform'}</span>
+          </div>
 
-          <h1 className="mt-3 text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 leading-snug text-balance max-w-sm">
+          <h1 className="mt-1.5 text-xl sm:text-2xl font-semibold tracking-[-0.01em] text-neutral-900 leading-snug text-balance max-w-sm">
             {schoolDisplayName}
           </h1>
         </div>
 
-        {/* Elevated Login Card */}
-        <div className="mt-7 bg-white rounded-2xl shadow-xl shadow-slate-200/60 border border-slate-200/75 overflow-hidden">
-          <div className="h-1.5 w-full" style={{ backgroundColor: brandColor }} />
+        {/* Login Card */}
+        <div className="mt-6 bg-white rounded-2xl shadow-[0_8px_24px_rgba(0,0,0,0.06)] border border-neutral-900/[0.08] overflow-hidden">
+          <div className="h-1 w-full" style={{ backgroundColor: brandColor }} />
 
-          <div className="p-7 sm:p-8 space-y-5">
+          <div className="p-6 sm:p-8 space-y-5">
             {handoffUiState !== 'inactive' && (
-              <div className="rounded-xl bg-blue-50 border border-blue-200 p-4 text-center space-y-3">
-                <p className="text-xs font-bold text-blue-900">
+              <div className="rounded-xl bg-blue-50/80 border border-blue-200/80 p-4 text-center space-y-3">
+                <p className="text-xs font-semibold text-blue-950">
                   {handoffUiState === 'handoff_ready'
-                    ? 'Login Google Berhasil — Kembali ke Aplikasi EduOS'
+                    ? 'Login Google berhasil — kembali ke aplikasi EduOS'
                     : handoffUiState === 'existing_session_choice'
-                      ? 'Sesi Google Aktif di Chrome'
-                      : 'Login Google untuk Aplikasi EduOS Android'}
+                      ? 'Sesi Google aktif di Chrome'
+                      : 'Login Google untuk aplikasi EduOS Android'}
                 </p>
 
                 {handoffUiState === 'handoff_ready' && (
                   <div className="space-y-2">
                     <a
                       href={mobileHandoffUrl}
-                      className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 shadow-sm"
+                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-blue-700 text-white text-xs font-medium hover:bg-blue-800 transition-colors duration-150"
                     >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      <span>Buka Kembali Aplikasi EduOS</span>
+                      <ExternalLink className="w-4 h-4" strokeWidth={1.5} />
+                      <span>Buka kembali aplikasi EduOS</span>
                     </a>
                     <button
                       type="button"
                       onClick={handleSwitchGoogleAccountInHandoff}
                       disabled={isLoggingIn || handoffBusy}
-                      className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-white border border-blue-200 text-blue-700 text-xs font-semibold hover:bg-blue-100/60 disabled:opacity-50 cursor-pointer"
+                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-white border border-blue-200 text-blue-800 text-xs font-medium hover:bg-blue-50 disabled:opacity-50 transition-colors duration-150 cursor-pointer"
                     >
-                      <LogOut className="w-3.5 h-3.5" />
-                      <span>{isLoggingIn ? 'Memproses...' : 'Ganti Akun Google Lain'}</span>
+                      <LogOut className="w-4 h-4" strokeWidth={1.5} />
+                      <span>{isLoggingIn ? 'Memproses...' : 'Ganti akun Google lain'}</span>
                     </button>
                   </div>
                 )}
 
                 {handoffUiState === 'existing_session_choice' && (
                   <div className="space-y-2.5">
-                    <p className="text-[11px] text-blue-800 leading-relaxed break-words">
-                      Saat ini Chrome masuk sebagai <strong>{user?.email}</strong>. Lanjutkan ke Aplikasi EduOS atau pilih akun Google lain.
+                    <p className="text-xs text-blue-900 leading-relaxed break-words">
+                      Saat ini Chrome masuk sebagai <strong className="font-semibold">{user?.email}</strong>. Lanjutkan ke aplikasi EduOS atau pilih akun Google lain.
                     </p>
                     <button
                       type="button"
                       onClick={completeMobileAppHandoff}
                       disabled={handoffBusy || isLoggingIn}
-                      className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 shadow-sm disabled:opacity-50 cursor-pointer"
+                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-blue-700 text-white text-xs font-medium hover:bg-blue-800 disabled:opacity-50 transition-colors duration-150 cursor-pointer"
                     >
-                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                      <ExternalLink className="w-4 h-4 shrink-0" strokeWidth={1.5} />
                       <span className="truncate">
                         {handoffBusy ? 'Menyiapkan sesi...' : `Lanjutkan sebagai ${user?.email || 'akun ini'}`}
                       </span>
@@ -324,48 +321,48 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
                       type="button"
                       onClick={handleSwitchGoogleAccountInHandoff}
                       disabled={handoffBusy || isLoggingIn}
-                      className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-white border border-blue-200 text-blue-700 text-xs font-semibold hover:bg-blue-100/60 disabled:opacity-50 cursor-pointer"
+                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-white border border-blue-200 text-blue-800 text-xs font-medium hover:bg-blue-50 disabled:opacity-50 transition-colors duration-150 cursor-pointer"
                     >
-                      <LogOut className="w-3.5 h-3.5 shrink-0" />
-                      <span>{isLoggingIn ? 'Memproses...' : 'Ganti Akun Google Lain'}</span>
+                      <LogOut className="w-4 h-4 shrink-0" strokeWidth={1.5} />
+                      <span>{isLoggingIn ? 'Memproses...' : 'Ganti akun Google lain'}</span>
                     </button>
                   </div>
                 )}
 
                 {handoffUiState === 'fresh_google_login' && (
-                  <p className="text-[11px] text-blue-700 leading-relaxed">
-                    Tekan tombol <strong>Masuk / Daftar dengan Google</strong> di bawah ini di browser Chrome Anda. Setelah memilih akun Google, Anda akan otomatis kembali ke aplikasi EduOS.
+                  <p className="text-xs text-blue-800 leading-relaxed">
+                    Tekan tombol <strong className="font-semibold">Masuk / Daftar dengan Google</strong> di bawah ini di browser Chrome Anda. Setelah memilih akun Google, Anda akan otomatis kembali ke aplikasi EduOS.
                   </p>
                 )}
               </div>
             )}
 
             {isParentInviteMode ? (
-              <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-4 text-center space-y-1.5">
-                <p className="text-xs font-extrabold uppercase tracking-wider text-emerald-700">
-                  Undangan Portal Orang Tua
+              <div className="rounded-xl bg-emerald-50/70 border border-emerald-200/80 p-4 text-center space-y-1.5">
+                <p className="text-xs font-medium text-emerald-700">
+                  Undangan portal orang tua
                 </p>
-                <h2 className="text-base font-bold text-slate-900">
-                  Hubungkan Akun Orang Tua Anda
+                <h2 className="text-base font-semibold text-neutral-900">
+                  Hubungkan akun orang tua Anda
                 </h2>
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  Klik tombol <strong>Masuk dengan Google</strong> di bawah ini (1 klik). Setelah masuk, akun Anda otomatis terhubung dengan putra/putri Anda.
+                <p className="text-xs text-neutral-600 leading-relaxed">
+                  Klik tombol <strong className="font-medium text-neutral-800">Masuk dengan Google</strong> di bawah ini. Setelah masuk, akun Anda otomatis terhubung dengan putra/putri Anda.
                 </p>
               </div>
             ) : (
               <div className="text-center space-y-1">
-                <h2 className="text-base font-bold text-slate-900">
-                  {tenantProfile ? 'Masuk ke Akun Anda' : 'Masuk Administrator Platform'}
+                <h2 className="text-base font-semibold text-neutral-900">
+                  {tenantProfile ? 'Masuk ke akun Anda' : 'Masuk administrator platform'}
                 </h2>
-                <p className="text-xs text-slate-500 leading-relaxed">
-                  Gunakan Email / NISN &amp; Password atau masuk 1-klik dengan Google.
+                <p className="text-xs text-neutral-500 leading-relaxed">
+                  Gunakan email atau NISN dan password, atau masuk dengan Google
                 </p>
               </div>
             )}
 
             {error && (
               <div
-                className={`px-4 py-3 rounded-xl text-xs sm:text-sm leading-relaxed border ${
+                className={`px-3.5 py-3 rounded-lg text-xs sm:text-sm leading-relaxed border ${
                   errorCode === 'ALUMNI_GOOGLE_ONLY'
                     ? 'bg-amber-50 border-amber-300 text-amber-900'
                     : 'bg-red-50 border-red-200 text-red-700'
@@ -382,7 +379,7 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
                   onClick={handleLogin}
                   disabled={isLoggingIn}
                   style={{ backgroundColor: brandColor }}
-                  className="w-full flex items-center justify-center gap-3 py-3 px-4 rounded-xl text-sm font-bold text-white shadow-md hover:opacity-95 active:scale-[0.99] disabled:opacity-50 transition-all cursor-pointer"
+                  className="w-full flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-lg text-sm font-medium text-white hover:opacity-95 active:scale-[0.98] disabled:opacity-50 transition-[opacity,transform] duration-150 cursor-pointer"
                 >
                   <svg className="w-4 h-4 shrink-0 bg-white rounded-full p-0.5" viewBox="0 0 24 24" aria-hidden="true">
                     <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z" />
@@ -390,28 +387,28 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
                     <path fill="#FBBC05" d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z" />
                     <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z" />
                   </svg>
-                  <span>{isLoggingIn ? 'Memproses...' : 'Masuk dengan Google (1 Klik)'}</span>
+                  <span>{isLoggingIn ? 'Memproses...' : 'Masuk dengan Google'}</span>
                 </button>
                 <div className="text-center">
                   <button
                     type="button"
                     onClick={() => setShowPasswordFormInInvite((v) => !v)}
-                    className="text-xs font-medium text-slate-500 hover:text-slate-800 underline"
+                    className="text-xs font-medium text-neutral-500 hover:text-neutral-900 underline underline-offset-2 transition-colors duration-150"
                   >
-                    {showPasswordFormInInvite ? 'Sembunyikan login password' : 'Sudah punya akun Email & Password?'}
+                    {showPasswordFormInInvite ? 'Sembunyikan login password' : 'Sudah punya akun email dan password?'}
                   </button>
                 </div>
               </div>
             )}
 
             {(!isParentInviteMode || showPasswordFormInInvite) && !(isMobileHandoffMode && !runningInAndroidApk) && (
-            <form onSubmit={handlePasswordLogin} className="space-y-3.5">
+            <form onSubmit={handlePasswordLogin} className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Email / NISN / Username
+                <label className="block text-xs font-medium text-neutral-700 mb-1.5">
+                  Email, NISN, atau username
                 </label>
                 <div className="relative">
-                  <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <UserIcon className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" strokeWidth={1.5} />
                   <input
                     type="text"
                     autoComplete="username"
@@ -419,33 +416,33 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
                     value={identifier}
                     onChange={(e) => setIdentifier(e.target.value)}
                     placeholder="nama@email.com atau NISN"
-                    className="w-full pl-10 pr-3.5 py-2.5 text-sm rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+                    className="w-full pl-9 pr-3.5 py-2.5 text-sm rounded-lg border border-neutral-300 bg-white text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 transition-[border-color,box-shadow] duration-150"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label className="block text-xs font-medium text-neutral-700 mb-1.5">
                   Password
                 </label>
                 <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <Lock className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" strokeWidth={1.5} />
                   <input
                     type={showPassword ? 'text' : 'password'}
                     autoComplete="current-password"
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Masukkan password Anda"
-                    className="w-full pl-10 pr-10 py-2.5 text-sm rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500"
+                    placeholder="Password"
+                    className="w-full pl-9 pr-10 py-2.5 text-sm rounded-lg border border-neutral-300 bg-white text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 transition-[border-color,box-shadow] duration-150"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword((v) => !v)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-700 p-1 rounded-md transition-colors duration-150"
                     aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
                   >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    {showPassword ? <EyeOff className="w-4 h-4" strokeWidth={1.5} /> : <Eye className="w-4 h-4" strokeWidth={1.5} />}
                   </button>
                 </div>
               </div>
@@ -454,7 +451,7 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
                 type="submit"
                 disabled={isLoggingIn || !identifier.trim() || !password}
                 style={{ backgroundColor: brandColor }}
-                className="w-full py-2.5 px-4 rounded-xl shadow-sm text-sm font-semibold text-white hover:opacity-95 active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed transition-all cursor-pointer"
+                className="w-full py-2.5 px-4 rounded-lg text-sm font-medium text-white hover:opacity-95 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed transition-[opacity,transform] duration-150 cursor-pointer"
               >
                 {isLoggingIn ? 'Memproses...' : 'Masuk'}
               </button>
@@ -464,12 +461,12 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
             {!isParentInviteMode && handoffUiState !== 'existing_session_choice' && handoffUiState !== 'handoff_ready' && (
             <>
             {!(isMobileHandoffMode && !runningInAndroidApk) && (
-            <div className="relative flex items-center py-1">
-              <div className="flex-grow border-t border-slate-200" />
-              <span className="shrink mx-3 text-[11px] font-medium text-slate-400 uppercase tracking-wider">
+            <div className="relative flex items-center py-0.5">
+              <div className="flex-grow border-t border-neutral-900/[0.08]" />
+              <span className="shrink mx-3 text-xs text-neutral-400">
                 atau
               </span>
-              <div className="flex-grow border-t border-slate-200" />
+              <div className="flex-grow border-t border-neutral-900/[0.08]" />
             </div>
             )}
 
@@ -477,10 +474,10 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
               type="button"
               onClick={handleLogin}
               disabled={isLoggingIn}
-              className={`w-full flex items-center justify-center gap-3 py-2.5 px-4 rounded-xl text-sm font-semibold text-slate-700 bg-white border hover:bg-slate-50 active:scale-[0.99] focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 disabled:opacity-50 disabled:cursor-not-allowed transition-all cursor-pointer ${
+              className={`w-full flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-lg text-sm font-medium text-neutral-800 bg-white border hover:bg-neutral-50 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600/25 disabled:opacity-50 disabled:cursor-not-allowed transition-[background-color,border-color,transform] duration-150 cursor-pointer ${
                 errorCode === 'ALUMNI_GOOGLE_ONLY'
-                  ? 'border-amber-500 ring-2 ring-amber-400/50 shadow-md'
-                  : 'border-slate-300 shadow-2xs'
+                  ? 'border-amber-500 ring-2 ring-amber-400/40'
+                  : 'border-neutral-900/[0.12]'
               }`}
             >
               <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
@@ -507,27 +504,27 @@ export default function Login({ tenantProfile }: { tenantProfile?: TenantPublicP
             )}
 
             {tenantProfile && (
-              <p className="text-[11px] text-center text-slate-400">
-                Akun <strong>Alumni</strong> wajib menggunakan tombol <em>Masuk / Daftar dengan Google</em>.
+              <p className="text-xs text-center text-neutral-500">
+                Akun <strong className="font-medium text-neutral-700">Alumni</strong> wajib menggunakan tombol Masuk / Daftar dengan Google.
               </p>
             )}
 
-            <div className="pt-3 border-t border-slate-100 flex flex-col items-center gap-2 text-center">
+            <div className="pt-3 border-t border-neutral-900/[0.06] flex flex-col items-center gap-2 text-center">
               <Link
                 to={location.pathname.startsWith('/s/') ? location.pathname.replace(/\/login.*$/, '') : '/'}
-                className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-slate-500 hover:text-slate-900 transition-colors"
+                className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-neutral-500 hover:text-neutral-900 transition-colors duration-150"
               >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                Kembali ke Beranda
+                <ArrowLeft className="w-4 h-4" strokeWidth={1.5} />
+                Kembali ke beranda
               </Link>
               {runningInAndroidApk && (
                 <button
                   type="button"
                   onClick={() => openNativeSchoolSwitcher()}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:text-blue-800 transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700 hover:text-blue-900 transition-colors duration-150 cursor-pointer"
                 >
-                  <Building2 className="w-3.5 h-3.5" />
-                  Ganti Alamat Portal Sekolah
+                  <Building2 className="w-4 h-4" strokeWidth={1.5} />
+                  Ganti alamat portal sekolah
                 </button>
               )}
             </div>

@@ -18,7 +18,9 @@ import {
   X,
   UserPlus,
   Trash2,
+  MonitorCheck,
 } from 'lucide-react';
+import CbtLiveProctorModal from './CbtLiveProctorModal';
 import { useTenant } from '../../foundation/tenant/TenantContext';
 import { usePeriod } from '../../contexts/PeriodContext';
 import { useVirtualMode } from '../../contexts/VirtualModeContext';
@@ -73,6 +75,7 @@ export default function CurriculumCbtControlPanel({
   const [rotatingId, setRotatingId] = useState<string | null>(null);
   const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [proctorSession, setProctorSession] = useState<CbtExamSession | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [nowTick, setNowTick] = useState(Date.now());
 
@@ -484,22 +487,21 @@ export default function CurriculumCbtControlPanel({
 
       {/* Top Row: Participant Credentials Bridge & Standalone Portal Link */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <div className="lg:col-span-2 bg-white rounded-2xl border border-gray-200 p-5 shadow-xs space-y-4">
+        <div className="lg:col-span-2 bg-white rounded-2xl border border-neutral-900/[0.08] p-5 shadow-[0_1px_2px_rgba(0,0,0,0.04)] space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
             <div>
-              <h3 className="text-base font-bold text-gray-900 flex items-center gap-2">
-                <Users className="w-5 h-5 text-blue-600" />
-                Kredensial Kartu Peserta CBT (Tersinkron Ruang Ujian)
+              <h3 className="text-base font-semibold text-neutral-900 flex items-center gap-2">
+                <Users className="w-4 h-4 text-neutral-500" strokeWidth={1.5} />
+                Kredensial kartu peserta CBT
               </h3>
-              <p className="text-xs text-gray-500 mt-1">
-                Otomatis membaca <strong>{rooms.length} Ruang Ujian</strong> ({totalMappedStudentsInRooms} siswa
-                terpetakan) dari tab Pemetaan Ruang untuk menerbitkan <strong>Nomor Peserta</strong> &amp;{' '}
-                <strong>Password Ujian</strong> tanpa unggah Excel ulang.
+              <p className="text-xs text-neutral-500 mt-1 leading-relaxed">
+                Otomatis membaca <strong className="font-mono tabular-nums font-medium text-neutral-800">{rooms.length} ruang ujian</strong> ({totalMappedStudentsInRooms} siswa
+                terpetakan) dari tab Pemetaan Ruang untuk menerbitkan Nomor Peserta dan Password Ujian tanpa unggah Excel ulang.
               </p>
             </div>
             <div className="text-right shrink-0">
-              <div className="text-2xl font-black text-blue-700">{totalCredentials}</div>
-              <div className="text-[11px] font-semibold text-gray-500 uppercase">Kartu Aktif</div>
+              <div className="font-mono tabular-nums text-2xl font-medium text-blue-700">{totalCredentials}</div>
+              <div className="text-xs text-neutral-500">Kartu aktif</div>
             </div>
           </div>
 
@@ -508,7 +510,7 @@ export default function CurriculumCbtControlPanel({
               {credentialsByRoom.map((r) => (
                 <span
                   key={r.roomId || r.roomName}
-                  className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 border border-slate-200"
+                  className="font-mono tabular-nums text-xs font-medium px-2.5 py-1 rounded-md bg-neutral-100 text-neutral-700 border border-neutral-900/[0.08]"
                 >
                   {r.roomName}: {r.count} siswa
                 </span>
@@ -521,14 +523,14 @@ export default function CurriculumCbtControlPanel({
               type="button"
               disabled={syncingCreds || totalMappedStudentsInRooms === 0}
               onClick={() => handleSyncCredentials(false)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-xs font-medium transition-colors duration-150"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${syncingCreds ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 ${syncingCreds ? 'animate-spin' : ''}`} strokeWidth={1.5} />
               {syncingCreds
                 ? 'Menerbitkan...'
                 : totalCredentials > 0
-                  ? 'Sinkronkan Ulang dari Ruang Ujian'
-                  : 'Terbitkan Nomor Peserta & Password'}
+                  ? 'Sinkronkan ulang dari ruang ujian'
+                  : 'Terbitkan nomor peserta & password'}
             </button>
 
             {totalCredentials > 0 && (
@@ -536,27 +538,27 @@ export default function CurriculumCbtControlPanel({
                 <button
                   type="button"
                   onClick={() => onQuickPrintCards?.('kartu_peserta')}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-bold transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white hover:bg-neutral-50 text-neutral-800 border border-neutral-300 text-xs font-medium transition-colors duration-150"
                 >
-                  <Printer className="w-3.5 h-3.5" />
-                  Cetak Kartu Peserta
+                  <Printer className="w-3.5 h-3.5 text-neutral-500" strokeWidth={1.5} />
+                  Cetak kartu peserta
                 </button>
                 <button
                   type="button"
                   onClick={() => onQuickPrintCards?.('kartu_proktor')}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white hover:bg-neutral-50 text-neutral-800 border border-neutral-300 text-xs font-medium transition-colors duration-150"
                 >
-                  <Printer className="w-3.5 h-3.5" />
-                  Cetak Kartu Pengawas
+                  <Printer className="w-3.5 h-3.5 text-neutral-500" strokeWidth={1.5} />
+                  Cetak kartu pengawas
                 </button>
                 <button
                   type="button"
                   disabled={syncingCreds}
                   onClick={() => handleSyncCredentials(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-red-50 text-red-600 border border-red-200 text-xs font-semibold transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white hover:bg-red-50 text-red-700 border border-red-200/80 text-xs font-medium transition-colors duration-150"
                 >
-                  <KeyRound className="w-3.5 h-3.5" />
-                  Acak Ulang Password
+                  <KeyRound className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  Acak ulang password
                 </button>
               </>
             )}
@@ -564,38 +566,38 @@ export default function CurriculumCbtControlPanel({
         </div>
 
         {/* Standalone Exam Portal Shortcut */}
-        <div className="bg-gradient-to-br from-slate-900 to-blue-950 text-white rounded-2xl p-5 shadow-xs flex flex-col justify-between space-y-4">
+        <div className="bg-[#141415] text-[#ededed] rounded-2xl border border-white/[0.08] p-5 flex flex-col justify-between space-y-4">
           <div>
-            <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-blue-300 mb-1.5">
-              <ShieldCheck className="w-3.5 h-3.5" />
-              Portal Khusus Ujian (Sesi Terisolasi)
+            <div className="inline-flex items-center gap-1.5 text-xs font-medium text-[#a1a1a6] mb-1.5">
+              <ShieldCheck className="w-4 h-4 text-blue-400" strokeWidth={1.5} />
+              <span>Portal khusus ujian · sesi terisolasi</span>
             </div>
-            <h4 className="text-base font-bold">Pintu Masuk Peserta CBT</h4>
-            <p className="text-xs text-slate-300 mt-1 leading-relaxed">
-              Layar fokus ringan tanpa menu portal harian. Mendukung <strong>Kartu Ujian</strong> (Nomor Peserta +
-              Password + Token) &amp; <strong>SSO Hybrid</strong>.
+            <h4 className="text-base font-semibold text-[#ededed]">Pintu masuk peserta CBT</h4>
+            <p className="text-xs text-[#a1a1a6] mt-1 leading-relaxed">
+              Layar fokus ringan tanpa menu portal harian. Mendukung <strong className="font-medium text-[#ededed]">Kartu Ujian</strong> (Nomor Peserta +
+              Password + Token) dan <strong className="font-medium text-[#ededed]">SSO Hybrid</strong>.
             </p>
           </div>
           <div className="space-y-2">
-            <div className="bg-white/10 border border-white/15 rounded-xl px-3 py-2 text-xs font-mono truncate text-blue-100">
+            <div className="bg-[#19191b] border border-white/[0.1] rounded-lg px-3 py-2 text-xs font-mono truncate text-[#ededed]">
               {cbtPortalUrl}
             </div>
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => handleCopy('portal_url', cbtPortalUrl)}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold transition-colors"
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#232325] hover:bg-white/[0.14] border border-white/[0.08] text-[#ededed] text-xs font-medium transition-colors duration-150"
               >
-                {copiedKey === 'portal_url' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                {copiedKey === 'portal_url' ? 'Tersalin' : 'Salin Link'}
+                {copiedKey === 'portal_url' ? <Check className="w-3.5 h-3.5 text-[#4cc38a]" strokeWidth={1.5} /> : <Copy className="w-3.5 h-3.5" strokeWidth={1.5} />}
+                {copiedKey === 'portal_url' ? 'Tersalin' : 'Salin link'}
               </button>
               <a
                 href={cbtPortalUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-blue-500 hover:bg-blue-400 text-white text-xs font-bold transition-colors"
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-blue-700 hover:bg-blue-600 text-white text-xs font-medium transition-colors duration-150"
               >
-                <ExternalLink className="w-3.5 h-3.5" />
+                <ExternalLink className="w-3.5 h-3.5" strokeWidth={1.5} />
                 Buka /ujian
               </a>
             </div>
@@ -604,30 +606,29 @@ export default function CurriculumCbtControlPanel({
       </div>
 
       {/* Exam Schedules -> CBT Sessions Mapping Table */}
-      <div className="bg-white rounded-2xl border border-gray-200 overflow-hidden shadow-xs">
-        <div className="px-5 py-4 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+      <div className="bg-white rounded-2xl border border-neutral-900/[0.08] overflow-hidden shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+        <div className="px-5 py-4 border-b border-neutral-900/[0.06] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
-            <h3 className="text-base font-bold text-gray-900 flex items-center gap-2">
-              <KeyRound className="w-5 h-5 text-indigo-600" />
-              Sesi Ujian CBT &amp; Token Dinamis (Terhubung Jadwal Kurikulum)
+            <h3 className="text-base font-semibold text-neutral-900 flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-neutral-500" strokeWidth={1.5} />
+              Sesi ujian CBT &amp; token dinamis
             </h3>
-            <p className="text-xs text-gray-500 mt-0.5">
-              Aktifkan Mode CBT pada jadwal ujian resmi Kurikulum, pilih Mode Login (Kartu Ujian / Hybrid / SSO), dan
-              kelola Token 6 karakter secara real-time.
+            <p className="text-xs text-neutral-500 mt-0.5">
+              Aktifkan Mode CBT pada jadwal ujian resmi Kurikulum, pilih mode login, dan kelola token 6 karakter secara real-time
             </p>
           </div>
-          <span className="text-xs font-semibold text-gray-500">
-            {sessions.filter((s) => s.status === 'ACTIVE').length} Sesi Aktif • {schedules.length} Jadwal Kurikulum
+          <span className="font-mono tabular-nums text-xs font-medium text-neutral-500 shrink-0">
+            {sessions.filter((s) => s.status === 'ACTIVE').length} aktif · {schedules.length} jadwal
           </span>
         </div>
 
         {schedules.length === 0 ? (
-          <div className="p-10 text-center text-sm text-gray-500">
-            Belum ada Jadwal Ujian di tab <strong>Jadwal &amp; Pengawas</strong>. Buat jadwal ujian terlebih dahulu
+          <div className="p-10 text-center text-sm text-neutral-500">
+            Belum ada Jadwal Ujian di tab <strong className="font-medium text-neutral-800">Jadwal &amp; Pengawas</strong>. Buat jadwal ujian terlebih dahulu
             agar langsung terhubung ke sesi CBT.
           </div>
         ) : (
-          <div className="divide-y divide-gray-100">
+          <div className="divide-y divide-neutral-900/[0.06]">
             {schedules.map((sc) => {
               const linked = sc.id ? sessionByScheduleId.get(sc.id) : undefined;
               const statusMeta = linked ? CBT_SESSION_STATUS_META[linked.status] : null;
@@ -638,34 +639,34 @@ export default function CurriculumCbtControlPanel({
               return (
                 <div
                   key={sc.id || `${sc.date}_${sc.roomId}_${sc.startTime}`}
-                  className="p-4 sm:p-5 flex flex-col xl:flex-row xl:items-center justify-between gap-4 hover:bg-slate-50/60 transition-colors"
+                  className="p-4 sm:p-5 flex flex-col xl:flex-row xl:items-center justify-between gap-4 hover:bg-neutral-50/70 transition-colors duration-150"
                 >
                   <div className="space-y-1.5 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-bold text-gray-900">{sc.subject}</span>
-                      <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200">
+                      <span className="text-sm font-semibold text-neutral-900">{sc.subject}</span>
+                      <span className="font-mono text-xs font-medium px-2 py-0.5 rounded-md bg-neutral-100 text-neutral-700 border border-neutral-900/[0.08]">
                         {sc.roomName}
                       </span>
                       {linked && statusMeta ? (
-                        <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${statusMeta.badgeClass}`}>
+                        <span className={`text-xs font-medium px-2 py-0.5 rounded-md border ${statusMeta.badgeClass}`}>
                           CBT: {statusMeta.label}
                         </span>
                       ) : (
-                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-gray-100 text-gray-500 border border-gray-200">
-                          CBT Belum Diaktifkan
+                        <span className="text-xs font-medium px-2 py-0.5 rounded-md bg-neutral-100 text-neutral-500 border border-neutral-900/[0.08]">
+                          CBT belum aktif
                         </span>
                       )}
                       {linked && authMeta && (
-                        <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full border ${authMeta.badgeClass}`}>
+                        <span className={`text-xs font-medium px-2 py-0.5 rounded-md border ${authMeta.badgeClass}`}>
                           {authMeta.shortLabel}
                         </span>
                       )}
                     </div>
 
-                    <div className="text-xs text-gray-600 flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <div className="text-xs text-neutral-600 flex flex-wrap items-center gap-x-3 gap-y-1">
                       <span>
                         Tanggal:{' '}
-                        <strong>
+                        <strong className="font-medium text-neutral-900">
                           {sc.date
                             ? new Date(sc.date).toLocaleDateString('id-ID', {
                                 weekday: 'short',
@@ -677,22 +678,22 @@ export default function CurriculumCbtControlPanel({
                         </strong>
                       </span>
                       <span>
-                        Jam: <strong>{sc.startTime} – {sc.endTime}</strong>
+                        Jam: <strong className="font-mono tabular-nums font-medium text-neutral-900">{sc.startTime} – {sc.endTime}</strong>
                       </span>
                       <span>
-                        Pengawas/Proktor: <strong>{sc.supervisorName || '-'}</strong>
+                        Pengawas: <strong className="font-medium text-neutral-900">{sc.supervisorName || '-'}</strong>
                       </span>
                       {linked && (
-                        <span className="inline-flex items-center gap-1 text-indigo-700 font-semibold">
-                          <Layers className="w-3.5 h-3.5" />
+                        <span className="inline-flex items-center gap-1 text-blue-700 font-medium">
+                          <Layers className="w-3.5 h-3.5" strokeWidth={1.5} />
                           {linked.packages?.map((p) => `Paket ${p.packageCode}`).join(', ') || 'Paket A'} (
-                          {linked.packageDistributionMode === 'seat_alternate' ? 'Selang-Seling Meja' : 'Acak Merata'})
+                          {linked.packageDistributionMode === 'seat_alternate' ? 'Selang-seling meja' : 'Acak merata'})
                         </span>
                       )}
                       {linked && (
-                        <span className="inline-flex items-center gap-1 text-rose-700 font-medium">
-                          <Lock className="w-3 h-3" />
-                          Auto-Lock @{linked.lockAfterViolations} / Maks {linked.maxTotalViolations}
+                        <span className="inline-flex items-center gap-1 font-mono tabular-nums text-red-700 font-medium">
+                          <Lock className="w-3 h-3" strokeWidth={1.5} />
+                          Lock @{linked.lockAfterViolations} / Maks {linked.maxTotalViolations}
                         </span>
                       )}
                     </div>
@@ -703,14 +704,14 @@ export default function CurriculumCbtControlPanel({
                     {linked ? (
                       <>
                         {/* Live Token Card */}
-                        <div className="flex items-center gap-2 bg-slate-900 text-white px-3 py-1.5 rounded-xl border border-slate-700">
+                        <div className="flex items-center gap-2 bg-[#141415] text-[#ededed] px-3 py-1.5 rounded-lg border border-white/[0.1]">
                           <div>
-                            <div className="text-[9px] uppercase tracking-wider text-slate-400 leading-none">
+                            <div className="font-mono tabular-nums text-xs text-[#a1a1a6] leading-none">
                               Token ({countdown})
                             </div>
                             <div
-                              className={`text-sm font-mono font-black tracking-widest ${
-                                isExpired ? 'text-rose-400 line-through' : 'text-emerald-300'
+                              className={`text-sm font-mono tabular-nums font-semibold tracking-widest mt-0.5 ${
+                                isExpired ? 'text-red-400 line-through' : 'text-[#4cc38a]'
                               }`}
                             >
                               {linked.activeToken || '------'}
@@ -720,12 +721,13 @@ export default function CurriculumCbtControlPanel({
                             type="button"
                             onClick={() => handleCopy(`tok_${linked.id}`, linked.activeToken)}
                             title="Salin Token"
-                            className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors"
+                            aria-label="Salin token"
+                            className="p-1.5 rounded-md bg-white/10 hover:bg-white/20 text-white transition-colors duration-150"
                           >
                             {copiedKey === `tok_${linked.id}` ? (
-                              <Check className="w-3.5 h-3.5 text-emerald-300" />
+                              <Check className="w-3.5 h-3.5 text-[#4cc38a]" strokeWidth={1.5} />
                             ) : (
-                              <Copy className="w-3.5 h-3.5" />
+                              <Copy className="w-3.5 h-3.5" strokeWidth={1.5} />
                             )}
                           </button>
                           <button
@@ -733,11 +735,22 @@ export default function CurriculumCbtControlPanel({
                             disabled={rotatingId === linked.id}
                             onClick={() => handleRotateToken(linked)}
                             title="Putar Token Baru"
-                            className="p-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white transition-colors"
+                            aria-label="Putar token baru"
+                            className="p-1.5 rounded-md bg-blue-700 hover:bg-blue-600 disabled:opacity-50 text-white transition-colors duration-150"
                           >
                             <RefreshCw className={`w-3.5 h-3.5 ${rotatingId === linked.id ? 'animate-spin' : ''}`} />
                           </button>
                         </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setProctorSession(linked)}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-xs transition-colors"
+                          title="Buka Ruang Proktor Live: pantau peserta, buka kunci, reset login, tambah waktu"
+                        >
+                          <MonitorCheck className="w-3.5 h-3.5" />
+                          Proktor Live
+                        </button>
 
                         {linked.status !== 'ACTIVE' ? (
                           <button
@@ -1161,6 +1174,19 @@ export default function CurriculumCbtControlPanel({
             </div>
           </div>
         </div>
+      )}
+
+      {proctorSession && (
+        <CbtLiveProctorModal
+          tenantId={tenantId}
+          sessionId={proctorSession.id}
+          sessionTitle={proctorSession.title}
+          onClose={() => setProctorSession(null)}
+          onRotateToken={async (sid) => {
+            const target = sessions.find((s) => s.id === sid) || proctorSession;
+            if (target) await handleRotateToken(target);
+          }}
+        />
       )}
     </div>
   );

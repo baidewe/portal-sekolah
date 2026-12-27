@@ -19,7 +19,13 @@ import {
   Check,
   Image as ImageIcon,
   Sigma,
+  FolderOpen,
+  ArrowLeft,
+  LayoutGrid,
+  List,
+  BarChart3,
 } from 'lucide-react';
+const CbtAnalyticsAndGradingPanel = React.lazy(() => import('./CbtAnalyticsAndGradingPanel'));
 import { collection, getDocs } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
@@ -27,12 +33,15 @@ import { useTenant } from '../../foundation/tenant/TenantContext';
 import { useVirtualMode } from '../../contexts/VirtualModeContext';
 import ScienceRichText from '../shared/ScienceRichText';
 import { extractProtaTpOptions } from '../../domains/academic/raportUtils';
+import { getMasterCurriculumConfig } from '../../domains/academic/services';
 import {
   CBT_CURATION_STATUS_META,
+  CBT_DIFFICULTY_LEVEL_META,
   CBT_QUESTION_TYPE_META,
   type CbtAnswerKey,
   type CbtCognitiveLevel,
   type CbtCurationStatus,
+  type CbtDifficultyLevel,
   type CbtExamSession,
   type CbtPackageEquivalenceReport,
   type CbtPackageItemDetail,
@@ -42,8 +51,10 @@ import {
 } from '../../domains/cbt/cbtTypes';
 import {
   convertSmadipParsedQuestions,
+  groupQuestionsIntoTpModules,
   isItemInCooldown,
   parseTaggedBulkQuestions,
+  type CbtQuestionModuleShelf,
   type ParsedDraftQuestion,
 } from '../../domains/cbt/cbtQuestionBankUtils';
 import {
@@ -72,7 +83,7 @@ interface SessionPackageWithItems {
   items: CbtPackageItemDetail[];
 }
 
-const SAMPLE_BULK_TEXT = `[PG] [LEVEL: MOTS] [BOBOT: 2]
+const SAMPLE_BULK_TEXT = `[PG] [LEVEL: MOTS] [KESULITAN: SEDANG] [BOBOT: 2]
 [STIMULUS]
 Sebuah benda bermassa $2\\text{ kg}$ ditarik dengan gaya $6\\text{ N}$ pada bidang datar licin.
 [/STIMULUS]
@@ -83,7 +94,7 @@ C. $4\\text{ m/s}^2$
 D. $6\\text{ m/s}^2$
 PEMBAHASAN: Berdasarkan Hukum II Newton, $a = \\frac{F}{m} = \\frac{6}{2} = 3\\text{ m/s}^2$.
 
-[PGK] [LEVEL: HOTS] [BOBOT: 4]
+[PGK] [LEVEL: HOTS] [KESULITAN: SUKAR] [BOBOT: 4]
 Pilih semua pernyataan yang benar tentang bilangan prima:
 A. 2 adalah bilangan prima genap satu-satunya
 B. 9 adalah bilangan prima
@@ -111,7 +122,7 @@ export default function CbtQuestionBankStudio({
   const { isVirtualMode } = useVirtualMode();
   const tenantId = activeTenant?.id || '';
 
-  const [subView, setSubView] = useState<'bank' | 'author' | 'packages'>('bank');
+  const [subView, setSubView] = useState<'bank' | 'author' | 'packages' | 'analytics'>('bank');
   const [authorMode, setAuthorMode] = useState<'manual' | 'import' | 'ai'>('manual');
 
   // Living Item Bank state
@@ -119,18 +130,30 @@ export default function CbtQuestionBankStudio({
   const [loadingBank, setLoadingBank] = useState(true);
   const [filterSubject, setFilterSubject] = useState(defaultSubject);
   const [filterType, setFilterType] = useState<string>('');
+  const [filterDifficulty, setFilterDifficulty] = useState<string>('');
   const [filterStatus, setFilterStatus] = useState<string>('');
   const [searchText, setSearchText] = useState('');
   const [mineOnly, setMineOnly] = useState(mode === 'teacher');
+  const [bankViewMode, setBankViewMode] = useState<'library' | 'list'>('library');
+  const [selectedShelfKey, setSelectedShelfKey] = useState<string | null>(null);
+  const [manualTpMode, setManualTpMode] = useState(false);
+  const [bulkAssignTpId, setBulkAssignTpId] = useState('');
+  const [bulkAssignTpText, setBulkAssignTpText] = useState('');
+  const [bulkAssigningTp, setBulkAssigningTp] = useState(false);
+  const [pkgFilterShelfKey, setPkgFilterShelfKey] = useState('');
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  // Prota/Promes TP options for grounded authoring & AI generator
+  // Curriculum teachingLoads (Single Source of Truth for Subjects & Classes) + Prota/Promes TPs
+  const [curriculumLoads, setCurriculumLoads] = useState<
+    Array<{ subject: string; className: string; teacherId?: string }>
+  >([]);
   const [protaTps, setProtaTps] = useState<
     Array<{ id: string; label: string; subject: string; className: string }>
   >([]);
+  const [manualSubjectMode, setManualSubjectMode] = useState(false);
 
-  // Shared metadata for authoring / import / AI
-  const [metaSubject, setMetaSubject] = useState(defaultSubject || availableSubjects[0] || 'Matematika');
+  // Shared metadata for authoring / import / AI (auto-populated from Kurikulum teachingLoads)
+  const [metaSubject, setMetaSubject] = useState(defaultSubject || availableSubjects[0] || '');
   const [metaClassLevel, setMetaClassLevel] = useState('X');
   const [metaPhase, setMetaPhase] = useState('E');
   const [metaTpId, setMetaTpId] = useState('');
@@ -140,6 +163,7 @@ export default function CbtQuestionBankStudio({
   const [editingItem, setEditingItem] = useState<CbtQuestionBankItem | null>(null);
   const [qType, setQType] = useState<CbtQuestionType>('pg');
   const [cogLevel, setCogLevel] = useState<CbtCognitiveLevel>('MOTS');
+  const [difficultyLevel, setDifficultyLevel] = useState<CbtDifficultyLevel>('MEDIUM');
   const [defaultWeight, setDefaultWeight] = useState<number>(2);
   const [curationStatus, setCurationStatus] = useState<CbtCurationStatus>('SIAP_UJI');
   const [stimulusText, setStimulusText] = useState('');
@@ -194,6 +218,7 @@ export default function CbtQuestionBankStudio({
   // AI Generator state
   const [aiType, setAiType] = useState<CbtQuestionType>('pg');
   const [aiCog, setAiCog] = useState<CbtCognitiveLevel>('HOTS');
+  const [aiDifficulty, setAiDifficulty] = useState<CbtDifficultyLevel | 'MIXED'>('MIXED');
   const [aiCount, setAiCount] = useState(5);
   const [aiTopicHint, setAiTopicHint] = useState('');
   const [generatingAi, setGeneratingAi] = useState(false);
@@ -220,6 +245,7 @@ export default function CbtQuestionBankStudio({
       if (tenantId) qs.set('tenantId', tenantId);
       if (filterSubject) qs.set('subject', filterSubject);
       if (filterType) qs.set('type', filterType);
+      if (filterDifficulty) qs.set('difficulty', filterDifficulty);
       if (filterStatus) qs.set('status', filterStatus);
       if (mineOnly) qs.set('mineOnly', '1');
       if (searchText.trim()) qs.set('search', searchText.trim());
@@ -252,8 +278,37 @@ export default function CbtQuestionBankStudio({
     }
   };
 
-  const loadProtaTps = async () => {
+  const loadCurriculumAndProta = async () => {
     if (isVirtualMode) return;
+    // 1. Load official Kurikulum teachingLoads (Teacher sees own loads; Kurikulum/Panitia sees all school loads)
+    try {
+      const masterRes = await getMasterCurriculumConfig();
+      const masterVal = masterRes.isSuccess ? (masterRes.getValue() as any) : null;
+      const rawLoads = Array.isArray(masterVal?.teachingLoads) ? masterVal.teachingLoads : [];
+      const scopedLoads: Array<{ subject: string; className: string; teacherId?: string }> = [];
+      for (const ld of rawLoads) {
+        const subj = String(ld?.subject || '').trim();
+        const cls = String(ld?.className || '').trim();
+        const tid = ld?.teacherId ? String(ld.teacherId) : '';
+        if (!subj) continue;
+        if (mode === 'teacher' && profile?.uid && tid && tid !== profile.uid) continue;
+        scopedLoads.push({ subject: subj, className: cls, teacherId: tid });
+      }
+      setCurriculumLoads(scopedLoads);
+      if (scopedLoads.length > 0) {
+        setMetaSubject((prev) => prev || scopedLoads[0].subject);
+        const firstCls = scopedLoads[0].className || '';
+        const firstGrade = firstCls.split(/[-\s]/)[0]?.toUpperCase();
+        if (firstGrade === 'X' || firstGrade === 'XI' || firstGrade === 'XII') {
+          setMetaClassLevel(firstGrade);
+          setMetaPhase(firstGrade === 'X' ? 'E' : 'F');
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    // 2. Load Prota/Promes TP catalog
     try {
       const snap = await getDocs(collection(db, 'prota_promes'));
       const out: Array<{ id: string; label: string; subject: string; className: string }> = [];
@@ -272,6 +327,9 @@ export default function CbtQuestionBankStudio({
         }
       });
       setProtaTps(out);
+      if (out.length > 0) {
+        setMetaSubject((prev) => prev || out[0].subject);
+      }
     } catch {
       // ignore
     }
@@ -280,13 +338,13 @@ export default function CbtQuestionBankStudio({
   useEffect(() => {
     void loadQuestions();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tenantId, filterSubject, filterType, filterStatus, mineOnly, isVirtualMode]);
+  }, [tenantId, filterSubject, filterType, filterDifficulty, filterStatus, mineOnly, isVirtualMode]);
 
   useEffect(() => {
     void loadSessions();
-    void loadProtaTps();
+    void loadCurriculumAndProta();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tenantId, isVirtualMode]);
+  }, [tenantId, profile?.uid, isVirtualMode]);
 
   const loadPackagesForSession = async (sessId: string) => {
     if (!sessId || isVirtualMode) return;
@@ -318,13 +376,25 @@ export default function CbtQuestionBankStudio({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [subView, selectedSessionId]);
 
+  // Case-insensitive deduplicated subject list prioritized by official Kurikulum teachingLoads
   const subjectChoices = useMemo(() => {
-    const s = new Set<string>(availableSubjects.filter(Boolean));
-    for (const q of questions) if (q.subject) s.add(q.subject);
-    for (const t of protaTps) if (t.subject) s.add(t.subject);
-    if (metaSubject) s.add(metaSubject);
-    return Array.from(s).sort((a, b) => a.localeCompare(b, 'id'));
-  }, [availableSubjects, questions, protaTps, metaSubject]);
+    const map = new Map<string, string>();
+    const add = (raw?: string | null) => {
+      const clean = String(raw || '').trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (!map.has(key)) map.set(key, clean);
+    };
+    // Priority 1: Kurikulum teachingLoads (canonical spelling, e.g. MATEMATIKA)
+    for (const ld of curriculumLoads) add(ld.subject);
+    // Priority 2: Explicit availableSubjects prop & Prota/Promes
+    for (const s of availableSubjects) add(s);
+    for (const t of protaTps) add(t.subject);
+    // Priority 3: Existing questions (only if subject wasn't already added in canonical casing)
+    for (const q of questions) add(q.subject);
+    if (metaSubject) add(metaSubject);
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b, 'id'));
+  }, [curriculumLoads, availableSubjects, questions, protaTps, metaSubject]);
 
   const resetManualEditor = () => {
     setEditingItem(null);
@@ -367,8 +437,10 @@ export default function CbtQuestionBankStudio({
     setMetaPhase(item.phase || 'E');
     setMetaTpId(item.tpId || '');
     setMetaTpText(item.tpText || '');
+    setManualTpMode(Boolean(item.tpText && !item.tpId));
     setQType(item.questionType);
     setCogLevel(item.cognitiveLevel);
+    setDifficultyLevel(item.difficultyLevel || 'MEDIUM');
     setDefaultWeight(item.defaultWeight);
     setCurationStatus(item.curationStatus);
     setStimulusText(item.content.stimulusText || '');
@@ -532,6 +604,13 @@ export default function CbtQuestionBankStudio({
 
   const handleSaveManual = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!metaTpText.trim() && !metaTpId.trim()) {
+      setFeedback({
+        type: 'err',
+        text: 'Tujuan Pembelajaran (TP) / Nama Modul wajib dipilih atau diisi agar soal tertata di Perpustakaan Modul & terhubung ke E-Raport.',
+      });
+      return;
+    }
     setSavingManual(true);
     setFeedback(null);
     try {
@@ -589,6 +668,7 @@ export default function CbtQuestionBankStudio({
           tpText: metaTpText || null,
           questionType: qType,
           cognitiveLevel: cogLevel,
+          difficultyLevel,
           defaultWeight,
           curationStatus,
           content,
@@ -663,6 +743,13 @@ export default function CbtQuestionBankStudio({
 
   const handleCommitBulkImport = async (draftList: ParsedDraftQuestion[], sourceLabel: string) => {
     if (draftList.length === 0) return;
+    if (!metaTpText.trim() && !metaTpId.trim()) {
+      setFeedback({
+        type: 'err',
+        text: 'Pilih TP Prota/Promes atau tulis Nama Modul terlebih dahulu di bagian atas sebelum menyimpan soal massal.',
+      });
+      return;
+    }
     setSavingImport(true);
     setSavingAiDrafts(true);
     setFeedback(null);
@@ -721,6 +808,7 @@ export default function CbtQuestionBankStudio({
           topicHint: aiTopicHint,
           questionType: aiType,
           cognitiveLevel: aiCog,
+          difficultyLevel: aiDifficulty,
           count: aiCount,
         }),
       });
@@ -729,9 +817,13 @@ export default function CbtQuestionBankStudio({
         throw new Error(json?.error || 'Gagal menghasilkan draf soal AI.');
       }
       setAiDrafts(json.drafts || []);
+      const diffLabel =
+        aiDifficulty === 'MIXED'
+          ? 'Campuran Proporsional'
+          : CBT_DIFFICULTY_LEVEL_META[aiDifficulty].label;
       setFeedback({
         type: 'ok',
-        text: `AI (${json.model}) menghasilkan ${json.drafts?.length || 0} draf soal ${CBT_QUESTION_TYPE_META[aiType].shortLabel} (${aiCog}). Silakan kurasi lalu klik Simpan ke Bank Soal.`,
+        text: `AI (${json.model}) menghasilkan ${json.drafts?.length || 0} draf soal ${CBT_QUESTION_TYPE_META[aiType].shortLabel} (${aiCog} • ${diffLabel}). Silakan kurasi lalu klik Simpan ke Bank Soal.`,
       });
     } catch (err: any) {
       setFeedback({ type: 'err', text: err?.message || 'Gagal memanggil AI Generator.' });
@@ -767,6 +859,93 @@ export default function CbtQuestionBankStudio({
       return;
     }
     setQuestions((prev) => prev.filter((q) => q.id !== item.id));
+  };
+
+  const moduleShelves = useMemo(() => groupQuestionsIntoTpModules(questions), [questions]);
+  const selectedShelf: CbtQuestionModuleShelf | null = useMemo(
+    () => moduleShelves.find((s) => s.key === selectedShelfKey) || null,
+    [moduleShelves, selectedShelfKey]
+  );
+
+  const visibleBankQuestions = useMemo(() => {
+    if (bankViewMode === 'library' && selectedShelf) {
+      return selectedShelf.questions;
+    }
+    return questions;
+  }, [bankViewMode, selectedShelf, questions]);
+
+  const packagePickerQuestions = useMemo(() => {
+    if (!pkgFilterShelfKey) return questions;
+    const shelf = moduleShelves.find((s) => s.key === pkgFilterShelfKey);
+    return shelf ? shelf.questions : questions;
+  }, [pkgFilterShelfKey, moduleShelves, questions]);
+
+  const matchingProtaTps = useMemo(() => {
+    const subL = metaSubject.trim().toLowerCase();
+    const clsL = metaClassLevel.trim().toLowerCase();
+    return protaTps.filter((tp) => {
+      const subMatch = !subL || !tp.subject || tp.subject.toLowerCase().includes(subL) || subL.includes(tp.subject.toLowerCase());
+      const clsMatch = !clsL || !tp.className || tp.className.toLowerCase().startsWith(clsL);
+      return subMatch && clsMatch;
+    });
+  }, [protaTps, metaSubject, metaClassLevel]);
+
+  const otherProtaTps = useMemo(() => {
+    const matchIds = new Set(matchingProtaTps.map((t) => t.id));
+    return protaTps.filter((t) => !matchIds.has(t.id));
+  }, [protaTps, matchingProtaTps]);
+
+  const handleOpenAddInShelf = (shelf: CbtQuestionModuleShelf) => {
+    resetManualEditor();
+    setMetaSubject(shelf.subject);
+    setMetaClassLevel(shelf.classLevel || 'X');
+    setMetaPhase(shelf.phase || 'E');
+    if (!shelf.isUnlinkedTp) {
+      setMetaTpId(shelf.tpId || '');
+      setMetaTpText(shelf.tpLabel);
+      setManualTpMode(!shelf.tpId);
+    }
+    setAuthorMode('manual');
+    setSubView('author');
+  };
+
+  const handleAssignUnlinkedShelfTp = async (shelf: CbtQuestionModuleShelf) => {
+    const targetText = bulkAssignTpText.trim();
+    if (!targetText) {
+      setFeedback({ type: 'err', text: 'Pilih TP Prota atau ketik nama Modul terlebih dahulu.' });
+      return;
+    }
+    setBulkAssigningTp(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/cbt/bank/questions/assign-tp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          tenantId,
+          questionIds: shelf.questions.map((q) => q.id),
+          tpId: bulkAssignTpId || null,
+          tpText: targetText,
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || 'Gagal menautkan TP ke soal.');
+      }
+      setFeedback({
+        type: 'ok',
+        text: `${json.updatedCount} soal berhasil dirapikan ke Rak Modul "${targetText}".`,
+      });
+      setBulkAssignTpId('');
+      setBulkAssignTpText('');
+      setSelectedShelfKey(null);
+      await loadQuestions();
+    } catch (err: any) {
+      setFeedback({ type: 'err', text: err?.message || 'Gagal menautkan TP.' });
+    } finally {
+      setBulkAssigningTp(false);
+    }
   };
 
   // Multi-Package actions
@@ -827,7 +1006,9 @@ export default function CbtQuestionBankStudio({
     }
   };
 
-  const renderDraftPreviewCard = (d: ParsedDraftQuestion, idx: number) => (
+  const renderDraftPreviewCard = (d: ParsedDraftQuestion, idx: number) => {
+    const dMeta = CBT_DIFFICULTY_LEVEL_META[d.difficultyLevel || 'MEDIUM'];
+    return (
     <div key={idx} className="p-3.5 rounded-xl border border-gray-200 bg-white space-y-2 text-xs">
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="font-black text-gray-800">#{idx + 1}</span>
@@ -836,6 +1017,9 @@ export default function CbtQuestionBankStudio({
         </span>
         <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-bold text-[10px]">
           {d.cognitiveLevel} • Bobot {d.defaultWeight}
+        </span>
+        <span className={`px-2 py-0.5 rounded-full border font-bold text-[10px] ${dMeta.badgeClass}`}>
+          {dMeta.label}
         </span>
       </div>
       {d.content.stimulusText && (
@@ -890,7 +1074,8 @@ export default function CbtQuestionBankStudio({
         </div>
       )}
     </div>
-  );
+    );
+  };
 
   return (
     <div className="space-y-5">
@@ -902,26 +1087,26 @@ export default function CbtQuestionBankStudio({
       )}
 
       {/* Top Sub-Navigation */}
-      <div className="bg-white rounded-2xl border border-gray-200 p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 shadow-xs">
+      <div className="bg-white rounded-2xl border border-neutral-900/[0.08] p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
         <div>
-          <h3 className="text-lg font-extrabold text-gray-900 flex items-center gap-2">
-            <BookOpen className="w-5 h-5 text-indigo-600" />
+          <h3 className="text-base sm:text-lg font-semibold text-neutral-900 flex items-center gap-2">
+            <BookOpen className="w-4 h-4 text-neutral-500" strokeWidth={1.5} />
             Bank Soal Hidup &amp; Studio Multi-Paket CBT
           </h3>
-          <p className="text-xs text-gray-500">
-            6 tipe soal AKM (PG, PGK, Benar/Salah, Menjodohkan, Isian, Esai) + KaTeX + Impor Word + AI berbasis TP + Multi-Paket A/B/C.
+          <p className="text-xs text-neutral-500 mt-0.5">
+            6 tipe soal AKM, rumus KaTeX, impor Word, AI berbasis TP, dan penyusunan Multi-Paket A/B/C
           </p>
         </div>
-        <div className="flex bg-gray-100 p-1 rounded-xl gap-1 self-start md:self-auto overflow-x-auto">
+        <div className="flex bg-neutral-100 border border-neutral-900/[0.06] p-1 rounded-lg gap-1 self-start md:self-auto overflow-x-auto">
           <button
             type="button"
             onClick={() => setSubView('bank')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap ${
-              subView === 'bank' ? 'bg-white text-blue-700 shadow-xs' : 'text-gray-600 hover:text-gray-900'
+            className={`px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors duration-150 ${
+              subView === 'bank' ? 'bg-white text-neutral-900 shadow-[0_1px_2px_rgba(0,0,0,0.05)]' : 'text-neutral-600 hover:text-neutral-900'
             }`}
           >
-            <BookOpen className="w-3.5 h-3.5" />
-            Bank Soal ({questions.length})
+            <BookOpen className={`w-3.5 h-3.5 ${subView === 'bank' ? 'text-blue-700' : 'text-neutral-500'}`} strokeWidth={1.5} />
+            <span>Bank soal <span className="font-mono tabular-nums">({questions.length})</span></span>
           </button>
           <button
             type="button"
@@ -929,22 +1114,32 @@ export default function CbtQuestionBankStudio({
               resetManualEditor();
               setSubView('author');
             }}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap ${
-              subView === 'author' ? 'bg-blue-600 text-white shadow-xs' : 'text-gray-600 hover:text-gray-900'
+            className={`px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors duration-150 ${
+              subView === 'author' ? 'bg-neutral-900 text-white' : 'text-neutral-600 hover:text-neutral-900'
             }`}
           >
-            <Plus className="w-3.5 h-3.5" />
+            <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
             Buat / Impor / AI
           </button>
           <button
             type="button"
             onClick={() => setSubView('packages')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap ${
-              subView === 'packages' ? 'bg-indigo-600 text-white shadow-xs' : 'text-gray-600 hover:text-gray-900'
+            className={`px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors duration-150 ${
+              subView === 'packages' ? 'bg-neutral-900 text-white' : 'text-neutral-600 hover:text-neutral-900'
             }`}
           >
-            <Layers className="w-3.5 h-3.5" />
+            <Layers className="w-3.5 h-3.5" strokeWidth={1.5} />
             Multi-Paket A/B/C
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubView('analytics')}
+            className={`px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors duration-150 ${
+              subView === 'analytics' ? 'bg-neutral-900 text-white' : 'text-neutral-600 hover:text-neutral-900'
+            }`}
+          >
+            <BarChart3 className="w-3.5 h-3.5" strokeWidth={1.5} />
+            Hasil &amp; Psikometri
           </button>
         </div>
       </div>
@@ -953,20 +1148,20 @@ export default function CbtQuestionBankStudio({
         <div
           className={`p-3.5 rounded-xl border text-xs font-medium flex items-start justify-between gap-2 ${
             feedback.type === 'ok'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-              : 'bg-rose-50 border-rose-200 text-rose-800'
+              ? 'bg-emerald-50 border-emerald-200/80 text-emerald-900'
+              : 'bg-red-50 border-red-200/80 text-red-900'
           }`}
         >
           <div className="flex items-start gap-2">
             {feedback.type === 'ok' ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-700" strokeWidth={1.5} />
             ) : (
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-700" strokeWidth={1.5} />
             )}
             <span>{feedback.text}</span>
           </div>
-          <button type="button" onClick={() => setFeedback(null)} className="opacity-60 hover:opacity-100">
-            <X className="w-4 h-4" />
+          <button type="button" onClick={() => setFeedback(null)} className="opacity-60 hover:opacity-100" aria-label="Tutup pesan">
+            <X className="w-4 h-4" strokeWidth={1.5} />
           </button>
         </div>
       )}
@@ -975,25 +1170,25 @@ export default function CbtQuestionBankStudio({
           VIEW 1: LIVING ITEM BANK LIST
          ================================================================= */}
       {subView === 'bank' && (
-        <div className="bg-white rounded-2xl border border-gray-200 overflow-hidden shadow-xs">
-          <div className="p-4 border-b border-gray-100 flex flex-wrap items-center gap-2.5 bg-slate-50/70">
+        <div className="bg-white rounded-2xl border border-neutral-900/[0.08] overflow-hidden shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+          <div className="p-4 border-b border-neutral-900/[0.06] flex flex-wrap items-center gap-2 bg-neutral-50/70">
             <div className="relative flex-1 min-w-[200px]">
-              <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" strokeWidth={1.5} />
               <input
                 type="text"
                 value={searchText}
                 onChange={(e) => setSearchText(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && void loadQuestions()}
-                placeholder="Cari kode soal, isi pertanyaan, TP, atau guru..."
-                className="w-full pl-9 pr-3 py-2 border border-gray-300 rounded-xl text-xs bg-white"
+                placeholder="Cari kode soal, pertanyaan, TP, atau guru"
+                className="w-full pl-9 pr-3 py-2 border border-neutral-300 rounded-lg text-xs bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
               />
             </div>
             <select
               value={filterSubject}
               onChange={(e) => setFilterSubject(e.target.value)}
-              className="border border-gray-300 rounded-xl px-3 py-2 text-xs bg-white"
+              className="border border-neutral-300 rounded-lg px-3 py-2 text-xs bg-white text-neutral-800"
             >
-              <option value="">Semua Mapel</option>
+              <option value="">Semua mapel</option>
               {subjectChoices.map((s) => (
                 <option key={s} value={s}>{s}</option>
               ))}
@@ -1001,46 +1196,88 @@ export default function CbtQuestionBankStudio({
             <select
               value={filterType}
               onChange={(e) => setFilterType(e.target.value)}
-              className="border border-gray-300 rounded-xl px-3 py-2 text-xs bg-white"
+              className="border border-neutral-300 rounded-lg px-3 py-2 text-xs bg-white text-neutral-800"
             >
-              <option value="">Semua Tipe (6 AKM)</option>
+              <option value="">Semua tipe (6 AKM)</option>
               {Object.entries(CBT_QUESTION_TYPE_META).map(([k, m]) => (
                 <option key={k} value={k}>{m.code} {m.shortLabel}</option>
               ))}
             </select>
             <select
+              value={filterDifficulty}
+              onChange={(e) => setFilterDifficulty(e.target.value)}
+              className="border border-neutral-300 rounded-lg px-3 py-2 text-xs bg-white text-neutral-800"
+            >
+              <option value="">Semua kesulitan</option>
+              <option value="EASY">Mudah</option>
+              <option value="MEDIUM">Sedang</option>
+              <option value="HARD">Sukar</option>
+            </select>
+            <select
               value={filterStatus}
               onChange={(e) => setFilterStatus(e.target.value)}
-              className="border border-gray-300 rounded-xl px-3 py-2 text-xs bg-white"
+              className="border border-neutral-300 rounded-lg px-3 py-2 text-xs bg-white text-neutral-800"
             >
-              <option value="">Semua Status</option>
+              <option value="">Semua status</option>
               {Object.entries(CBT_CURATION_STATUS_META).map(([k, m]) => (
                 <option key={k} value={k}>{m.label}</option>
               ))}
             </select>
             {mode === 'committee' && (
-              <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-gray-700 px-2">
+              <label className="inline-flex items-center gap-1.5 text-xs font-medium text-neutral-700 px-2">
                 <input
                   type="checkbox"
                   checked={mineOnly}
                   onChange={(e) => setMineOnly(e.target.checked)}
-                  className="rounded border-gray-300 text-blue-600"
+                  className="rounded border-neutral-300 text-blue-700"
                 />
-                Soal Saya Saja
+                Soal saya saja
               </label>
             )}
+            <div className="flex items-center bg-white border border-neutral-300 rounded-lg p-0.5 text-xs font-medium">
+              <button
+                type="button"
+                onClick={() => {
+                  setBankViewMode('library');
+                  setSelectedShelfKey(null);
+                }}
+                className={`px-2.5 py-1.5 rounded-md inline-flex items-center gap-1.5 transition-colors duration-150 ${
+                  bankViewMode === 'library'
+                    ? 'bg-neutral-900 text-white'
+                    : 'text-neutral-600 hover:text-neutral-900'
+                }`}
+                title="Tampilan Perpustakaan Rak Modul / TP"
+              >
+                <LayoutGrid className="w-3.5 h-3.5" strokeWidth={1.5} />
+                <span>Rak modul <span className="font-mono tabular-nums">({moduleShelves.length})</span></span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setBankViewMode('list')}
+                className={`px-2.5 py-1.5 rounded-md inline-flex items-center gap-1.5 transition-colors duration-150 ${
+                  bankViewMode === 'list'
+                    ? 'bg-neutral-900 text-white'
+                    : 'text-neutral-600 hover:text-neutral-900'
+                }`}
+                title="Daftar semua butir soal sekaligus"
+              >
+                <List className="w-3.5 h-3.5" strokeWidth={1.5} />
+                <span>Semua</span>
+              </button>
+            </div>
             <button
               type="button"
               onClick={() => void loadQuestions()}
-              className="p-2 rounded-xl border border-gray-300 bg-white hover:bg-gray-100 text-gray-600"
+              className="p-2 rounded-lg border border-neutral-300 bg-white hover:bg-neutral-50 text-neutral-600 transition-colors duration-150"
               title="Muat ulang"
+              aria-label="Muat ulang daftar soal"
             >
-              <RefreshCw className={`w-4 h-4 ${loadingBank ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-4 h-4 ${loadingBank ? 'animate-spin' : ''}`} strokeWidth={1.5} />
             </button>
           </div>
 
           {loadingBank ? (
-            <div className="p-10 text-center text-sm text-gray-500">Memuat Bank Soal Hidup...</div>
+            <div className="p-10 text-center text-sm text-gray-500">Memuat Perpustakaan Bank Soal Hidup...</div>
           ) : questions.length === 0 ? (
             <div className="p-12 text-center space-y-3">
               <BookOpen className="w-10 h-10 text-gray-300 mx-auto" />
@@ -1058,9 +1295,174 @@ export default function CbtQuestionBankStudio({
                 Buat atau Impor Soal Pertama
               </button>
             </div>
+          ) : bankViewMode === 'library' && !selectedShelf ? (
+            <div className="p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-600">
+                <span>
+                  Menampilkan <strong>{moduleShelves.length} Rak Modul / TP</strong> ({questions.length} total butir soal).
+                  Klik salah satu kartu modul untuk melihat &amp; mengelola isi soalnya.
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                {moduleShelves.map((shelf) => (
+                  <div
+                    key={shelf.key}
+                    onClick={() => setSelectedShelfKey(shelf.key)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedShelfKey(shelf.key);
+                      }
+                    }}
+                    className={`group rounded-2xl border p-4 text-left cursor-pointer transition-all hover:shadow-md flex flex-col justify-between gap-3 ${
+                      shelf.isUnlinkedTp
+                        ? 'bg-amber-50/60 border-amber-300 hover:border-amber-400'
+                        : 'bg-white border-gray-200 hover:border-indigo-400'
+                    }`}
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <div
+                            className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                              shelf.isUnlinkedTp
+                                ? 'bg-amber-100 text-amber-700'
+                                : 'bg-indigo-50 text-indigo-600 group-hover:bg-indigo-600 group-hover:text-white transition-colors'
+                            }`}
+                          >
+                            <FolderOpen className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-[11px] font-extrabold text-indigo-700 truncate">
+                              {shelf.subject} • Kelas {shelf.classLevel} (Fase {shelf.phase})
+                            </div>
+                            <div className="text-[10px] text-gray-500">
+                              Update {shelf.updatedAt ? new Date(shelf.updatedAt).toLocaleDateString('id-ID') : '-'}
+                            </div>
+                          </div>
+                        </div>
+                        <span className="px-2.5 py-1 rounded-full bg-slate-900 text-white text-[11px] font-black shrink-0">
+                          {shelf.questionCount} soal
+                        </span>
+                      </div>
+
+                      <h4
+                        className={`text-sm font-extrabold leading-snug line-clamp-2 ${
+                          shelf.isUnlinkedTp ? 'text-amber-950' : 'text-gray-900 group-hover:text-indigo-700'
+                        }`}
+                      >
+                        {shelf.tpLabel}
+                      </h4>
+                    </div>
+
+                    <div className="space-y-1.5 pt-2 border-t border-gray-100 text-[10px] font-bold">
+                      <div className="flex flex-wrap gap-1">
+                        <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700">
+                          LOTS {shelf.lotsCount} • MOTS {shelf.motsCount} • HOTS {shelf.hotsCount}
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                          Mudah {shelf.easyCount} • Sedang {shelf.mediumCount} • Sukar {shelf.hardCount}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] pt-1">
+                        <span className="text-gray-500">
+                          Siap Uji: <strong className="text-blue-700">{shelf.readyCount}</strong>
+                          {shelf.goldCount > 0 && (
+                            <> • Emas: <strong className="text-emerald-700">{shelf.goldCount}</strong></>
+                          )}
+                          {shelf.cooldownCount > 0 && (
+                            <> • Cooldown: <strong className="text-amber-700">{shelf.cooldownCount}</strong></>
+                          )}
+                        </span>
+                        <span className="text-indigo-600 font-extrabold group-hover:translate-x-0.5 transition-transform">
+                          Buka Isi →
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
           ) : (
-            <div className="divide-y divide-gray-100">
-              {questions.map((q) => {
+            <div>
+              {bankViewMode === 'library' && selectedShelf && (
+                <div className="p-4 border-b border-indigo-100 bg-indigo-50/50 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedShelfKey(null)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white border border-gray-300 hover:bg-gray-50 text-xs font-bold text-gray-700 shrink-0"
+                      >
+                        <ArrowLeft className="w-3.5 h-3.5" />
+                        Perpustakaan Modul
+                      </button>
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-extrabold text-indigo-700">
+                          {selectedShelf.subject} • Kelas {selectedShelf.classLevel} • {selectedShelf.questionCount} Butir Soal
+                        </div>
+                        <h4 className="text-sm font-black text-gray-900 truncate">{selectedShelf.tpLabel}</h4>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenAddInShelf(selectedShelf)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-xs shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Tambah Soal ke Modul Ini
+                    </button>
+                  </div>
+
+                  {selectedShelf.isUnlinkedTp && (
+                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 flex flex-wrap items-center gap-2 text-xs">
+                      <span className="font-bold text-amber-950">
+                        Rapikan {selectedShelf.questionCount} soal ini ke Modul / TP:
+                      </span>
+                      <select
+                        value={bulkAssignTpId}
+                        onChange={(e) => {
+                          const id = e.target.value;
+                          setBulkAssignTpId(id);
+                          const found = protaTps.find((t) => t.id === id);
+                          if (found) setBulkAssignTpText(found.label);
+                        }}
+                        className="border border-amber-300 rounded-lg px-2.5 py-1.5 text-xs bg-white max-w-xs"
+                      >
+                        <option value="">-- Pilih dari TP Prota (Opsional) --</option>
+                        {protaTps.map((tp) => (
+                          <option key={tp.id} value={tp.id}>
+                            [{tp.subject} {tp.className}] {tp.label.slice(0, 80)}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="text"
+                        value={bulkAssignTpText}
+                        onChange={(e) => {
+                          setBulkAssignTpId('');
+                          setBulkAssignTpText(e.target.value);
+                        }}
+                        placeholder="Atau ketik nama Modul / TP..."
+                        className="flex-1 min-w-[180px] border border-amber-300 rounded-lg px-2.5 py-1.5 text-xs bg-white"
+                      />
+                      <button
+                        type="button"
+                        disabled={bulkAssigningTp || !bulkAssignTpText.trim()}
+                        onClick={() => void handleAssignUnlinkedShelfTp(selectedShelf)}
+                        className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-bold"
+                      >
+                        {bulkAssigningTp ? 'Menautkan...' : 'Tautkan Semua'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="divide-y divide-gray-100">
+              {visibleBankQuestions.map((q) => {
                 const tMeta = CBT_QUESTION_TYPE_META[q.questionType];
                 const sMeta = CBT_CURATION_STATUS_META[q.curationStatus];
                 const cooldown = isItemInCooldown(q);
@@ -1076,6 +1478,9 @@ export default function CbtQuestionBankStudio({
                         </span>
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-gray-100 text-gray-700 border border-gray-200">
                           {q.subject} • Kls {q.classLevel} • {q.cognitiveLevel} • Bobot {q.defaultWeight}
+                        </span>
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${CBT_DIFFICULTY_LEVEL_META[q.difficultyLevel || 'MEDIUM'].badgeClass}`}>
+                          {CBT_DIFFICULTY_LEVEL_META[q.difficultyLevel || 'MEDIUM'].label}
                         </span>
                         <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${sMeta.badgeClass}`}>
                           {sMeta.label}
@@ -1188,6 +1593,7 @@ export default function CbtQuestionBankStudio({
                   </div>
                 );
               })}
+              </div>
             </div>
           )}
         </div>
@@ -1201,20 +1607,43 @@ export default function CbtQuestionBankStudio({
           {/* Shared Metadata Header */}
           <div className="p-4 border-b border-gray-100 bg-slate-50 grid grid-cols-1 sm:grid-cols-4 gap-3">
             <div>
-              <label className="block text-[11px] font-bold text-gray-700 mb-1">Mata Pelajaran</label>
-              <input
-                type="text"
-                list="cbt-subject-datalist"
-                value={metaSubject}
-                onChange={(e) => setMetaSubject(e.target.value)}
-                className="w-full border border-gray-300 rounded-xl px-3 py-2 text-xs font-semibold bg-white"
-                placeholder="Mis. Matematika"
-              />
-              <datalist id="cbt-subject-datalist">
-                {subjectChoices.map((s) => (
-                  <option key={s} value={s} />
-                ))}
-              </datalist>
+              <div className="flex items-center justify-between gap-1 mb-1">
+                <label className="block text-[11px] font-bold text-gray-700">
+                  Mata Pelajaran {curriculumLoads.length > 0 && <span className="text-emerald-700">(Kurikulum)</span>}
+                </label>
+                {subjectChoices.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setManualSubjectMode((v) => !v)}
+                    className="text-[10px] font-bold text-indigo-600 hover:underline"
+                  >
+                    {manualSubjectMode ? 'Pilih Daftar' : 'Ketik Lain'}
+                  </button>
+                )}
+              </div>
+              {manualSubjectMode || subjectChoices.length === 0 ? (
+                <input
+                  type="text"
+                  value={metaSubject}
+                  onChange={(e) => setMetaSubject(e.target.value)}
+                  className="w-full border border-gray-300 rounded-xl px-3 py-2 text-xs font-semibold bg-white"
+                  placeholder="Mis. MATEMATIKA"
+                />
+              ) : (
+                <select
+                  value={
+                    subjectChoices.find((s) => s.toLowerCase() === metaSubject.trim().toLowerCase()) ||
+                    metaSubject
+                  }
+                  onChange={(e) => setMetaSubject(e.target.value)}
+                  className="w-full border border-gray-300 rounded-xl px-3 py-2 text-xs font-bold bg-white text-gray-900"
+                >
+                  <option value="">-- Pilih Mapel Kurikulum --</option>
+                  {subjectChoices.map((s) => (
+                    <option key={s} value={s}>{s}</option>
+                  ))}
+                </select>
+              )}
             </div>
             <div>
               <label className="block text-[11px] font-bold text-gray-700 mb-1">Kelas &amp; Fase</label>
@@ -1244,26 +1673,74 @@ export default function CbtQuestionBankStudio({
               </div>
             </div>
             <div className="sm:col-span-2">
-              <label className="block text-[11px] font-bold text-gray-700 mb-1">
-                Tautkan TP dari Prota/Promes (Opsional — untuk Kisi-Kisi &amp; E-Raport)
-              </label>
-              <select
-                value={metaTpId}
-                onChange={(e) => {
-                  const id = e.target.value;
-                  setMetaTpId(id);
-                  const found = protaTps.find((t) => t.id === id);
-                  setMetaTpText(found?.label || '');
-                }}
-                className="w-full border border-gray-300 rounded-xl px-3 py-2 text-xs bg-white"
-              >
-                <option value="">-- Tanpa Tautan TP Khusus --</option>
-                {protaTps.map((tp) => (
-                  <option key={tp.id} value={tp.id}>
-                    [{tp.subject} {tp.className}] {tp.label.slice(0, 110)}
-                  </option>
-                ))}
-              </select>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="block text-[11px] font-bold text-gray-700">
+                  Tujuan Pembelajaran (TP) / Modul <span className="text-rose-600">* Wajib (Rak Library &amp; E-Raport)</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setManualTpMode((v) => !v);
+                    setMetaTpId('');
+                  }}
+                  className="text-[10px] font-bold text-indigo-600 hover:underline"
+                >
+                  {manualTpMode ? 'Pilih dari Prota/Promes' : '+ Tulis Modul/TP Manual'}
+                </button>
+              </div>
+              {manualTpMode ? (
+                <input
+                  type="text"
+                  required
+                  value={metaTpText}
+                  onChange={(e) => {
+                    setMetaTpId('');
+                    setMetaTpText(e.target.value);
+                  }}
+                  placeholder="Contoh: Bab 4 Trigonometri — Perbandingan Trigonometri Sudut Lancip"
+                  className="w-full border border-indigo-300 rounded-xl px-3 py-2 text-xs font-semibold bg-white"
+                />
+              ) : (
+                <select
+                  required
+                  value={metaTpId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    if (id === '__MANUAL__') {
+                      setManualTpMode(true);
+                      setMetaTpId('');
+                      return;
+                    }
+                    setMetaTpId(id);
+                    const found = protaTps.find((t) => t.id === id);
+                    setMetaTpText(found?.label || '');
+                  }}
+                  className={`w-full border rounded-xl px-3 py-2 text-xs font-semibold bg-white ${
+                    metaTpText ? 'border-emerald-300' : 'border-amber-300'
+                  }`}
+                >
+                  <option value="">-- Wajib Pilih TP dari Prota/Promes --</option>
+                  {matchingProtaTps.length > 0 && (
+                    <optgroup label={`TP Prota ${metaSubject} Kelas ${metaClassLevel} (${matchingProtaTps.length})`}>
+                      {matchingProtaTps.map((tp) => (
+                        <option key={tp.id} value={tp.id}>
+                          {tp.label.slice(0, 120)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {otherProtaTps.length > 0 && (
+                    <optgroup label="TP Prota Mapel / Kelas Lainnya">
+                      {otherProtaTps.map((tp) => (
+                        <option key={tp.id} value={tp.id}>
+                          [{tp.subject} {tp.className}] {tp.label.slice(0, 100)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  <option value="__MANUAL__">+ Prota belum ada? Tulis Nama Modul / TP Manual...</option>
+                </select>
+              )}
             </div>
           </div>
 
@@ -1312,7 +1789,7 @@ export default function CbtQuestionBankStudio({
                 </div>
               )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
                 <div className="sm:col-span-2">
                   <label className="block text-[11px] font-bold text-gray-700 mb-1">Tipe Soal (6 Standar AKM)</label>
                   <select
@@ -1336,13 +1813,25 @@ export default function CbtQuestionBankStudio({
                     onChange={(e) => setCogLevel(e.target.value as CbtCognitiveLevel)}
                     className="w-full border border-gray-300 rounded-xl px-3 py-2 text-xs font-bold bg-white"
                   >
-                    <option value="LOTS">LOTS (Pemahaman)</option>
-                    <option value="MOTS">MOTS (Aplikasi)</option>
-                    <option value="HOTS">HOTS (Penalaran)</option>
+                    <option value="LOTS">LOTS (C1–C2)</option>
+                    <option value="MOTS">MOTS (C3 Aplikasi)</option>
+                    <option value="HOTS">HOTS (C4–C6)</option>
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[11px] font-bold text-gray-700 mb-1">Bobot Poin &amp; Status</label>
+                  <label className="block text-[11px] font-bold text-gray-700 mb-1">Tingkat Kesulitan</label>
+                  <select
+                    value={difficultyLevel}
+                    onChange={(e) => setDifficultyLevel(e.target.value as CbtDifficultyLevel)}
+                    className="w-full border border-gray-300 rounded-xl px-3 py-2 text-xs font-bold bg-white"
+                  >
+                    <option value="EASY">Mudah (P &gt; 0,70)</option>
+                    <option value="MEDIUM">Sedang (P 0,30–0,70)</option>
+                    <option value="HARD">Sukar (P &lt; 0,30)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-gray-700 mb-1">Bobot &amp; Status</label>
                   <div className="flex gap-1.5">
                     <input
                       type="number"
@@ -1922,7 +2411,7 @@ export default function CbtQuestionBankStudio({
           {/* CHANNEL 3: PURE-BYOK AI QUESTION GENERATOR */}
           {authorMode === 'ai' && (
             <div className="p-5 space-y-5">
-              <form onSubmit={handleGenerateAiQuestions} className="grid grid-cols-1 sm:grid-cols-4 gap-3 bg-indigo-50/50 p-4 rounded-2xl border border-indigo-200">
+              <form onSubmit={handleGenerateAiQuestions} className="grid grid-cols-1 sm:grid-cols-5 gap-3 bg-indigo-50/50 p-4 rounded-2xl border border-indigo-200">
                 <div>
                   <label className="block text-[11px] font-bold text-indigo-950 mb-1">Tipe Soal AKM</label>
                   <select
@@ -1936,15 +2425,28 @@ export default function CbtQuestionBankStudio({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[11px] font-bold text-indigo-950 mb-1">Target Kognitif</label>
+                  <label className="block text-[11px] font-bold text-indigo-950 mb-1">Level Kognitif</label>
                   <select
                     value={aiCog}
                     onChange={(e) => setAiCog(e.target.value as CbtCognitiveLevel)}
                     className="w-full border border-indigo-200 rounded-xl px-3 py-2 text-xs font-bold bg-white"
                   >
-                    <option value="LOTS">LOTS (Dasar)</option>
-                    <option value="MOTS">MOTS (Aplikasi)</option>
-                    <option value="HOTS">HOTS (Penalaran &amp; Stimulus)</option>
+                    <option value="LOTS">LOTS (C1–C2)</option>
+                    <option value="MOTS">MOTS (C3 Aplikasi)</option>
+                    <option value="HOTS">HOTS (C4–C6 Penalaran)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-indigo-950 mb-1">Tingkat Kesulitan</label>
+                  <select
+                    value={aiDifficulty}
+                    onChange={(e) => setAiDifficulty(e.target.value as CbtDifficultyLevel | 'MIXED')}
+                    className="w-full border border-indigo-200 rounded-xl px-3 py-2 text-xs font-bold bg-white"
+                  >
+                    <option value="MIXED">Campuran (30% Mudah • 50% Sedang • 20% Sukar)</option>
+                    <option value="EASY">Mudah (P &gt; 0,70)</option>
+                    <option value="MEDIUM">Sedang (P 0,30–0,70)</option>
+                    <option value="HARD">Sukar (P &lt; 0,30)</option>
                   </select>
                 </div>
                 <div>
@@ -1968,7 +2470,7 @@ export default function CbtQuestionBankStudio({
                     {generatingAi ? 'Menyusun Soal...' : 'Generate Draf AI'}
                   </button>
                 </div>
-                <div className="sm:col-span-4">
+                <div className="sm:col-span-5">
                   <label className="block text-[11px] font-bold text-indigo-950 mb-1">
                     Topik / Konteks Tambahan (opsional bila TP Prota sudah dipilih di atas)
                   </label>
@@ -2087,6 +2589,7 @@ export default function CbtQuestionBankStudio({
                           <th className="p-2 text-center">Jml Soal</th>
                           <th className="p-2 text-center">Total Bobot</th>
                           <th className="p-2 text-center">LOTS / MOTS / HOTS</th>
+                          <th className="p-2 text-center">Mudah / Sedang / Sukar</th>
                           <th className="p-2 text-center">TP</th>
                           <th className="p-2 text-center">Status</th>
                         </tr>
@@ -2099,6 +2602,9 @@ export default function CbtQuestionBankStudio({
                             <td className="p-2 text-center font-mono font-black">{p.totalWeight}</td>
                             <td className="p-2 text-center font-mono">
                               {p.lotsCount} / {p.motsCount} / {p.hotsCount}
+                            </td>
+                            <td className="p-2 text-center font-mono">
+                              {p.easyCount} / {p.mediumCount} / {p.hardCount}
                             </td>
                             <td className="p-2 text-center">{p.tpCount}</td>
                             <td className="p-2 text-center">
@@ -2149,13 +2655,27 @@ export default function CbtQuestionBankStudio({
 
                 {activePkg && (
                   <div className="p-4 grid grid-cols-1 lg:grid-cols-2 gap-4">
-                    {/* Left: Available Bank Soal */}
+                    {/* Left: Available Bank Soal (Filterable by Library Module / TP) */}
                     <div className="space-y-2.5">
-                      <div className="text-xs font-bold text-gray-800">
-                        Pilih Butir dari Bank Soal Hidup ({questions.length} tersedia)
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-xs font-bold text-gray-800">
+                          Pilih Butir dari Perpustakaan ({packagePickerQuestions.length} tersedia)
+                        </div>
+                        <select
+                          value={pkgFilterShelfKey}
+                          onChange={(e) => setPkgFilterShelfKey(e.target.value)}
+                          className="border border-gray-300 rounded-lg px-2.5 py-1 text-[11px] font-semibold bg-white max-w-[240px]"
+                        >
+                          <option value="">Semua Rak Modul ({moduleShelves.length})</option>
+                          {moduleShelves.map((sh) => (
+                            <option key={sh.key} value={sh.key}>
+                              [{sh.subject} {sh.classLevel}] {sh.tpLabel.slice(0, 48)} ({sh.questionCount})
+                            </option>
+                          ))}
+                        </select>
                       </div>
                       <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
-                        {questions.map((q) => {
+                        {packagePickerQuestions.map((q) => {
                           const included = activePkgQuestionIds.has(q.id);
                           const cooldown = isItemInCooldown(q);
                           return (
@@ -2243,6 +2763,21 @@ export default function CbtQuestionBankStudio({
             </>
           )}
         </div>
+      )}
+
+      {/* =================================================================
+          VIEW 4: PHASE 4 — PSYCHOMETRICS, ESSAY GRADING & E-RAPORT SYNC
+         ================================================================= */}
+      {subView === 'analytics' && (
+        <React.Suspense
+          fallback={
+            <div className="py-12 text-center text-sm text-gray-500">
+              Memuat Analisis Psikometri, Koreksi Esai &amp; Sinkronisasi E-Raport...
+            </div>
+          }
+        >
+          <CbtAnalyticsAndGradingPanel />
+        </React.Suspense>
       )}
     </div>
   );

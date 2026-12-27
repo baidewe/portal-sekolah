@@ -5,6 +5,7 @@ import {
   isItemInCooldown,
   parseTaggedBulkQuestions,
   evaluatePackageEquivalence,
+  groupQuestionsIntoTpModules,
 } from './cbtQuestionBankUtils';
 
 test('generateItemCode formats clean permanent subject-phase-sequence codes', () => {
@@ -148,4 +149,49 @@ test('evaluatePackageEquivalence detects weight parity, mismatches, and cooldown
   );
   assert.equal(mismatchRep.overallStatus, 'MISMATCH');
   assert.equal(mismatchRep.packages[1].weightMatchesReference, false);
+});
+
+test('groupQuestionsIntoTpModules organizes bank items into Subject-Class-TP library shelves with unlinked shelf last', () => {
+  const mk = (id: string, overrides: any) => ({
+    id,
+    tenantId: 't1',
+    itemCode: `MAT-E-${id}`,
+    version: 1,
+    subject: 'Matematika',
+    phase: 'E',
+    classLevel: 'X',
+    tpId: 'tp-trig-1',
+    tpText: 'Bab 4: Perbandingan Trigonometri Sudut Lancip',
+    questionType: 'pg' as const,
+    cognitiveLevel: 'MOTS' as const,
+    difficultyLevel: 'MEDIUM' as const,
+    content: { questionText: `Soal ${id}` },
+    answerKey: { correctOptionId: 'A' },
+    defaultWeight: 2,
+    curationStatus: 'SIAP_UJI' as const,
+    usageCount: 0,
+    lastUsedAt: null,
+    createdBy: 'u1',
+    createdAt: 1000,
+    updatedAt: 2000,
+    ...overrides,
+  });
+
+  const shelves = groupQuestionsIntoTpModules([
+    mk('1', { cognitiveLevel: 'LOTS', difficultyLevel: 'EASY' }),
+    mk('2', { cognitiveLevel: 'HOTS', difficultyLevel: 'HARD', curationStatus: 'SOAL_EMAS' }),
+    mk('3', { tpId: null, tpText: null, cognitiveLevel: 'MOTS' }),
+  ]);
+
+  assert.equal(shelves.length, 2);
+  assert.equal(shelves[0].isUnlinkedTp, false);
+  assert.equal(shelves[0].questionCount, 2);
+  assert.equal(shelves[0].lotsCount, 1);
+  assert.equal(shelves[0].hotsCount, 1);
+  assert.equal(shelves[0].easyCount, 1);
+  assert.equal(shelves[0].hardCount, 1);
+  assert.equal(shelves[0].goldCount, 1);
+
+  assert.equal(shelves[1].isUnlinkedTp, true);
+  assert.equal(shelves[1].questionCount, 1);
 });

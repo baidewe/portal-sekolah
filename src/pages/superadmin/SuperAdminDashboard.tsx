@@ -54,34 +54,52 @@ export default function SuperAdminDashboard() {
         supportedTabs={['users', 'settings', 'website', 'period', 'promotion', 'logs', 'database', 'tools']}
       />
 
-      <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <h2 className="text-2xl font-bold text-gray-900 flex items-center gap-2">
-              <Shield className="w-6 h-6 text-blue-600" />
-              Dashboard Admin Sekolah
-            </h2>
-            <p className="text-gray-500 mt-1 text-sm">Pusat kendali sekolah, manajemen pengguna, dan konfigurasi portal.</p>
+      <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.04)] border border-neutral-900/[0.08] overflow-hidden">
+        <div className="p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-lg bg-neutral-100 border border-neutral-900/[0.08] text-neutral-700 flex items-center justify-center shrink-0">
+                <Shield className="w-[18px] h-[18px]" strokeWidth={1.5} />
+              </div>
+              <h2 className="text-xl sm:text-2xl font-semibold tracking-[-0.015em] text-neutral-900">
+                Dashboard Admin Sekolah
+              </h2>
+            </div>
+            <p className="text-neutral-500 mt-1.5 text-sm">
+              Pusat kendali sekolah, manajemen pengguna, dan konfigurasi portal
+            </p>
           </div>
           
-          {/* VIRTUAL MODE TOGGLE */}
-          <div className="flex items-center space-x-3 bg-purple-50 px-4 py-2.5 rounded-xl border border-purple-200 self-start sm:self-auto">
+          {/* VIRTUAL MODE TOGGLE — calm when inactive, high-contrast violet safety highlight when active */}
+          <div
+            className={`flex items-center gap-3 px-4 py-2.5 rounded-xl border self-start sm:self-auto transition-colors duration-150 ${
+              isVirtualMode
+                ? 'bg-violet-50 border-violet-300/90'
+                : 'bg-neutral-50 border-neutral-900/[0.08]'
+            }`}
+          >
             <div className="flex flex-col text-right">
-              <span className="text-sm font-bold text-purple-900">Mode Virtual (Sandbox)</span>
-              <span className="text-xs text-purple-700">
-                {isVirtualLoading
-                  ? loadingProgress || 'Menyiapkan kloning Live...'
-                  : isVirtualMode
-                    ? `Aktif • ${snapshotMeta?.collectionCount || 0} koleksi (${snapshotMeta?.docCount || 0} dok) di Browser`
-                    : 'Nonaktif (Data Live MySQL)'}
+              <span className={`text-sm font-semibold ${isVirtualMode ? 'text-violet-950' : 'text-neutral-900'}`}>
+                Mode Virtual (Sandbox)
+              </span>
+              <span className={`text-xs ${isVirtualMode ? 'text-violet-800' : 'text-neutral-500'}`}>
+                {isVirtualLoading ? (
+                  loadingProgress || 'Menyiapkan kloning Live...'
+                ) : isVirtualMode ? (
+                  <>
+                    Aktif · <span className="font-mono tabular-nums">{snapshotMeta?.collectionCount || 0}</span> koleksi (<span className="font-mono tabular-nums">{snapshotMeta?.docCount || 0}</span> dok) di browser
+                  </>
+                ) : (
+                  'Nonaktif (Data Live MySQL)'
+                )}
               </span>
               {isVirtualMode && !isVirtualLoading && (
                 <button
                   type="button"
                   onClick={() => window.dispatchEvent(new CustomEvent('open-virtual-persona-picker'))}
-                  className="mt-1 text-[11px] font-bold text-purple-700 hover:text-purple-900 underline text-right"
+                  className="mt-1 text-xs font-medium text-violet-800 hover:text-violet-950 underline underline-offset-2 text-right"
                 >
-                  Pilih Akun Uji Spesifik (Guru / Siswa / Wali) →
+                  Pilih akun uji spesifik (Guru / Siswa / Wali)
                 </button>
               )}
             </div>
@@ -91,12 +109,13 @@ export default function SuperAdminDashboard() {
               }}
               disabled={isVirtualLoading}
               title="Aktifkan untuk mengkloning seluruh data sekolah ke memori browser dan uji coba bebas risiko"
-              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-                isVirtualMode ? 'bg-purple-600' : 'bg-gray-300'
-              } ${isVirtualLoading ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer z-10 hover:ring-2 hover:ring-purple-300 relative'}`}
+              aria-label="Aktifkan atau nonaktifkan Mode Virtual Sandbox"
+              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors duration-150 shrink-0 ${
+                isVirtualMode ? 'bg-violet-700' : 'bg-neutral-300'
+              } ${isVirtualLoading ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500/40'}`}
             >
               <span
-                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform duration-150 ${
                   isVirtualMode ? 'translate-x-6' : 'translate-x-1'
                 }`}
               />
@@ -104,32 +123,34 @@ export default function SuperAdminDashboard() {
           </div>
         </div>
 
-        <div className="pt-3 border-t border-gray-100">
-          <div className="flex bg-gray-100 p-1 rounded-lg overflow-x-auto gap-1">
+        <div className="px-4 sm:px-6 py-2.5 bg-neutral-50/80 border-t border-neutral-900/[0.06]">
+          <nav className="flex items-center gap-1 overflow-x-auto lg:flex-wrap lg:overflow-visible" aria-label="Navigasi Admin Sekolah">
             {[
-              { id: 'users', icon: <Users className="w-4 h-4 mr-2" />, label: 'Pengguna' },
-              { id: 'settings', icon: <Settings className="w-4 h-4 mr-2" />, label: 'Pengaturan' },
-              { id: 'website', icon: <Globe className="w-4 h-4 mr-2" />, label: 'Website Sekolah' },
-              { id: 'period', icon: <Calendar className="w-4 h-4 mr-2" />, label: 'Periode Akademik' },
-              { id: 'promotion', icon: <ArrowUpRight className="w-4 h-4 mr-2" />, label: 'Kenaikan Kelas' },
-              { id: 'logs', icon: <History className="w-4 h-4 mr-2" />, label: 'Log Sistem' },
-              { id: 'database', icon: <FolderArchive className="w-4 h-4 mr-2" />, label: 'Arsip & Database' },
-              { id: 'tools', icon: <Key className="w-4 h-4 mr-2" />, label: 'Alat Guru' }
+              { id: 'users', icon: <Users className="w-4 h-4 shrink-0" strokeWidth={1.5} />, label: 'Pengguna' },
+              { id: 'settings', icon: <Settings className="w-4 h-4 shrink-0" strokeWidth={1.5} />, label: 'Pengaturan' },
+              { id: 'website', icon: <Globe className="w-4 h-4 shrink-0" strokeWidth={1.5} />, label: 'Website Sekolah' },
+              { id: 'period', icon: <Calendar className="w-4 h-4 shrink-0" strokeWidth={1.5} />, label: 'Periode Akademik' },
+              { id: 'promotion', icon: <ArrowUpRight className="w-4 h-4 shrink-0" strokeWidth={1.5} />, label: 'Kenaikan Kelas' },
+              { id: 'logs', icon: <History className="w-4 h-4 shrink-0" strokeWidth={1.5} />, label: 'Log Sistem' },
+              { id: 'database', icon: <FolderArchive className="w-4 h-4 shrink-0" strokeWidth={1.5} />, label: 'Arsip & Database' },
+              { id: 'tools', icon: <Key className="w-4 h-4 shrink-0" strokeWidth={1.5} />, label: 'Alat Guru' }
             ].map(tab => (
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id)}
-                className={`flex items-center px-4 py-2 rounded-md text-sm font-medium transition-colors whitespace-nowrap ${
-                  activeTab === tab.id 
-                    ? 'bg-white text-blue-700 shadow-sm' 
-                    : 'text-gray-600 hover:text-gray-900 hover:bg-gray-200/70'
+                className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs sm:text-[13px] font-medium transition-colors duration-150 whitespace-nowrap border ${
+                  activeTab === tab.id
+                    ? 'bg-white text-neutral-900 border-neutral-900/[0.08] shadow-[0_1px_2px_rgba(0,0,0,0.05)]'
+                    : 'border-transparent text-neutral-600 hover:text-neutral-900 hover:bg-neutral-200/50'
                 }`}
               >
-                {tab.icon}
-                {tab.label}
+                <span className={activeTab === tab.id ? 'text-blue-700' : 'text-neutral-500'}>
+                  {tab.icon}
+                </span>
+                <span>{tab.label}</span>
               </button>
             ))}
-          </div>
+          </nav>
         </div>
       </div>
 

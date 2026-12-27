@@ -98,48 +98,52 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col print:bg-white print:min-h-0">
+    <div className="min-h-screen bg-[#fafafa] text-neutral-900 flex flex-col print:bg-white print:min-h-0">
       {isPublicDemo ? <PublicDemoBar /> : <VirtualModeBanner />}
-      <nav className={`bg-white shadow-sm border-b border-gray-200 sticky ${isPublicDemo ? 'top-[49px]' : 'top-0'} z-30 print:hidden`}>
+      <nav className={`bg-white border-b border-neutral-900/[0.08] sticky ${isPublicDemo ? 'top-[49px]' : 'top-0'} z-30 print:hidden`}>
         <div className="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex justify-between h-16">
-            <div className="flex items-center">
+          <div className="flex justify-between items-center h-16">
+            <div className="flex items-center min-w-0">
               {/* Logo Sekolah */}
-              <div className="h-10 w-10 bg-white rounded-full p-1 shadow-sm border border-gray-100 flex items-center justify-center overflow-hidden flex-shrink-0">
+              <div className="h-10 w-10 bg-white rounded-lg p-1 border border-neutral-900/[0.08] flex items-center justify-center overflow-hidden flex-shrink-0">
                 <img src={displaySchoolLogo} alt={`Logo ${displaySchoolName}`} className="h-full w-full object-contain" onError={(e) => { e.currentTarget.src = 'https://ui-avatars.com/api/?name=S+M+A&background=e0f2fe&color=0369a1&font-size=0.4'; }} />
               </div>
-              <div className="ml-3 flex flex-col justify-center">
-                <span className="font-bold text-gray-900 text-lg leading-tight truncate max-w-[200px] sm:max-w-xs md:max-w-md lg:max-w-none">{displaySchoolName}</span>
-                <span className="block text-xs text-blue-600 font-bold tracking-wide uppercase mt-0.5">{getRoleLabel(activeRole)}</span>
+              <div className="ml-3 flex flex-col justify-center min-w-0">
+                <span className="font-semibold text-neutral-900 text-[15px] sm:text-base leading-tight truncate max-w-[200px] sm:max-w-xs md:max-w-md lg:max-w-none">{displaySchoolName}</span>
+                <span className="block text-xs text-blue-700 font-medium leading-tight mt-0.5">{getRoleLabel(activeRole)}</span>
               </div>
             </div>
             
-            <div className="hidden sm:flex sm:items-center sm:space-x-4">
+            <div className="hidden sm:flex sm:items-center sm:gap-3">
               {isRoleSwitchAllowed && (
                 <div className="relative">
                   <button 
                     onClick={() => setIsRoleDropdownOpen(!isRoleDropdownOpen)}
-                    className="flex items-center space-x-2 bg-orange-50 hover:bg-orange-100 text-orange-700 px-3 py-1.5 rounded-lg border border-orange-200 transition-colors mr-2"
+                    className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600/30 ${
+                      isTestModeAllowed || isImpersonating
+                        ? 'bg-amber-50 hover:bg-amber-100/80 text-amber-900 border-amber-300/80'
+                        : 'bg-neutral-100/80 hover:bg-neutral-200/70 text-neutral-800 border-neutral-900/[0.08]'
+                    }`}
                   >
-                    <UserSquare2 className="w-4 h-4" />
-                    <span className="text-sm font-medium">{isTestModeAllowed ? 'Test Mode' : 'Mode'}: {getRoleLabel(activeRole)}</span>
-                    <ChevronDown className="w-4 h-4" />
+                    <UserSquare2 className={`w-4 h-4 ${isTestModeAllowed || isImpersonating ? 'text-amber-700' : 'text-neutral-500'}`} strokeWidth={1.5} />
+                    <span>{isTestModeAllowed ? 'Test Mode' : 'Mode'}: {getRoleLabel(activeRole)}</span>
+                    <ChevronDown className={`w-4 h-4 ${isTestModeAllowed || isImpersonating ? 'text-amber-700' : 'text-neutral-500'}`} strokeWidth={1.5} />
                   </button>
                   
                   {isRoleDropdownOpen && (
-                    <div className="absolute right-0 mt-2 w-56 bg-white rounded-md shadow-lg border border-gray-100 py-1 z-50">
+                    <div className="absolute right-0 mt-2 w-60 bg-white rounded-xl shadow-[0_8px_24px_rgba(0,0,0,0.06)] border border-neutral-900/[0.08] p-1.5 z-50">
                       {isVirtualMode && isSuperAdmin && (
-                        <div className="px-3 py-2 border-b border-purple-100 bg-purple-50/70 space-y-1.5">
+                        <div className="p-2 mb-1 rounded-lg border border-violet-200/80 bg-violet-50/70 space-y-1.5">
                           <button
                             type="button"
                             onClick={() => {
                               setIsRoleDropdownOpen(false);
                               window.dispatchEvent(new CustomEvent('open-virtual-persona-picker'));
                             }}
-                            className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold transition-colors"
+                            className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md bg-violet-700 hover:bg-violet-800 text-white text-xs font-medium transition-colors duration-150"
                           >
-                            <Users className="w-3.5 h-3.5" />
-                            <span>{isImpersonating ? 'Ganti Akun Uji...' : 'Pilih Akun Uji Spesifik...'}</span>
+                            <Users className="w-4 h-4" strokeWidth={1.5} />
+                            <span>{isImpersonating ? 'Ganti akun uji' : 'Pilih akun uji spesifik'}</span>
                           </button>
                           {isImpersonating && (
                             <button
@@ -148,78 +152,87 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                                 impersonateUser(null);
                                 setIsRoleDropdownOpen(false);
                               }}
-                              className="w-full text-center text-[11px] font-semibold text-amber-800 hover:underline"
+                              className="w-full text-center text-xs font-medium text-amber-800 hover:underline py-0.5"
                             >
-                              Reset ke Akun Admin Asli
+                              Reset ke akun admin asli
                             </button>
                           )}
                         </div>
                       )}
-                      <div className="px-4 py-2 text-xs font-semibold text-gray-500 uppercase tracking-wider border-b border-gray-100">
-                        {isTestModeAllowed ? 'Switch Role (Test)' : 'Ganti Peran'}
+                      <div className="px-2.5 py-1.5 text-xs font-medium text-neutral-500 border-b border-neutral-900/[0.06] mb-1">
+                        {isTestModeAllowed ? 'Uji peran (Sandbox)' : 'Ganti peran'}
                       </div>
-                      {availableRoles.map(role => (
-                        <button
-                          key={role.id}
-                          onClick={() => {
-                            switchRole(role.id);
-                            setIsRoleDropdownOpen(false);
-                          }}
-                          className={`w-full text-left px-4 py-2 text-sm ${
-                            activeRole === role.id ? 'bg-orange-50 text-orange-700 font-medium' : 'text-gray-700 hover:bg-gray-50'
-                          }`}
-                        >
-                          {role.label}
-                        </button>
-                      ))}
+                      <div className="space-y-0.5">
+                        {availableRoles.map(role => (
+                          <button
+                            key={role.id}
+                            onClick={() => {
+                              switchRole(role.id);
+                              setIsRoleDropdownOpen(false);
+                            }}
+                            className={`w-full text-left px-2.5 py-1.5 text-sm rounded-lg transition-colors duration-150 ${
+                              activeRole === role.id
+                                ? (isTestModeAllowed || isImpersonating
+                                    ? 'bg-amber-50 text-amber-900 font-medium'
+                                    : 'bg-neutral-100 text-neutral-900 font-medium')
+                                : 'text-neutral-700 hover:bg-neutral-50'
+                            }`}
+                          >
+                            {role.label}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   )}
                 </div>
               )}
               <NotificationBellMenu />
+              <div className="h-5 w-px bg-neutral-900/[0.08]" aria-hidden="true" />
               <div className="text-right">
-                <div className="text-sm font-medium text-gray-900 flex items-center justify-end gap-1.5">
+                <div className="text-sm font-medium text-neutral-900 flex items-center justify-end gap-1.5">
                   {isImpersonating && (
-                    <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold uppercase tracking-wide">
-                      Akun Uji
+                    <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300 text-xs font-medium">
+                      Akun uji
                     </span>
                   )}
                   <span>{profile?.name}</span>
                 </div>
-                <div className="text-xs text-gray-500">
+                <div className="text-xs text-neutral-500">
                   {isImpersonating
-                    ? `${profile?.email || profile?.uid} • Operator: ${realProfile?.name}`
+                    ? `${profile?.email || profile?.uid} · Operator: ${realProfile?.name}`
                     : profile?.email}
                 </div>
               </div>
-              <div className="h-8 w-8 rounded-full overflow-hidden bg-blue-100 flex items-center justify-center text-blue-700 font-bold uppercase border border-gray-200">
+              <div className="h-9 w-9 rounded-full overflow-hidden bg-neutral-100 flex items-center justify-center text-neutral-700 font-medium text-sm border border-neutral-900/[0.08] flex-shrink-0">
                 {profile?.photoUrl ? (
                   <img src={profile.photoUrl} alt={profile.name} className="h-full w-full object-cover" />
                 ) : (
-                  profile?.name?.charAt(0) || 'U'
+                  profile?.name?.charAt(0)?.toUpperCase() || 'U'
                 )}
               </div>
               {!isPublicDemo && (
               <button
                 onClick={handleLogout}
-                className="ml-4 p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-full transition-colors"
+                className="p-2 text-neutral-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600/25"
                 title="Keluar"
+                aria-label="Keluar"
               >
-                <LogOut className="h-5 w-5" />
+                <LogOut className="h-[18px] w-[18px]" strokeWidth={1.5} />
               </button>
               )}
             </div>
 
-            <div className="flex items-center sm:hidden space-x-2">
+            <div className="flex items-center sm:hidden gap-2">
               <NotificationBellMenu />
               <button
                 onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-                className="p-2 rounded-md text-gray-400 hover:text-gray-500 hover:bg-gray-100 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-blue-500"
+                className="p-2 rounded-lg text-neutral-500 hover:text-neutral-800 hover:bg-neutral-100 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600/30"
+                aria-label={isMobileMenuOpen ? 'Tutup menu' : 'Buka menu'}
               >
                 {isMobileMenuOpen ? (
-                  <X className="block h-6 w-6" aria-hidden="true" />
+                  <X className="block h-5 w-5" strokeWidth={1.5} aria-hidden="true" />
                 ) : (
-                  <Menu className="block h-6 w-6" aria-hidden="true" />
+                  <Menu className="block h-5 w-5" strokeWidth={1.5} aria-hidden="true" />
                 )}
               </button>
             </div>
@@ -228,25 +241,25 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 
         {/* Mobile menu */}
         {isMobileMenuOpen && (
-          <div className="sm:hidden border-t border-gray-200 bg-white">
-            <div className="pt-4 pb-3 px-4 flex items-center">
+          <div className="sm:hidden border-t border-neutral-900/[0.08] bg-white">
+            <div className="py-3 px-4 flex items-center gap-3">
               <div className="flex-shrink-0">
-                <div className="h-10 w-10 rounded-full overflow-hidden bg-blue-100 flex items-center justify-center text-blue-700 font-bold uppercase text-lg">
+                <div className="h-10 w-10 rounded-full overflow-hidden bg-neutral-100 flex items-center justify-center text-neutral-700 font-medium text-base border border-neutral-900/[0.08]">
                   {profile?.photoUrl ? (
                     <img src={profile.photoUrl} alt={profile.name} className="h-full w-full object-cover" />
                   ) : (
-                    profile?.name?.charAt(0) || 'U'
+                    profile?.name?.charAt(0)?.toUpperCase() || 'U'
                   )}
                 </div>
               </div>
-              <div className="ml-3">
-                <div className="text-base font-medium text-gray-800">{profile?.name}</div>
-                <div className="text-sm font-medium text-gray-500">{profile?.email}</div>
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-neutral-900 truncate">{profile?.name}</div>
+                <div className="text-xs text-neutral-500 truncate">{profile?.email}</div>
               </div>
             </div>
             
               {isRoleSwitchAllowed && (
-              <div className="px-4 py-3 border-t border-gray-100 space-y-2.5">
+              <div className="px-4 py-3 border-t border-neutral-900/[0.08] space-y-2.5">
                 {isVirtualMode && isSuperAdmin && (
                   <div className="flex items-center gap-2">
                     <button
@@ -255,10 +268,10 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                         setIsMobileMenuOpen(false);
                         window.dispatchEvent(new CustomEvent('open-virtual-persona-picker'));
                       }}
-                      className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-md bg-purple-600 text-white text-xs font-bold"
+                      className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-violet-700 text-white text-xs font-medium"
                     >
-                      <Users className="w-3.5 h-3.5" />
-                      <span>{isImpersonating ? 'Ganti Akun Uji Sandbox' : 'Pilih Akun Uji Sandbox'}</span>
+                      <Users className="w-4 h-4" strokeWidth={1.5} />
+                      <span>{isImpersonating ? 'Ganti akun uji Sandbox' : 'Pilih akun uji Sandbox'}</span>
                     </button>
                     {isImpersonating && (
                       <button
@@ -267,14 +280,14 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                           impersonateUser(null);
                           setIsMobileMenuOpen(false);
                         }}
-                        className="px-3 py-2 rounded-md bg-amber-100 text-amber-900 text-xs font-semibold border border-amber-300"
+                        className="px-3 py-2 rounded-lg bg-amber-100 text-amber-900 text-xs font-medium border border-amber-300"
                       >
                         Reset
                       </button>
                     )}
                   </div>
                 )}
-                <p className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">{isTestModeAllowed ? 'Switch Role (Test)' : 'Ganti Peran'}</p>
+                <p className="text-xs font-medium text-neutral-500">{isTestModeAllowed ? 'Uji peran (Sandbox)' : 'Ganti peran'}</p>
                 <div className="grid grid-cols-2 gap-2">
                   {availableRoles.map(role => (
                     <button
@@ -283,8 +296,12 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                         switchRole(role.id);
                         setIsMobileMenuOpen(false);
                       }}
-                      className={`text-left px-3 py-2 text-sm rounded-md ${
-                        activeRole === role.id ? 'bg-orange-100 text-orange-800 font-medium' : 'bg-gray-50 text-gray-700 border border-gray-200'
+                      className={`text-left px-3 py-2 text-sm rounded-lg border transition-colors duration-150 ${
+                        activeRole === role.id
+                          ? (isTestModeAllowed || isImpersonating
+                              ? 'bg-amber-50 text-amber-900 border-amber-300 font-medium'
+                              : 'bg-neutral-900 text-white border-neutral-900 font-medium')
+                          : 'bg-neutral-50 text-neutral-700 border-neutral-900/[0.08]'
                       }`}
                     >
                       {role.label}
@@ -293,12 +310,12 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                 </div>
               </div>
             )}
-            <div className="mt-3 space-y-1 pb-3 px-2 border-t border-gray-100 pt-2">
+            <div className="p-2 border-t border-neutral-900/[0.08]">
               <button
                 onClick={handleLogout}
-                className="flex items-center w-full px-3 py-2 rounded-md text-base font-medium text-red-600 hover:bg-red-50"
+                className="flex items-center gap-2.5 w-full px-3 py-2 rounded-lg text-sm font-medium text-red-600 hover:bg-red-50 transition-colors duration-150"
               >
-                <LogOut className="mr-3 h-5 w-5" />
+                <LogOut className="h-4 w-4" strokeWidth={1.5} />
                 Keluar
               </button>
             </div>
@@ -306,7 +323,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         )}
       </nav>
       <GlobalPeriodContextBar />
-      <main className="flex-1 w-full max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-8 print:p-0 print:m-0 print:max-w-none">
+      <main className="flex-1 w-full max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 print:p-0 print:m-0 print:max-w-none">
         {children}
         <SponsoredAdSlot
           slot="DASHBOARD_BANNER"

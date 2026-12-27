@@ -43,19 +43,19 @@ export default function PlatformHubDashboard() {
   }
 
   const allTabs: { id: string; icon: React.ReactNode; label: string; allowedRoles: PlatformRoleKey[] }[] = [
-    { id: 'overview', icon: <Grid className="w-4 h-4 mr-2" />, label: 'Overview', allowedRoles: ['platform_admin', 'platform_support', 'platform_engineer'] },
-    { id: 'tenants', icon: <Building className="w-4 h-4 mr-2" />, label: 'Schools / Tenants', allowedRoles: ['platform_admin', 'platform_support', 'platform_engineer'] },
-    { id: 'domains', icon: <Globe className="w-4 h-4 mr-2" />, label: 'Custom Domains', allowedRoles: ['platform_admin', 'platform_support'] },
-    { id: 'ads', icon: <Megaphone className="w-4 h-4 mr-2" />, label: 'Ads & Sponsors', allowedRoles: ['platform_admin', 'platform_support'] },
-    { id: 'subscriptions', icon: <CreditCard className="w-4 h-4 mr-2" />, label: 'Pendaftaran & Aktivasi', allowedRoles: ['platform_admin', 'platform_support'] },
-    { id: 'modules', icon: <Settings className="w-4 h-4 mr-2" />, label: 'Modules', allowedRoles: ['platform_admin', 'platform_engineer'] },
-    { id: 'curriculum_reg', icon: <BookOpen className="w-4 h-4 mr-2" />, label: 'Regulasi Kurikulum', allowedRoles: ['platform_admin', 'platform_engineer'] },
-    { id: 'releases', icon: <Activity className="w-4 h-4 mr-2" />, label: 'Releases', allowedRoles: ['platform_admin', 'platform_engineer'] },
-    { id: 'health', icon: <Shield className="w-4 h-4 mr-2" />, label: 'Health', allowedRoles: ['platform_admin', 'platform_engineer'] },
-    { id: 'issues', icon: <AlertCircle className="w-4 h-4 mr-2" />, label: 'Issues', allowedRoles: ['platform_admin', 'platform_engineer', 'platform_support'] },
-    { id: 'website', icon: <LayoutTemplate className="w-4 h-4 mr-2" />, label: 'Website SaaS', allowedRoles: ['platform_admin', 'platform_support'] },
-    { id: 'audit', icon: <FileText className="w-4 h-4 mr-2" />, label: 'Audit', allowedRoles: ['platform_admin', 'platform_support'] },
-    { id: 'settings', icon: <Settings className="w-4 h-4 mr-2" />, label: 'Platform Team', allowedRoles: ['platform_admin'] },
+    { id: 'overview', icon: <Grid className="w-4 h-4 shrink-0" strokeWidth={1.5} />, label: 'Overview', allowedRoles: ['platform_admin', 'platform_support', 'platform_engineer'] },
+    { id: 'tenants', icon: <Building className="w-4 h-4 shrink-0" strokeWidth={1.5} />, label: 'Schools / Tenants', allowedRoles: ['platform_admin', 'platform_support', 'platform_engineer'] },
+    { id: 'domains', icon: <Globe className="w-4 h-4 shrink-0" strokeWidth={1.5} />, label: 'Custom Domains', allowedRoles: ['platform_admin', 'platform_support'] },
+    { id: 'ads', icon: <Megaphone className="w-4 h-4 shrink-0" strokeWidth={1.5} />, label: 'Ads & Sponsors', allowedRoles: ['platform_admin', 'platform_support'] },
+    { id: 'subscriptions', icon: <CreditCard className="w-4 h-4 shrink-0" strokeWidth={1.5} />, label: 'Pendaftaran & Aktivasi', allowedRoles: ['platform_admin', 'platform_support'] },
+    { id: 'modules', icon: <Settings className="w-4 h-4 shrink-0" strokeWidth={1.5} />, label: 'Modules', allowedRoles: ['platform_admin', 'platform_engineer'] },
+    { id: 'curriculum_reg', icon: <BookOpen className="w-4 h-4 shrink-0" strokeWidth={1.5} />, label: 'Regulasi Kurikulum', allowedRoles: ['platform_admin', 'platform_engineer'] },
+    { id: 'releases', icon: <Activity className="w-4 h-4 shrink-0" strokeWidth={1.5} />, label: 'Releases', allowedRoles: ['platform_admin', 'platform_engineer'] },
+    { id: 'health', icon: <Shield className="w-4 h-4 shrink-0" strokeWidth={1.5} />, label: 'Health', allowedRoles: ['platform_admin', 'platform_engineer'] },
+    { id: 'issues', icon: <AlertCircle className="w-4 h-4 shrink-0" strokeWidth={1.5} />, label: 'Issues', allowedRoles: ['platform_admin', 'platform_engineer', 'platform_support'] },
+    { id: 'website', icon: <LayoutTemplate className="w-4 h-4 shrink-0" strokeWidth={1.5} />, label: 'Website SaaS', allowedRoles: ['platform_admin', 'platform_support'] },
+    { id: 'audit', icon: <FileText className="w-4 h-4 shrink-0" strokeWidth={1.5} />, label: 'Audit', allowedRoles: ['platform_admin', 'platform_support'] },
+    { id: 'settings', icon: <Settings className="w-4 h-4 shrink-0" strokeWidth={1.5} />, label: 'Platform Team', allowedRoles: ['platform_admin'] },
   ];
 
   const allowedTabs = allTabs.filter((tab) => tab.allowedRoles.includes(effectivePlatformRole));
@@ -63,44 +63,53 @@ export default function PlatformHubDashboard() {
 
   return (
     <div className="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
-      <div className="bg-indigo-900 rounded-xl shadow-lg border border-indigo-800 p-6 flex flex-col xl:flex-row xl:items-center justify-between gap-4 text-white">
-        <div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h2 className="text-2xl font-bold flex items-center gap-2">
-              <Server className="w-6 h-6 text-indigo-300" />
-              EduOS Platform HUB
-            </h2>
-            <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-indigo-700/80 border border-indigo-500/50 text-indigo-100">
-              {PLATFORM_ROLE_LABELS[effectivePlatformRole]}
-            </span>
-            <Link
-              to="/app"
-              className="text-xs font-medium px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/20 text-indigo-100 inline-flex items-center gap-1 transition-colors"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              Portal Sekolah
-            </Link>
+      <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.04)] border border-neutral-900/[0.08] overflow-hidden">
+        <div className="px-6 py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="w-9 h-9 rounded-lg bg-neutral-100 border border-neutral-900/[0.08] text-neutral-700 flex items-center justify-center shrink-0">
+                <Server className="w-[18px] h-[18px]" strokeWidth={1.5} />
+              </div>
+              <h2 className="text-xl sm:text-2xl font-semibold tracking-[-0.015em] text-neutral-900">
+                EduOS Platform HUB
+              </h2>
+              <span className="text-xs font-medium px-2 py-0.5 rounded-md bg-neutral-100 border border-neutral-900/[0.08] text-neutral-700">
+                {PLATFORM_ROLE_LABELS[effectivePlatformRole]}
+              </span>
+            </div>
+            <p className="text-neutral-500 mt-1.5 text-sm">
+              Control plane untuk mengelola tenant, langganan, modul, dan rilis aplikasi pusat
+            </p>
           </div>
-          <p className="text-indigo-200 mt-1 text-sm">Control Plane untuk mengelola tenant, subscription, modul, dan rilis aplikasi pusat.</p>
+
+          <Link
+            to="/app"
+            className="self-start sm:self-center text-xs sm:text-sm font-medium px-3 py-1.5 rounded-lg bg-white hover:bg-neutral-50 border border-neutral-900/[0.1] text-neutral-700 hover:text-neutral-900 inline-flex items-center gap-1.5 transition-colors duration-150 shrink-0"
+          >
+            <ArrowLeft className="w-4 h-4 text-neutral-500" strokeWidth={1.5} />
+            Portal sekolah
+          </Link>
         </div>
-        
-        <div className="flex items-center space-x-3 w-full xl:w-auto overflow-x-auto pb-2 xl:pb-0">
-          <div className="flex bg-indigo-950 p-1 rounded-lg border border-indigo-800 shrink-0">
+
+        <div className="px-4 sm:px-6 py-2.5 bg-neutral-50/80 border-t border-neutral-900/[0.06]">
+          <nav className="flex items-center gap-1 overflow-x-auto lg:flex-wrap lg:overflow-visible" aria-label="Navigasi Platform HUB">
             {allowedTabs.map(tab => (
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id)}
-                className={`flex items-center px-4 py-2 rounded-md text-sm font-medium transition-colors whitespace-nowrap ${
-                  safeActiveTab === tab.id 
-                    ? 'bg-indigo-600 text-white shadow-sm' 
-                    : 'text-indigo-300 hover:text-white hover:bg-indigo-800'
+                className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs sm:text-[13px] font-medium transition-colors duration-150 whitespace-nowrap ${
+                  safeActiveTab === tab.id
+                    ? 'bg-neutral-900 text-white'
+                    : 'text-neutral-600 hover:text-neutral-900 hover:bg-neutral-200/60'
                 }`}
               >
-                {tab.icon}
-                {tab.label}
+                <span className={safeActiveTab === tab.id ? 'text-white/90' : 'text-neutral-500'}>
+                  {tab.icon}
+                </span>
+                <span>{tab.label}</span>
               </button>
             ))}
-          </div>
+          </nav>
         </div>
       </div>
 
