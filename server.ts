@@ -19,6 +19,7 @@ import { createLmsBookRouter } from './server/lmsBookApi';
 import { createLegalDocPublicRouter } from './server/legalDocApi';
 import { createPrincipalAnalyticsRouter } from './server/principalAnalyticsApi';
 import { createNotificationsRouter } from './server/notificationsApi';
+import { createCbtRouter } from './server/cbtApi';
 import { callTenantAI, sendTenantWhatsApp } from './server/aiGateway';
 import { startMonthlyParentWaScheduler } from './server/parentMonthlyWaJob';
 
@@ -92,6 +93,7 @@ async function startServer() {
   app.use('/api/principal/analytics', createPrincipalAnalyticsRouter());
   app.use('/api/notifications', createNotificationsRouter());
   app.use('/api/public', createLegalDocPublicRouter());
+  app.use('/api/cbt', createCbtRouter());
 
   app.post('/api/analyze-calendar', async (req, res) => {
     try {

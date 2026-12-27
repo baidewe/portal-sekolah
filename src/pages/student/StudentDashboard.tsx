@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTenant } from '../../foundation/tenant/TenantContext';
-import { Award, TrendingUp, Calendar, BookOpen, User, QrCode, CreditCard, PlusCircle, CheckCircle2, Clock, XCircle, Trash2, Upload, Lock, RefreshCw, Copy, Check, Unlink, Moon } from 'lucide-react';
+import { Award, TrendingUp, Calendar, BookOpen, User, QrCode, CreditCard, PlusCircle, CheckCircle2, Clock, XCircle, Trash2, Upload, Lock, RefreshCw, Copy, Check, Unlink, Moon, ShieldCheck } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { doc, getDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
@@ -97,7 +97,26 @@ export default function StudentDashboard() {
           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
             <div>
               <div className="flex items-center gap-3"><h2 className="text-2xl font-bold mb-1">Halo, {profile?.name || 'Siswa'}!</h2>{profile?.className && <span className="px-3 py-1 bg-white/20 text-white rounded-full text-sm font-semibold border border-white/30">Kelas {profile.className}</span>}</div>
-              <p className="text-blue-100">Selamat datang di portal pembelajaran.</p><button className="mt-3 flex items-center space-x-2 text-sm bg-white/10 hover:bg-white/20 transition-colors border border-white/20 rounded-lg px-3 py-1.5 backdrop-blur-sm" onClick={() => setShowIdCard(true)}><User className="w-4 h-4" /><span>Lihat Kartu Pelajar</span></button>
+              <p className="text-blue-100">Selamat datang di portal pembelajaran.</p>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <button className="flex items-center space-x-2 text-sm bg-white/10 hover:bg-white/20 transition-colors border border-white/20 rounded-lg px-3 py-1.5 backdrop-blur-sm" onClick={() => setShowIdCard(true)}><User className="w-4 h-4" /><span>Lihat Kartu Pelajar</span></button>
+                <a
+                  href={(() => {
+                    try {
+                      const mode = localStorage.getItem('tenantRoutingMode');
+                      const sub = localStorage.getItem('lastTenantSubdomain');
+                      if (mode === 'saas' && sub) return `/s/${sub}/ujian`;
+                    } catch {
+                      // ignore
+                    }
+                    return '/ujian';
+                  })()}
+                  className="flex items-center space-x-2 text-sm bg-emerald-500 hover:bg-emerald-400 text-white font-bold transition-colors border border-emerald-300/60 rounded-lg px-3.5 py-1.5 shadow-xs"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>Portal Ujian (CBT)</span>
+                </a>
+              </div>
             </div>
             <div className="bg-white/10 backdrop-blur-sm px-6 py-4 rounded-xl border border-white/20 text-center w-full sm:w-auto">
               <div className="flex items-center justify-center space-x-2 text-blue-100 mb-1">

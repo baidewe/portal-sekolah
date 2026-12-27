@@ -6,6 +6,7 @@ import { useTenant } from '../foundation/tenant/TenantContext';
 import StudentDashboard from './student/StudentDashboard';
 import TeacherDashboard from './teacher/TeacherDashboard';
 import CurriculumDashboard from './curriculum/CurriculumDashboard';
+import ExamCommitteeDashboard from './curriculum/ExamCommitteeDashboard';
 import AdminDashboard from './admin/AdminDashboard';
 import AdmissionStaffDashboard from './admin/admission/AdmissionStaffDashboard';
 import SuperAdminDashboard from './superadmin/SuperAdminDashboard';
@@ -72,6 +73,12 @@ export default function DashboardRouter() {
         return (
           <PermissionGuard key={dashboardIdentityKey} permission="dashboard:access" fallback={<div>Akses Ditolak</div>}>
             <ModuleGuard moduleCode="academic"><CurriculumDashboard /></ModuleGuard>
+          </PermissionGuard>
+        );
+      case 'exam_committee':
+        return (
+          <PermissionGuard key={dashboardIdentityKey} permission="dashboard:access" fallback={<div>Akses Ditolak</div>}>
+            <ModuleGuard moduleCode="academic"><ExamCommitteeDashboard /></ModuleGuard>
           </PermissionGuard>
         );
       case 'admin':

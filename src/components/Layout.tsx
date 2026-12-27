@@ -16,7 +16,7 @@ import NotificationBellMenu, { unregisterCurrentDeviceToken } from './notificati
 import { canSwitchToRole, normalizeRoleList } from '../foundation/security/executiveRbac';
 
 export default function Layout({ children }: { children: React.ReactNode }) {
-  const { profile, realProfile, isImpersonating, isPublicDemo, impersonateUser, activeRole, switchRole } = useAuth();
+  const { profile, realProfile, isImpersonating, isPublicDemo, impersonateUser, activeRole, switchRole, cbtCapabilities } = useAuth();
   const { isVirtualMode } = useVirtualMode();
   const { activeTenant } = useTenant();
   const { readiness } = useOnboarding();
@@ -42,6 +42,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       case 'student': return 'Siswa';
       case 'teacher': return 'Guru';
       case 'curriculum': return 'Kurikulum';
+      case 'exam_committee': return 'Panitia / Operator Ujian';
       case 'admin': return 'Kepala Sekolah';
       case 'tu': return 'Tata Usaha';
       case 'bendahara': return 'Bendahara / Kasir';
@@ -59,6 +60,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     { id: 'super_admin', label: 'Admin Sekolah' },
     { id: 'admin', label: 'Kepala Sekolah' },
     { id: 'curriculum', label: 'Kurikulum' },
+    { id: 'exam_committee', label: 'Panitia / Operator Ujian' },
     { id: 'tu', label: 'Tata Usaha' },
     { id: 'admission_staff', label: 'Panitia PPDB' },
     { id: 'bendahara', label: 'Bendahara / Kasir' },
@@ -73,11 +75,16 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     effectiveOperator?.role,
     effectiveOperator?.additionalRoles
   );
+  if (cbtCapabilities?.hasActiveDelegation && !effectiveOperatorRoles.includes('exam_committee')) {
+    effectiveOperatorRoles.push('exam_committee');
+  }
   const isSuperAdmin = effectiveOperator?.role === 'super_admin';
   const isTestModeAllowed = isSuperAdmin && (isDevMode || isVirtualMode);
   const isRoleSwitchAllowed =
     !isPublicDemo &&
-    (isSuperAdmin || Boolean(effectiveOperator?.additionalRoles && effectiveOperator.additionalRoles.length > 0));
+    (isSuperAdmin ||
+      Boolean(cbtCapabilities?.hasActiveDelegation) ||
+      Boolean(effectiveOperator?.additionalRoles && effectiveOperator.additionalRoles.length > 0));
 
   // Enterprise Separation of Duties:
   // Pure Admin Sekolah (`super_admin`) CANNOT switch to Kepala Sekolah (`admin`) in Live or Sandbox

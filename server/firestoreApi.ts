@@ -606,13 +606,39 @@ async function enforceCollectionWriteRBAC(
   const eff = precomputedRoles || (await getUserEffectiveRoles(poolOrConn, user));
 
   // 1. Curriculum & Academic Core Collections: strictly curriculum / admin / super_admin / platform
+  // Exception: delegated Panitia Ujian (`COMMITTEE` in `cbt_delegations` or `exam_committee` role)
+  // may write ONLY `exam_rooms` and `exam_schedules` (never daily KBM schedules or academic years).
   if (CURRICULUM_ADMIN_WRITE_COLLECTIONS.has(collectionPath)) {
     if (!eff.isCurriculumManager) {
-      return {
-        allowed: false,
-        status: 403,
-        error: `Akses ditolak (RBAC): Hanya Waka Kurikulum atau Admin Sekolah yang diizinkan mengubah ${collectionPath}.`,
-      };
+      let allowedByExamCommittee = false;
+      if (collectionPath === 'exam_rooms' || collectionPath === 'exam_schedules') {
+        if (eff.roles.has('exam_committee')) {
+          allowedByExamCommittee = true;
+        } else {
+          try {
+            const [delRows] = (await poolOrConn.query(
+              `SELECT delegation_level, expires_at FROM cbt_delegations
+               WHERE user_uid = ? AND is_active = 1 AND delegation_level = 'COMMITTEE' LIMIT 1`,
+              [user.uid]
+            )) as [RowDataPacket[], any];
+            if (delRows.length > 0) {
+              const exp = delRows[0].expires_at ? Number(delRows[0].expires_at) : null;
+              if (!exp || Date.now() <= exp) {
+                allowedByExamCommittee = true;
+              }
+            }
+          } catch {
+            // table may not exist yet in unit test mocks
+          }
+        }
+      }
+      if (!allowedByExamCommittee) {
+        return {
+          allowed: false,
+          status: 403,
+          error: `Akses ditolak (RBAC): Hanya Waka Kurikulum, Panitia Ujian (COMMITTEE), atau Admin Sekolah yang diizinkan mengubah ${collectionPath}.`,
+        };
+      }
     }
     return { allowed: true };
   }

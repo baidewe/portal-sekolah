@@ -38,6 +38,7 @@ const SCHOOL_ROLES_META: SchoolRoleMeta[] = [
   { key: 'super_admin', label: 'Admin Sekolah', desc: 'Pusat kendali sekolah, pengguna, website, & cadangan data' },
   { key: 'admin', label: 'Kepala Sekolah', desc: 'Overview eksekutif, supervisi guru, pengumuman, & persetujuan' },
   { key: 'curriculum', label: 'Waka Kurikulum', desc: 'Jadwal KBM, beban ajar, kalender, ujian, & verifikasi Prota/Promes' },
+  { key: 'exam_committee', label: 'Panitia / Operator Ujian', desc: 'Manajemen ruang & jadwal ujian, kontrol sesi/token CBT, & cetak kartu peserta' },
   { key: 'tu', label: 'Tata Usaha', desc: 'Administrasi persuratan, buku induk, & operasional kantor' },
   { key: 'bendahara', label: 'Bendahara', desc: 'Master tagihan SPP, verifikasi pembayaran, & laporan tunggakan' },
   { key: 'admission_staff', label: 'Panitia PPDB', desc: 'Verifikasi pendaftar, seleksi, dan pengumuman PPDB' },

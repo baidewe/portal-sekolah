@@ -27,21 +27,42 @@ import OfficialSchoolLetterhead from '../../components/common/OfficialSchoolLett
 import { loadSchoolLetterhead } from '../../domains/legal/legalDocumentService';
 import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
 import { ExamRoom, ExamSchedule } from '../../domains/academic/types';
+import CurriculumCbtControlPanel from '../../components/cbt/CurriculumCbtControlPanel';
+import type { CbtParticipantCredential } from '../../domains/cbt/cbtTypes';
+
+type ExamPrintDocType =
+  | 'berita_acara'
+  | 'denah_ruangan'
+  | 'label_meja'
+  | 'jadwal_ruangan'
+  | 'kartu_peserta'
+  | 'kartu_proktor';
 
 export default function ExamManagementPanel({ 
   classes: externalClasses,
   teachers: externalTeachers,
-  teachingLoads: externalLoads
+  teachingLoads: externalLoads,
+  accessMode = 'full',
 }: { 
   classes?: string[];
   teachers?: any[];
   teachingLoads?: any[];
+  accessMode?: 'full' | 'committee' | 'operator';
 }) {
-  const [activeSubTab, setActiveSubTab] = useState<'rooms' | 'schedules' | 'print'>('rooms');
+  const isOperatorOnly = accessMode === 'operator';
+  const [activeSubTab, setActiveSubTab] = useState<'rooms' | 'schedules' | 'cbt' | 'print'>(
+    isOperatorOnly ? 'cbt' : 'rooms'
+  );
   const [initialPrintRoomId, setInitialPrintRoomId] = useState<string | null>(null);
-  const [initialPrintDocType, setInitialPrintDocType] = useState<'berita_acara' | 'denah_ruangan' | 'label_meja' | 'jadwal_ruangan'>('denah_ruangan');
+  const [initialPrintDocType, setInitialPrintDocType] = useState<ExamPrintDocType>('denah_ruangan');
 
-  const handleQuickPrint = (roomId: string, docType: 'denah_ruangan' | 'label_meja' | 'berita_acara' | 'jadwal_ruangan') => {
+  useEffect(() => {
+    if (isOperatorOnly && (activeSubTab === 'rooms' || activeSubTab === 'schedules')) {
+      setActiveSubTab('cbt');
+    }
+  }, [isOperatorOnly, activeSubTab]);
+
+  const handleQuickPrint = (roomId: string, docType: ExamPrintDocType) => {
     setInitialPrintRoomId(roomId);
     setInitialPrintDocType(docType);
     setActiveSubTab('print');
@@ -50,11 +71,12 @@ export default function ExamManagementPanel({
   return (
     <div className="space-y-6" id="exam-management-container">
       {/* Sub Navigation Bar */}
-      <div className="flex bg-white rounded-xl p-1.5 border border-gray-200 shadow-sm w-full md:w-max mx-auto print:hidden gap-1">
+      <div className="flex bg-white rounded-xl p-1.5 border border-gray-200 shadow-sm w-full md:w-max mx-auto print:hidden gap-1 overflow-x-auto">
+        {!isOperatorOnly && (
         <button 
           id="tab-rooms-btn"
           onClick={() => setActiveSubTab('rooms')} 
-          className={`flex-1 md:flex-none px-5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 flex items-center justify-center gap-2 ${
+          className={`flex-1 md:flex-none px-5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 flex items-center justify-center gap-2 whitespace-nowrap ${
             activeSubTab === 'rooms' 
               ? 'bg-blue-600 text-white shadow-sm' 
               : 'text-gray-600 hover:bg-gray-100'
@@ -63,10 +85,12 @@ export default function ExamManagementPanel({
           <LayoutGrid className="w-4 h-4" />
           Pemetaan Ruang Ujian
         </button>
+        )}
+        {!isOperatorOnly && (
         <button 
           id="tab-schedules-btn"
           onClick={() => setActiveSubTab('schedules')} 
-          className={`flex-1 md:flex-none px-5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 flex items-center justify-center gap-2 ${
+          className={`flex-1 md:flex-none px-5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 flex items-center justify-center gap-2 whitespace-nowrap ${
             activeSubTab === 'schedules' 
               ? 'bg-blue-600 text-white shadow-sm' 
               : 'text-gray-600 hover:bg-gray-100'
@@ -75,31 +99,49 @@ export default function ExamManagementPanel({
           <CalendarDays className="w-4 h-4" />
           Jadwal & Pengawas (Multi-Mapel)
         </button>
+        )}
+        <button 
+          id="tab-cbt-btn"
+          onClick={() => setActiveSubTab('cbt')} 
+          className={`flex-1 md:flex-none px-5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 flex items-center justify-center gap-2 whitespace-nowrap ${
+            activeSubTab === 'cbt' 
+              ? 'bg-indigo-600 text-white shadow-sm' 
+              : 'text-gray-600 hover:bg-gray-100'
+          }`}
+        >
+          <Sparkles className="w-4 h-4" />
+          CBT &amp; Token Ujian
+        </button>
         <button 
           id="tab-print-btn"
           onClick={() => setActiveSubTab('print')} 
-          className={`flex-1 md:flex-none px-5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 flex items-center justify-center gap-2 ${
+          className={`flex-1 md:flex-none px-5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 flex items-center justify-center gap-2 whitespace-nowrap ${
             activeSubTab === 'print' 
               ? 'bg-blue-600 text-white shadow-sm' 
               : 'text-gray-600 hover:bg-gray-100'
           }`}
         >
           <Printer className="w-4 h-4" />
-          Cetak Dokumen, Jadwal & Label
+          Cetak Dokumen, Kartu &amp; Label
         </button>
       </div>
 
-      {activeSubTab === 'rooms' && (
+      {!isOperatorOnly && activeSubTab === 'rooms' && (
         <ExamRoomsManager 
           initialClasses={externalClasses} 
           onQuickPrint={handleQuickPrint} 
         />
       )}
-      {activeSubTab === 'schedules' && (
+      {!isOperatorOnly && activeSubTab === 'schedules' && (
         <ExamSchedulesManager 
           initialTeachers={externalTeachers}
           initialLoads={externalLoads}
           initialClasses={externalClasses}
+        />
+      )}
+      {activeSubTab === 'cbt' && (
+        <CurriculumCbtControlPanel
+          onQuickPrintCards={(docType, roomId) => handleQuickPrint(roomId || '', docType)}
         />
       )}
       {activeSubTab === 'print' && (
@@ -2258,10 +2300,11 @@ export function ExamPrintCenter({
   initialDocType
 }: {
   initialRoomId?: string | null;
-  initialDocType?: 'berita_acara' | 'denah_ruangan' | 'label_meja' | 'jadwal_ruangan';
+  initialDocType?: ExamPrintDocType;
 }) {
   const { activeTenant } = useTenant();
   const { viewingYear, viewingSemester } = usePeriod();
+  const { isVirtualMode } = useVirtualMode();
   const tenantId = activeTenant?.id || '';
   const schoolNameDisplay = (activeTenant?.name || 'PORTAL SEKOLAH').toUpperCase();
   const schoolNameTitle = activeTenant?.name || 'Sekolah';
@@ -2269,18 +2312,19 @@ export function ExamPrintCenter({
 
   const [schedules, setSchedules] = useState<ExamSchedule[]>([]);
   const [rooms, setRooms] = useState<ExamRoom[]>([]);
+  const [cbtCredentials, setCbtCredentials] = useState<CbtParticipantCredential[]>([]);
   const [letterhead, setLetterhead] = useState<SchoolLetterheadInfo>({
     schoolName: activeTenant?.name || 'PORTAL SEKOLAH',
     logoUrl: '/logo.png',
   });
   const [dateFilter, setDateFilter] = useState('');
-  const [docType, setDocType] = useState<'berita_acara' | 'denah_ruangan' | 'label_meja' | 'jadwal_ruangan'>(
+  const [docType, setDocType] = useState<ExamPrintDocType>(
     initialDocType || 'denah_ruangan'
   );
   const [roomFilter, setRoomFilter] = useState<string>(initialRoomId || '');
 
   useEffect(() => {
-    if (initialRoomId) setRoomFilter(initialRoomId);
+    if (initialRoomId !== undefined && initialRoomId !== null) setRoomFilter(initialRoomId);
     if (initialDocType) setDocType(initialDocType);
   }, [initialRoomId, initialDocType]);
 
@@ -2293,7 +2337,22 @@ export function ExamPrintCenter({
         setRoomFilter(r[0].id as string);
       }
     });
-  }, [tenantId, activeTenant?.name]);
+    if (!isVirtualMode) {
+      const qs = tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : '';
+      fetch(`/api/cbt/credentials${qs}`, { credentials: 'include' })
+        .then(res => (res.ok ? res.json() : null))
+        .then(json => {
+          if (json?.success && Array.isArray(json.credentials)) {
+            setCbtCredentials(json.credentials);
+          }
+        })
+        .catch(() => {});
+    }
+  }, [tenantId, activeTenant?.name, isVirtualMode]);
+
+  const cbtCredByStudentUid = new Map<string, CbtParticipantCredential>(
+    cbtCredentials.map(c => [c.studentUid, c])
+  );
 
   const handlePrint = () => {
     window.print();
@@ -2322,8 +2381,10 @@ export function ExamPrintCenter({
             >
               <option value="denah_ruangan">📄 Denah Tempat Duduk Ruangan (A4)</option>
               <option value="jadwal_ruangan">📅 Jadwal Ujian Ruangan (Ditempel di Pintu / Dinding)</option>
-              <option value="label_meja">🏷️ Label Meja / Nomor Meja Peserta Ujian</option>
-              <option value="berita_acara">📋 Berita Acara & Daftar Hadir Peserta</option>
+              <option value="label_meja">🏷️ Label Meja / Nomor Meja &amp; Nomor Peserta</option>
+              <option value="kartu_peserta">🪪 Kartu Peserta Ujian CBT (Foto + Nomor Peserta + Password)</option>
+              <option value="kartu_proktor">🛡️ Kartu Tugas Pengawas / Proktor Ruang</option>
+              <option value="berita_acara">📋 Berita Acara &amp; Daftar Hadir Peserta</option>
             </select>
           </div>
 
@@ -2590,6 +2651,7 @@ export function ExamPrintCenter({
                 <div className="grid grid-cols-2 gap-4">
                   {(room.students || []).map((student: any, idx: number) => {
                     const seatNum = student.seatNumber || (idx + 1);
+                    const cbtCred = cbtCredByStudentUid.get(String(student.uid || student.id || ''));
                     return (
                       <div
                         key={idx}
@@ -2612,6 +2674,11 @@ export function ExamPrintCenter({
                           <p className="text-base font-black text-black leading-tight uppercase line-clamp-1">
                             {student.name}
                           </p>
+                          {cbtCred?.participantNumber && (
+                            <p className="text-xs font-mono font-bold text-blue-900">
+                              No. Peserta CBT: {cbtCred.participantNumber}
+                            </p>
+                          )}
                         </div>
 
                         <div className="flex justify-between items-center text-xs pt-1 border-t border-gray-200">
@@ -2721,6 +2788,196 @@ export function ExamPrintCenter({
             })
           )
         )}
+
+        {/* 5. KARTU PESERTA UJIAN CBT (BLENDED WITH EXAM ROOMS & CREDENTIALS) */}
+        {docType === 'kartu_peserta' && (
+          filteredRooms.length === 0 ? (
+            <p className="text-center text-gray-500 py-12">Tidak ada data ruangan ujian.</p>
+          ) : (
+            filteredRooms.map((room) => {
+              const roomStudents = room.students || [];
+              return (
+                <div
+                  key={room.id}
+                  className="print-page w-full max-w-4xl mx-auto bg-white p-6 mb-8 border border-gray-300 rounded-xl shadow-xs print:border-none print:shadow-none print:p-0 print:m-0"
+                  style={{ pageBreakAfter: 'always' }}
+                >
+                  <div className="flex items-center justify-between border-b border-gray-300 pb-2 mb-4 print:hidden">
+                    <h3 className="font-bold text-sm text-gray-900">
+                      Kartu Peserta Ujian CBT: {room.name} ({roomStudents.length} Siswa)
+                    </h3>
+                    {cbtCredentials.length === 0 && (
+                      <span className="text-xs font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg">
+                        Buka tab &quot;CBT &amp; Token Ujian&quot; lalu klik &quot;Terbitkan Nomor Peserta &amp; Password&quot; agar password terisi otomatis.
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {roomStudents.map((student: any, idx: number) => {
+                      const seatNum = student.seatNumber || idx + 1;
+                      const cred = cbtCredByStudentUid.get(String(student.uid || student.id || ''));
+                      const photoUrl = cred?.photoUrl || '';
+                      return (
+                        <div
+                          key={student.uid || idx}
+                          className="border-2 border-black rounded-xl p-3.5 bg-white break-inside-avoid flex flex-col justify-between gap-2.5"
+                        >
+                          <div className="flex items-center gap-2 border-b border-black pb-2">
+                            <img
+                              src={letterhead.logoUrl || '/logo.png'}
+                              alt="Logo"
+                              className="w-8 h-8 object-contain shrink-0"
+                            />
+                            <div className="min-w-0 leading-tight">
+                              <div className="text-[11px] font-black uppercase text-black truncate">
+                                {letterhead.schoolName || schoolNameDisplay}
+                              </div>
+                              <div className="text-[10px] font-bold text-blue-900 uppercase">
+                                KARTU PESERTA UJIAN CBT
+                              </div>
+                              <div className="text-[9px] text-gray-600 truncate">{periodLabel}</div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-start gap-3">
+                            <div className="w-16 h-20 rounded border border-gray-400 bg-gray-100 overflow-hidden shrink-0 flex items-center justify-center text-[10px] text-gray-400 font-semibold">
+                              {photoUrl ? (
+                                <img
+                                  src={photoUrl}
+                                  alt={student.name}
+                                  className="w-full h-full object-cover object-top"
+                                />
+                              ) : (
+                                <span>3×4</span>
+                              )}
+                            </div>
+                            <div className="flex-1 min-w-0 text-[11px] space-y-1">
+                              <div>
+                                <span className="text-gray-500">Nama:</span>{' '}
+                                <strong className="text-black uppercase">{student.name}</strong>
+                              </div>
+                              <div>
+                                <span className="text-gray-500">Kelas:</span>{' '}
+                                <strong className="text-black">{student.className}</strong>
+                                {' • '}
+                                <span className="text-gray-500">Meja:</span>{' '}
+                                <strong className="text-black">#{String(seatNum).padStart(2, '0')}</strong>
+                              </div>
+                              <div>
+                                <span className="text-gray-500">Ruang:</span>{' '}
+                                <strong className="text-black">{room.name}</strong>
+                              </div>
+                              <div className="pt-1 mt-1 border-t border-dashed border-gray-300 grid grid-cols-2 gap-1.5">
+                                <div className="bg-slate-100 px-2 py-1 rounded border border-slate-300">
+                                  <div className="text-[8px] uppercase text-gray-500 font-bold">No. Peserta</div>
+                                  <div className="font-mono font-black text-xs text-black">
+                                    {cred?.participantNumber || 'BELUM TERBIT'}
+                                  </div>
+                                </div>
+                                <div className="bg-slate-100 px-2 py-1 rounded border border-slate-300">
+                                  <div className="text-[8px] uppercase text-gray-500 font-bold">Password CBT</div>
+                                  <div className="font-mono font-black text-xs text-blue-900">
+                                    {cred?.examPassword || '------'}
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between text-[9px] text-gray-600 pt-1 border-t border-gray-200">
+                            <span>Portal Ujian: /ujian • Token diberikan Pengawas Ruang</span>
+                            <span className="font-bold text-black">Panitia Ujian</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })
+          )
+        )}
+
+        {/* 6. KARTU TUGAS PENGAWAS / PROKTOR RUANG */}
+        {docType === 'kartu_proktor' && (() => {
+          const bySupervisor = new Map<string, { name: string; rows: ExamSchedule[] }>();
+          for (const sc of filteredSchedules) {
+            const key = sc.supervisorId || sc.supervisorName || 'Pengawas';
+            if (!bySupervisor.has(key)) {
+              bySupervisor.set(key, { name: sc.supervisorName || 'Pengawas Ruang', rows: [] });
+            }
+            bySupervisor.get(key)!.rows.push(sc);
+          }
+          const supervisors = Array.from(bySupervisor.values());
+          if (supervisors.length === 0) {
+            return (
+              <p className="text-center text-gray-500 py-12">
+                Belum ada Jadwal &amp; Pengawas Ruang yang cocok dengan filter ruangan.
+              </p>
+            );
+          }
+          return (
+            <div className="print-page w-full max-w-4xl mx-auto bg-white p-6 border border-gray-300 rounded-xl shadow-xs print:border-none print:shadow-none print:p-0">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {supervisors.map((sup, idx) => (
+                  <div
+                    key={idx}
+                    className="border-2 border-black rounded-xl p-4 bg-white break-inside-avoid space-y-2.5"
+                  >
+                    <div className="flex items-center gap-2 border-b border-black pb-2">
+                      <img
+                        src={letterhead.logoUrl || '/logo.png'}
+                        alt="Logo"
+                        className="w-8 h-8 object-contain shrink-0"
+                      />
+                      <div className="leading-tight min-w-0">
+                        <div className="text-[11px] font-black uppercase text-black truncate">
+                          {letterhead.schoolName || schoolNameDisplay}
+                        </div>
+                        <div className="text-[10px] font-bold text-indigo-900 uppercase">
+                          KARTU TUGAS PENGAWAS / PROKTOR CBT
+                        </div>
+                        <div className="text-[9px] text-gray-600">{periodLabel}</div>
+                      </div>
+                    </div>
+
+                    <div className="text-xs">
+                      <span className="text-gray-500">Nama Pengawas:</span>{' '}
+                      <strong className="text-sm text-black uppercase">{sup.name}</strong>
+                    </div>
+
+                    <table className="w-full border-collapse border border-black text-[10px]">
+                      <thead>
+                        <tr className="bg-gray-100">
+                          <th className="border border-black p-1 text-left">Tanggal &amp; Jam</th>
+                          <th className="border border-black p-1 text-left">Ruang</th>
+                          <th className="border border-black p-1 text-left">Mapel</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {sup.rows.map((r, rIdx) => (
+                          <tr key={r.id || rIdx}>
+                            <td className="border border-black p-1">
+                              {r.date} ({r.startTime}–{r.endTime})
+                            </td>
+                            <td className="border border-black p-1 font-bold">{r.roomName}</td>
+                            <td className="border border-black p-1">{r.subject}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+
+                    <p className="text-[9px] text-gray-600 pt-1">
+                      Gunakan akun Guru EduOS Anda untuk membuka Ruang Proktor Live, memutar Token 6-karakter, dan
+                      mereset peserta terkunci pada jadwal tugas di atas.
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Global CSS for Clean Printing */}

@@ -28,6 +28,26 @@ import ActivateSchool from '../saas/ActivateSchool';
 import PublicDemoPage from '../saas/PublicDemoPage';
 import VerifyLegalDocumentPage from '../VerifyLegalDocumentPage';
 
+const CbtStandalonePortalPage = React.lazy(() => import('../../cbt/CbtStandalonePortalPage'));
+
+const CbtSuspenseWrapper = ({
+  tenantProfile,
+  domainSlug,
+}: {
+  tenantProfile?: TenantPublicProfile | null;
+  domainSlug?: string;
+}) => (
+  <React.Suspense
+    fallback={
+      <div className="min-h-screen flex items-center justify-center bg-slate-100">
+        <div className="animate-spin h-8 w-8 border-4 border-blue-600 rounded-full border-t-transparent" />
+      </div>
+    }
+  >
+    <CbtStandalonePortalPage tenantProfile={tenantProfile} domainSlug={domainSlug} />
+  </React.Suspense>
+);
+
 const ProtectedRoute = ({ children }: { children: React.ReactNode }) => {
   const { user, profile, loading } = useAuth();
   
@@ -129,6 +149,10 @@ export default function RootRouter() {
                   <Route path="/setup-profile" element={<SetupProfile />} />
                   <Route path="/verify-doc/:docId" element={<VerifyLegalDocumentPage />} />
                   
+                  {/* Standalone Isolated Exam Portal (CBT) */}
+                  <Route path="/ujian" element={<CbtSuspenseWrapper tenantProfile={customDomainProfile} />} />
+                  <Route path="/cbt" element={<CbtSuspenseWrapper tenantProfile={customDomainProfile} />} />
+
                   {/* PPDB Admissions */}
                   <Route path="/ppdb" element={<PPDBLanding tenantProfile={customDomainProfile} />} />
                   <Route path="/ppdb/login" element={<ApplicantLogin />} />
@@ -179,6 +203,10 @@ export default function RootRouter() {
                 <Route path="/platform-hub/login" element={<Navigate to="/platform/login" replace />} />
                 <Route path="/platform-hub/*" element={<Navigate to="/platform" replace />} />
 
+                {/* Standalone Isolated Exam Portal (CBT) */}
+                <Route path="/ujian" element={<CbtSuspenseWrapper />} />
+                <Route path="/cbt" element={<CbtSuspenseWrapper />} />
+
                 {/* PPDB Admissions (can be specific to tenant later, keeping global for now) */}
                 <Route path="/ppdb" element={<PPDBLanding />} />
                 <Route path="/ppdb/login" element={<ApplicantLogin />} />
@@ -222,9 +250,11 @@ function TenantPublicWebsite({ profile }: { profile: TenantPublicProfile }) {
         
         <Route path="*" element={<PublicPages />} />
       </Route>
-      {/* If a tenant has their own PPDB landing */}
+      {/* If a tenant has their own PPDB landing or standalone CBT Exam Portal */}
       <Route path="login" element={<Login tenantProfile={profile} />} />
       <Route path="ppdb" element={<PPDBLanding tenantProfile={profile} />} />
+      <Route path="ujian" element={<CbtSuspenseWrapper tenantProfile={profile} />} />
+      <Route path="cbt" element={<CbtSuspenseWrapper tenantProfile={profile} />} />
     </Routes>
   );
 }

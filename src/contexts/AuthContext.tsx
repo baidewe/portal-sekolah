@@ -16,8 +16,9 @@ import {
   DEMO_TENANT_ID,
   type PublicDemoRole,
 } from '../foundation/sandbox/demoSchoolSeed';
+import type { CbtCapabilities } from '../domains/cbt/cbtTypes';
 
-export type UserRole = 'admin' | 'teacher' | 'curriculum' | 'student' | 'tu' | 'bendahara' | 'parent' | 'super_admin' | 'applicant' | 'admission_staff' | 'platform_admin' | 'platform_support' | null;
+export type UserRole = 'admin' | 'teacher' | 'curriculum' | 'exam_committee' | 'student' | 'tu' | 'bendahara' | 'parent' | 'super_admin' | 'applicant' | 'admission_staff' | 'platform_admin' | 'platform_support' | null;
 
 export interface UserProfile {
   uid: string;
@@ -51,6 +52,8 @@ interface AuthContextType {
   loading: boolean;
   activeRole: UserRole;
   permissions: string[];
+  cbtCapabilities: CbtCapabilities | null;
+  refreshCbtAccess: (tenantId?: string) => Promise<CbtCapabilities | null>;
   switchRole: (role: UserRole) => void;
   refreshProfile: () => Promise<void>;
   hasPermission: (permission: string) => boolean;
@@ -71,6 +74,8 @@ const AuthContext = createContext<AuthContextType>({
   loading: true,
   activeRole: null,
   permissions: [],
+  cbtCapabilities: null,
+  refreshCbtAccess: async () => null,
   switchRole: () => {},
   refreshProfile: async () => {},
   hasPermission: () => false,
@@ -88,6 +93,25 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   const [simActiveRole, setSimActiveRole] = useState<UserRole>(null);
   const [publicDemoRole, setPublicDemoRole] = useState<PublicDemoRole | null>(null);
   const [permissions, setPermissions] = useState<string[]>([]);
+  const [cbtCapabilities, setCbtCapabilities] = useState<CbtCapabilities | null>(null);
+
+  const refreshCbtAccess = useCallback(async (tenantId?: string): Promise<CbtCapabilities | null> => {
+    if (virtualDatabase.isActive() || virtualDatabase.isPublicDemo()) {
+      return null;
+    }
+    try {
+      const qs = tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : '';
+      const res = await fetch(`/api/cbt/my-access${qs}`, { credentials: 'include' });
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success && json.capabilities) {
+        setCbtCapabilities(json.capabilities as CbtCapabilities);
+        return json.capabilities as CbtCapabilities;
+      }
+    } catch {
+      // ignore network/non-auth errors
+    }
+    return null;
+  }, []);
 
   const enterPublicDemo = useCallback(async (role: PublicDemoRole = 'admin') => {
     const account = DEMO_ROLE_ACCOUNTS[role] || DEMO_ROLE_ACCOUNTS.admin;
@@ -189,6 +213,19 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   }, [realProfile, syncSandboxPersona]);
 
   const isPublicDemo = Boolean(publicDemoRole && virtualDatabase.isPublicDemo());
+
+  useEffect(() => {
+    if (!user || !realProfile || isPublicDemo) {
+      setCbtCapabilities(null);
+      return;
+    }
+    if (realProfile.role === 'student' || realProfile.role === 'parent' || realProfile.role === 'applicant') {
+      setCbtCapabilities(null);
+      return;
+    }
+    void refreshCbtAccess(realProfile.tenantId);
+  }, [user?.uid, realProfile?.uid, realProfile?.tenantId, realProfile?.role, isPublicDemo, refreshCbtAccess]);
+
   const demoAccount = publicDemoRole ? DEMO_ROLE_ACCOUNTS[publicDemoRole] : null;
   const demoProfile: UserProfile | null = useMemo(
     () =>
@@ -274,6 +311,9 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
 
   const switchRole = async (role: UserRole) => {
     const realRoles = normalizeRoleList(realProfile?.role, realProfile?.additionalRoles);
+    if (cbtCapabilities?.hasActiveDelegation) {
+      realRoles.push('exam_committee');
+    }
     const isRealSuperAdmin = realProfile?.role === 'super_admin';
 
     // If currently simulating a specific sandbox persona:
@@ -503,6 +543,8 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         loading: effectiveLoading,
         activeRole,
         permissions,
+        cbtCapabilities,
+        refreshCbtAccess,
         switchRole,
         refreshProfile,
         hasPermission,
