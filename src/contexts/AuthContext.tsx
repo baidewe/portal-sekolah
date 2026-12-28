@@ -346,7 +346,8 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   };
 
   const hasPermission = (permission: string) => {
-    if (profile?.role === 'super_admin' || profile?.role === 'platform_admin') return true;
+    if (profile?.role === 'super_admin') return true;
+    if (profile?.role === 'platform_admin' && permission.startsWith('platform:')) return true;
     return permissions.includes(permission);
   };
 

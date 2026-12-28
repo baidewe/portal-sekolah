@@ -131,57 +131,40 @@ export const TenantProvider = ({ children, domainTenantId }: { children: React.R
         if (isMounted) {
           setMemberships(userMemberships);
 
-          // Determine Portal
-          const pathname = window.location.pathname;
-          const isPlatformPortal = pathname.startsWith('/platform-hub');
-          const isApplicantPortal = pathname.startsWith('/ppdb') || pathname.startsWith('/applicant');
-          
+          // Resolve active tenant strictly from explicit ACTIVE `tenant_memberships`.
+          // Zero-Trust Multi-Tenant Privacy: Platform staff NEVER bypass membership checks.
           let resolvedTenant: Tenant | null = null;
           let resolvedEntitlement: TenantEntitlement | null = null;
 
-          if (isPlatformPortal) {
-             // Platform portal doesn't need tenant resolution, handled by Role
-          } else {
-             // School or Applicant Portal
-             let targetTenantId = domainTenantId; // Enforce domain if available
-             
-             // If user has saved preference and it's valid, they can switch if allowed
-             // BUT if domainTenantId is set, it MUST match, or we enforce domainTenantId.
-             // Wait, if they are on school-a.domain, they MUST enter school-a.
-             // If they are on a generic domain, we can use saved.
-             if (!targetTenantId) {
-               targetTenantId = localStorage.getItem(`activeTenant_${user.uid}`);
-               if (!targetTenantId && userMemberships.length > 0) {
-                  // No fallback to first active if we strictly prevent it?
-                  // Prompt: "DILARANG: fallback ke tenant ACTIVE pertama. Jika tidak ada membership: NO TENANT ACCESS."
-                  // But if they just logged in on a generic domain and have a membership, we can let them in to their only school?
-                  // Actually, prompt says "Jika tidak ada membership: NO TENANT ACCESS."
-                  // We'll only pick the first if they have a valid membership. That's fine.
-                  targetTenantId = userMemberships[0].tenantId;
-               }
-             }
+          let targetTenantId = domainTenantId; // Enforce custom domain tenant if available
 
-             const validMembership = userMemberships.find(m => m.tenantId === targetTenantId);
-             
-             if (validMembership) {
-               const tenantDoc = await getDoc(doc(db, 'tenants', validMembership.tenantId));
-               if (tenantDoc.exists() && tenantDoc.data().status === 'ACTIVE') {
-                 resolvedTenant = { id: tenantDoc.id, ...tenantDoc.data() } as Tenant;
-                 
-                 // Load entitlement
-                 const tempSecCtx = {
-                   userId: user.uid,
-                   tenantId: resolvedTenant.id,
-                   roles: activeRole ? [activeRole] : [],
-                   permissions: permissions,
-                   isPlatformAdmin: isPlatformUser
-                 };
-                 const entRes = await entitlementService.getTenantEntitlement(resolvedTenant.id, tempSecCtx);
-                 if (entRes.isSuccess) {
-                     resolvedEntitlement = entRes.getValue();
-                 }
-               }
-             }
+          if (!targetTenantId) {
+            targetTenantId = localStorage.getItem(`activeTenant_${user.uid}`) || undefined;
+            if (!targetTenantId && userMemberships.length > 0) {
+              targetTenantId = userMemberships[0].tenantId;
+            }
+          }
+
+          const validMembership = userMemberships.find(m => m.tenantId === targetTenantId)
+            || (!domainTenantId && userMemberships.length > 0 ? userMemberships[0] : undefined);
+
+          if (validMembership) {
+            const tenantDoc = await getDoc(doc(db, 'tenants', validMembership.tenantId));
+            if (tenantDoc.exists() && tenantDoc.data().status === 'ACTIVE') {
+              resolvedTenant = { id: tenantDoc.id, ...tenantDoc.data() } as Tenant;
+
+              const tempSecCtx = {
+                userId: user.uid,
+                tenantId: resolvedTenant.id,
+                roles: activeRole ? [activeRole] : [],
+                permissions: permissions,
+                isPlatformAdmin: isPlatformUser
+              };
+              const entRes = await entitlementService.getTenantEntitlement(resolvedTenant.id, tempSecCtx);
+              if (entRes.isSuccess) {
+                resolvedEntitlement = entRes.getValue();
+              }
+            }
           }
 
           setActiveTenant(resolvedTenant);
@@ -206,9 +189,10 @@ export const TenantProvider = ({ children, domainTenantId }: { children: React.R
   const switchTenant = async (tenantId: string) => {
     if (!user) return;
     
+    // Zero-Trust Tenant Privacy: even Platform staff CANNOT switch into a tenant without an active membership
     const membership = memberships.find(m => m.tenantId === tenantId);
-    if (!membership && !isPlatformUser) {
-      throw new Error("Unauthorized: Not a member of this tenant.");
+    if (!membership) {
+      throw new Error("Akses ditolak: akun Anda tidak memiliki keanggotaan resmi pada sekolah tersebut.");
     }
 
     setLoading(true);
