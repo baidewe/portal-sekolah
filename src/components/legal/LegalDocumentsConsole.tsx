@@ -36,6 +36,8 @@ import {
 import {
   listSchoolLegalDocs,
   loadSchoolLetterhead,
+  loadSchoolNumberingConfig,
+  computeUnifiedNextSequence,
   savePrincipalESignConfig,
   createAppGeneratedLegalDoc,
   signLegalDocument,
@@ -45,6 +47,14 @@ import {
   deleteLegalDraft,
   buildBulkTeachingAssignmentDraftPayloads,
 } from '../../domains/legal/legalDocumentService';
+import {
+  DOC_TYPE_INFIX_OPTIONS,
+  deriveSchoolShortCode,
+  formatPermendagri83DocNumber,
+  getDefaultClassificationForLegalKind,
+  getPermendagri83Catalog,
+  type SchoolLetterNumberingConfig,
+} from '../../domains/legal/permendagri83Numbering';
 import LegalDocumentPreviewModal from './LegalDocumentPreviewModal';
 import SchoolLetterheadConfigCard from '../common/SchoolLetterheadConfigCard';
 import SchoolLegalVaultPanel from './SchoolLegalVaultPanel';
@@ -86,9 +96,15 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
   const [filterStatus, setFilterStatus] = useState<string>('ALL');
   const [previewDoc, setPreviewDoc] = useState<TeacherLegalDocument | null>(null);
 
+  // Unified Permendagri 83/2022 Numbering State
+  const [numberingConfig, setNumberingConfig] = useState<SchoolLetterNumberingConfig | null>(null);
+  const [unifiedNextSeq, setUnifiedNextSeq] = useState<number>(1);
+
   // Single App-Generated Letter/SK Form
   const [singleKind, setSingleKind] = useState<LegalDocKind>('SURAT_TUGAS');
   const [singleRecipientUid, setSingleRecipientUid] = useState('');
+  const [singleClassCode, setSingleClassCode] = useState('400.3.10');
+  const [singleInfix, setSingleInfix] = useState('ST');
   const [singleDocNumber, setSingleDocNumber] = useState('');
   const [singleTitle, setSingleTitle] = useState('');
   const [singleIssuedDate, setSingleIssuedDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -101,8 +117,9 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
   const [signImmediately, setSignImmediately] = useState(canESign);
   const [savingSingle, setSavingSingle] = useState(false);
 
-  // Bulk SK Tugas Mengajar Generator Form
-  const [bulkPrefix, setBulkPrefix] = useState('421.3');
+  // Bulk SK Tugas Mengajar Generator Form (Permendagri 83/2022 default Kurikulum)
+  const [bulkPrefix, setBulkPrefix] = useState('400.3.8.1');
+  const [bulkInfix, setBulkInfix] = useState('SK-KBM');
   const [bulkStartSeq, setBulkStartSeq] = useState(1);
   const [bulkIssuedDate, setBulkIssuedDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [bulkLegalBasis, setBulkLegalBasis] = useState(
@@ -141,15 +158,19 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [docsList, lh, currRes, usersSnap] = await Promise.all([
+      const currentYear = String(new Date().getFullYear());
+      const [docsList, lh, currRes, usersSnap, seqRes] = await Promise.all([
         listSchoolLegalDocs(tenantId),
         loadSchoolLetterhead(tenantId, activeTenant?.name),
         getCurriculumMasterResult().catch(() => null),
         getDocs(query(collection(db, 'users'), where('role', '==', 'teacher'))).catch(() => null),
+        computeUnifiedNextSequence(tenantId, currentYear, activeTenant?.name),
       ]);
 
       setDocs(docsList);
       setLetterhead(lh);
+      setNumberingConfig(seqRes.config);
+      setUnifiedNextSeq(seqRes.nextSeq);
       setCfgPrincipalName(lh.principalName || (canESign ? profile?.name || '' : ''));
       setCfgPrincipalNip(lh.principalNip || '');
       setCfgFoundationName(lh.foundationName || '');
@@ -174,21 +195,25 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
         .sort((a, b) => a.name.localeCompare(b.name));
       setTeachers(teacherRows);
 
-      // Suggest next sequential document number
-      const nextNum = docsList.length + 1;
-      const now = new Date();
-      const shortCode = (activeTenant?.name || 'SEKOLAH')
-        .split(/\s+/)
-        .map((w) => w[0] || '')
-        .join('')
-        .toUpperCase()
-        .slice(0, 6) || 'SCH';
-      if (!singleDocNumber) {
-        setSingleDocNumber(
-          `421.3/${String(nextNum).padStart(3, '0')}/ST/${shortCode}/${toRomanMonth(now.getMonth() + 1)}/${now.getFullYear()}`
-        );
-      }
-      setBulkStartSeq(nextNum);
+      // Calibrate Permendagri 83/2022 defaults for school jenjang & unified continuous sequence
+      const shortCode = seqRes.config.schoolShortCode || deriveSchoolShortCode(lh.schoolName || activeTenant?.name);
+      const bulkDefault = getDefaultClassificationForLegalKind('SK_TUGAS_MENGAJAR', lh.jenjang, lh.schoolName || activeTenant?.name);
+      const singleDefault = getDefaultClassificationForLegalKind(singleKind, lh.jenjang, lh.schoolName || activeTenant?.name);
+      setBulkPrefix(bulkDefault.classificationCode);
+      setBulkInfix(bulkDefault.infix);
+      setBulkStartSeq(seqRes.nextSeq);
+
+      setSingleClassCode(singleDefault.classificationCode);
+      setSingleInfix(singleDefault.infix);
+      setSingleDocNumber(
+        formatPermendagri83DocNumber({
+          classificationCode: singleDefault.classificationCode,
+          sequenceNumber: seqRes.nextSeq,
+          infix: singleDefault.infix,
+          schoolShortCode: shortCode,
+          issuedDate: singleIssuedDate,
+        })
+      );
     } catch (err) {
       console.error('Failed loading legal console:', err);
     } finally {
@@ -222,30 +247,59 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
       if (d.origin === 'TEACHER_UPLOAD') return false;
       if (filterStatus !== 'ALL' && d.status !== filterStatus) return false;
       if (!q) return true;
-      return [d.title, d.docNumber, d.recipientName, d.issuerLabel, d.academicYear]
+      return [d.title, d.docNumber, d.classificationCode || '', d.recipientName, d.issuerLabel, d.academicYear]
         .join(' ')
         .toLowerCase()
         .includes(q);
     });
   }, [docs, filterStatus, searchQuery]);
 
-  // Live preview of Bulk SK Pembagian Tugas Mengajar from Curriculum Data
-  const bulkPreview = useMemo(() => {
-    const shortCode = (activeTenant?.name || 'SEKOLAH')
-      .split(/\s+/)
-      .map((w) => w[0] || '')
-      .join('')
-      .toUpperCase()
-      .slice(0, 8) || 'SCH';
+  const permendagriCatalog = useMemo(
+    () =>
+      getPermendagri83Catalog(
+        letterhead.jenjang,
+        letterhead.schoolName || activeTenant?.name,
+        numberingConfig?.customClassifications || []
+      ),
+    [letterhead.jenjang, letterhead.schoolName, activeTenant?.name, numberingConfig?.customClassifications]
+  );
 
+  const effectiveSchoolShortCode = useMemo(
+    () =>
+      numberingConfig?.schoolShortCode ||
+      deriveSchoolShortCode(letterhead.schoolName || activeTenant?.name),
+    [numberingConfig?.schoolShortCode, letterhead.schoolName, activeTenant?.name]
+  );
+
+  // Keep singleDocNumber synced when classification, infix, or date changes
+  const refreshSingleAutoNumber = (
+    nextClassCode: string,
+    nextInfix: string,
+    nextIssuedDate: string,
+    seqOverride?: number
+  ) => {
+    setSingleDocNumber(
+      formatPermendagri83DocNumber({
+        classificationCode: nextClassCode,
+        sequenceNumber: seqOverride ?? unifiedNextSeq,
+        infix: nextInfix,
+        schoolShortCode: effectiveSchoolShortCode,
+        issuedDate: nextIssuedDate,
+      })
+    );
+  };
+
+  // Live preview of Bulk SK Pembagian Tugas Mengajar from Curriculum Data (Permendagri 83/2022)
+  const bulkPreview = useMemo(() => {
     return buildBulkTeachingAssignmentDraftPayloads({
       tenantId,
       academicYear: activeYear?.name || '',
       semester: activeSemester?.name || '',
-      schoolShortCode: shortCode,
+      schoolShortCode: effectiveSchoolShortCode,
       issuedDate: bulkIssuedDate,
       startSequenceNumber: bulkStartSeq,
       docPrefix: bulkPrefix,
+      docTypeInfix: bulkInfix,
       legalBasis: bulkLegalBasis,
       teachingLoads: Array.isArray(currMaster?.teachingLoads) ? currMaster.teachingLoads : [],
       homeroomTeachers: Array.isArray(currMaster?.homeroomTeachers) ? currMaster.homeroomTeachers : [],
@@ -255,11 +309,13 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
     });
   }, [
     tenantId,
-    activeTenant?.name,
+    effectiveSchoolShortCode,
     activeYear?.name,
     activeSemester?.name,
     bulkIssuedDate,
     bulkStartSeq,
+    bulkPrefix,
+    bulkInfix,
     bulkPrefix,
     bulkLegalBasis,
     currMaster,
@@ -368,6 +424,9 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
         semester: activeSemester?.name || '',
         kind: singleKind,
         docNumber: singleDocNumber,
+        classificationCode: singleClassCode,
+        docTypeInfix: singleInfix,
+        sequenceNumber: unifiedNextSeq,
         title: singleTitle,
         issuedDate: singleIssuedDate,
         recipientUid: targetTeacher.uid,
@@ -429,6 +488,9 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
           semester: activeSemester?.name || '',
           kind: 'SK_TUGAS_MENGAJAR',
           docNumber: d.docNumber,
+          classificationCode: d.classificationCode,
+          docTypeInfix: d.docTypeInfix,
+          sequenceNumber: d.sequenceNumber,
           title: d.title,
           issuedDate: bulkIssuedDate,
           recipientUid: d.recipientUid,
@@ -902,18 +964,41 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Kode Klasifikasi Surat</label>
-              <input
-                type="text"
+          <div className="grid grid-cols-1 md:grid-cols-5 gap-3 text-xs">
+            <div className="md:col-span-2">
+              <label className="block font-semibold text-slate-700 mb-1">
+                Klasifikasi Arsip (Permendagri 83/2022)
+              </label>
+              <select
                 value={bulkPrefix}
                 onChange={(e) => setBulkPrefix(e.target.value)}
-                className="w-full border border-slate-300 rounded-lg px-3 py-2 font-mono"
-              />
+                className="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white font-medium"
+              >
+                {permendagriCatalog.map((item) => (
+                  <option key={item.code} value={item.code}>
+                    {item.code} — {item.title}
+                  </option>
+                ))}
+              </select>
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Nomor Urut Awal SK</label>
+              <label className="block font-semibold text-slate-700 mb-1">Sisipan Jenis</label>
+              <select
+                value={bulkInfix}
+                onChange={(e) => setBulkInfix(e.target.value)}
+                className="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white font-mono"
+              >
+                {DOC_TYPE_INFIX_OPTIONS.map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {opt.code}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                No. Urut Awal (Lanjutan #{String(unifiedNextSeq).padStart(3, '0')})
+              </label>
               <input
                 type="number"
                 min={1}
@@ -931,12 +1016,15 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
                 className="w-full border border-slate-300 rounded-lg px-3 py-2"
               />
             </div>
-            <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 flex flex-col justify-center">
-              <span className="text-[11px] text-slate-500">Siap Dibuat / Sudah Punya SK</span>
-              <span className="font-bold text-sm text-slate-900">
-                {bulkPreview.drafts.length} Guru Baru • {bulkPreview.skippedExistingCount} Sudah Ada
-              </span>
-            </div>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs">
+            <span className="text-slate-600">
+              Nomor urut berjalan kontinu (gabungan Surat Keluar TU + SK/Surat Tugas). Kode instansi:{' '}
+              <strong className="font-mono text-slate-900">{effectiveSchoolShortCode}</strong>
+            </span>
+            <span className="font-bold text-slate-900">
+              {bulkPreview.drafts.length} Guru Baru • {bulkPreview.skippedExistingCount} Sudah Ada
+            </span>
           </div>
 
           <div className="text-xs">
@@ -1021,7 +1109,18 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
               <label className="block font-semibold text-slate-700 mb-1">Jenis Dokumen *</label>
               <select
                 value={singleKind}
-                onChange={(e) => setSingleKind(e.target.value as LegalDocKind)}
+                onChange={(e) => {
+                  const nextKind = e.target.value as LegalDocKind;
+                  setSingleKind(nextKind);
+                  const def = getDefaultClassificationForLegalKind(
+                    nextKind,
+                    letterhead.jenjang,
+                    letterhead.schoolName || activeTenant?.name
+                  );
+                  setSingleClassCode(def.classificationCode);
+                  setSingleInfix(def.infix);
+                  refreshSingleAutoNumber(def.classificationCode, def.infix, singleIssuedDate);
+                }}
                 className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
               >
                 <option value="SURAT_TUGAS">Surat Tugas Khusus / Insidental</option>
@@ -1052,21 +1151,78 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
                 type="date"
                 required
                 value={singleIssuedDate}
-                onChange={(e) => setSingleIssuedDate(e.target.value)}
+                onChange={(e) => {
+                  const nextDt = e.target.value;
+                  setSingleIssuedDate(nextDt);
+                  refreshSingleAutoNumber(singleClassCode, singleInfix, nextDt);
+                }}
                 className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
               />
             </div>
           </div>
 
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-slate-50/90 border border-slate-200 rounded-xl p-3.5">
+            <div className="md:col-span-2">
+              <label className="block font-semibold text-slate-700 mb-1">
+                Klasifikasi Arsip (Permendagri No. 83 Tahun 2022) *
+              </label>
+              <select
+                value={singleClassCode}
+                onChange={(e) => {
+                  const nextCode = e.target.value;
+                  setSingleClassCode(nextCode);
+                  refreshSingleAutoNumber(nextCode, singleInfix, singleIssuedDate);
+                }}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs bg-white font-medium"
+              >
+                {permendagriCatalog.map((item) => (
+                  <option key={item.code} value={item.code}>
+                    {item.code} — {item.title}
+                  </option>
+                ))}
+              </select>
+              {(() => {
+                const selectedItem = permendagriCatalog.find((c) => c.code === singleClassCode);
+                return selectedItem?.example ? (
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    <strong>Contoh penerapan:</strong> {selectedItem.example}
+                  </p>
+                ) : null;
+              })()}
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Sisipan Jenis Surat *</label>
+              <select
+                value={singleInfix}
+                onChange={(e) => {
+                  const nextInfix = e.target.value;
+                  setSingleInfix(nextInfix);
+                  refreshSingleAutoNumber(singleClassCode, nextInfix, singleIssuedDate);
+                }}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs bg-white font-mono"
+              >
+                {DOC_TYPE_INFIX_OPTIONS.map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-slate-500 mt-1">
+                No. urut kontinu berikutnya:{' '}
+                <strong className="font-mono text-blue-700">#{String(unifiedNextSeq).padStart(3, '0')}</strong>
+              </p>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Nomor Surat / SK *</label>
+              <label className="block font-semibold text-slate-700 mb-1">Nomor Surat / SK (Otomatis Permendagri 83) *</label>
               <input
                 type="text"
                 required
                 value={singleDocNumber}
                 onChange={(e) => setSingleDocNumber(e.target.value)}
-                placeholder="Contoh: 421.3/014/ST/SMAS-DW/XII/2026"
+                placeholder="Contoh: 400.3.8.6/014/ST/SMAIDIPWA/XII/2026"
                 className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm font-mono"
               />
             </div>
