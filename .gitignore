@@ -3,6 +3,7 @@ build/
 dist/
 coverage/
 uploads/
+uploads_private/
 backups/
 .aistudio/
 .agents/

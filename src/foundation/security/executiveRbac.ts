@@ -37,6 +37,7 @@ export const PRINCIPAL_SENSITIVE_COLLECTIONS = [
   'supervision_follow_ups',
   'principal_ai_reports',
   'teacher_legal_docs',
+  'school_legal_vault',
 ] as const;
 
 export const PRINCIPAL_SENSITIVE_COLLECTION_SET = new Set<string>(

@@ -16,6 +16,7 @@ import {
   Settings,
   Plus,
   Users,
+  Building2,
 } from 'lucide-react';
 import { collection, getDocs, query, where } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
@@ -46,6 +47,7 @@ import {
 } from '../../domains/legal/legalDocumentService';
 import LegalDocumentPreviewModal from './LegalDocumentPreviewModal';
 import SchoolLetterheadConfigCard from '../common/SchoolLetterheadConfigCard';
+import SchoolLegalVaultPanel from './SchoolLegalVaultPanel';
 
 interface LegalDocumentsConsoleProps {
   mode: 'principal' | 'tu';
@@ -67,8 +69,8 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
   // Strict RBAC Segregation of Duties: ONLY Principal console may E-Sign or Revoke SK
   const canESign = mode === 'principal';
 
-  const [subTab, setSubTab] = useState<'queue' | 'create' | 'bulk_sk' | 'upload_external' | 'certificates' | 'esign_setup'>(
-    canESign ? 'queue' : 'bulk_sk'
+  const [subTab, setSubTab] = useState<'school_vault' | 'queue' | 'create' | 'bulk_sk' | 'upload_external' | 'certificates' | 'esign_setup'>(
+    canESign ? 'school_vault' : 'bulk_sk'
   );
 
   const [docs, setDocs] = useState<TeacherLegalDocument[]>([]);
@@ -603,12 +605,12 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
             {canESign ? 'Otoritas Kepala Sekolah • Corporate E-Sign & QR SHA-256' : 'Tata Usaha • Administrasi Legal & Penomoran SK'}
           </div>
           <h3 className="text-xl font-bold text-slate-900 mt-1">
-            {canESign ? 'Persetujuan, E-Sign Digital & Arsip SK Guru' : 'Arsip Legal, Generate SK Kurikulum & Upload SK Yayasan'}
+            {canESign ? 'Brankas Legal Sekolah, E-Sign Digital & Arsip SK Guru' : 'Arsip Legal, Generate SK Kurikulum & Brankas Sekolah (Izin KS)'}
           </h3>
           <p className="text-xs text-slate-500 mt-1 max-w-2xl">
             {canESign
-              ? 'Tinjau draf SK dari TU, tanda tangani secara elektronik dengan Hash SHA-256 + QR Verifikasi, atau buat surat tugas insidental langsung ke akun guru.'
-              : 'Susun draf SK/Surat Tugas, generate massal SK Pembagian Tugas dari Beban Mengajar Kurikulum untuk ditandatangani Kepala Sekolah, atau unggah scan resmi SK Yayasan.'}
+              ? 'Kelola dokumen legalitas institusi (Kemenkumham, NPSN, IOS, Akreditasi, Status Tanah) di brankas privat KS, tinjau draf SK dari TU, dan tanda tangani SK guru secara elektronik.'
+              : 'Susun draf SK/Surat Tugas, generate massal SK Pembagian Tugas dari Kurikulum, unggah SK Yayasan, atau lihat & cetak dokumen legalitas sekolah yang telah diizinkan Kepala Sekolah.'}
           </p>
         </div>
 
@@ -639,6 +641,16 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
 
       {/* Sub-navigation Tabs */}
       <div className="flex flex-wrap items-center gap-2 bg-slate-100 p-1.5 rounded-xl">
+        <button
+          type="button"
+          onClick={() => setSubTab('school_vault')}
+          className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors ${
+            subTab === 'school_vault' ? 'bg-white text-blue-700 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Building2 className="w-3.5 h-3.5" />
+          {canESign ? 'Brankas Legal Sekolah' : 'Brankas Legal Sekolah (Izin KS)'}
+        </button>
         <button
           type="button"
           onClick={() => setSubTab('queue')}
@@ -702,6 +714,15 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
           </button>
         )}
       </div>
+
+      {/* TAB 0: INSTITUTIONAL SCHOOL LEGAL VAULT (PRIVATE KS + AUTHORIZED TU VIEW/PRINT) */}
+      {subTab === 'school_vault' && (
+        <SchoolLegalVaultPanel
+          tenantId={tenantId}
+          mode={mode}
+          schoolName={letterhead.schoolName || activeTenant?.name}
+        />
+      )}
 
       {/* TAB 1: E-SIGN QUEUE & OFFICIAL ARCHIVE */}
       {subTab === 'queue' && (

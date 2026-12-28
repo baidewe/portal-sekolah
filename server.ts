@@ -17,6 +17,7 @@ import { createDisciplinePointsRouter } from './server/disciplinePointsApi';
 import { createParentLinkRouter } from './server/parentLinkApi';
 import { createLmsBookRouter } from './server/lmsBookApi';
 import { createLegalDocPublicRouter } from './server/legalDocApi';
+import { createSchoolLegalVaultRouter } from './server/schoolLegalVaultApi';
 import { createPrincipalAnalyticsRouter } from './server/principalAnalyticsApi';
 import { createNotificationsRouter } from './server/notificationsApi';
 import { createCbtRouter } from './server/cbtApi';
@@ -93,6 +94,7 @@ async function startServer() {
   app.use('/api/principal/analytics', createPrincipalAnalyticsRouter());
   app.use('/api/notifications', createNotificationsRouter());
   app.use('/api/public', createLegalDocPublicRouter());
+  app.use('/api/legal-vault', createSchoolLegalVaultRouter());
   app.use('/api/cbt', createCbtRouter());
 
   app.post('/api/analyze-calendar', async (req, res) => {
