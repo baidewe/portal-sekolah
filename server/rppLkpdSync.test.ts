@@ -16,6 +16,9 @@ import {
   PPA2025_PEDAGOGICAL_MODELS,
   buildMultiMeetingProgressionPlan,
   buildRppSkillPrompt,
+  selectRelevantVerbatimCpText,
+  parseLockedProtaTps,
+  reconcileProtaTujuanPembelajaran,
   validateAndNormalizeStructuredRpp,
   CANONICAL_SYNC_STAGES,
   BuildRppPromptInput,
@@ -966,4 +969,67 @@ test('Security Hardening: upload allowlist, delete IDOR guard, path sanitization
   assert.equal(clean.includes('javascript:'), false);
   assert.equal(clean.includes('<iframe'), false);
   assert.ok(clean.includes('<strong>SMA</strong>'));
+});
+
+test('Prota-to-RPP verbatim TP locking & CP element filtering guarantee 100% alignment', () => {
+  // 1. CP element filtering removes unrelated elements (e.g. Statistika/Matriks) on a Trigonometri RPP
+  const mockVerbatimCp = {
+    cpSummary: 'Ringkasan seluruh fase',
+    elementDetails: [
+      { element: 'Bilangan', text: 'Peserta didik dapat menggeneralisasi sifat-sifat bilangan berpangkat.' },
+      { element: 'Trigonometri', text: 'Peserta didik dapat menyelesaikan permasalahan segitiga siku-siku yang melibatkan perbandingan trigonometri dan aplikasinya.' },
+      { element: 'Analisis Data dan Peluang', text: 'Peserta didik dapat merepresentasikan data statistika, termasuk yang disajikan dalam bentuk matriks.' },
+    ],
+  };
+
+  const filteredByCpElement = selectRelevantVerbatimCpText(mockVerbatimCp, 'Trigonometri', 'Bab 4: Trigonometri');
+  assert.ok(filteredByCpElement.includes('perbandingan trigonometri'));
+  assert.equal(filteredByCpElement.includes('statistika'), false);
+  assert.equal(filteredByCpElement.includes('matriks'), false);
+
+  // Even when linkedPromesCpElement is omitted, topic keyword still focuses on Trigonometri
+  const filteredByTopic = selectRelevantVerbatimCpText(mockVerbatimCp, undefined, 'Bab 4: Trigonometri');
+  assert.ok(filteredByTopic.includes('perbandingan trigonometri'));
+  assert.equal(filteredByTopic.includes('matriks'), false);
+
+  // 2. Prompt & Normalizer lock verbatim Prota TP even if AI tries to rewrite or drop "sudut istimewa"
+  const protaTp41 =
+    'TP 4.1: Peserta didik mampu memahami perbandingan trigonometri pada segitiga siku-siku dan sudut istimewa.';
+  const locked = parseLockedProtaTps(protaTp41);
+  assert.deepEqual(locked, [protaTp41]);
+
+  const rppMetaWithProta: BuildRppPromptInput = {
+    ...sampleMeta,
+    subject: 'MAT WAJIB',
+    topic: 'Bab 4: Trigonometri',
+    pertemuan: 1,
+    pertemuanAkhir: 1,
+    verbatimCpText: filteredByCpElement,
+    selectedTp: protaTp41,
+    selectedTps: [protaTp41],
+    linkedPromesTitle: 'Bab 4: Trigonometri',
+    linkedPromesJP: 16,
+    linkedPromesCpElement: 'Trigonometri',
+  };
+
+  const prompt = buildRppSkillPrompt(rppMetaWithProta);
+  assert.ok(prompt.includes('WAJIB VERBATIM & TERKUNCI'));
+  assert.ok(prompt.includes(protaTp41));
+
+  // Simulate AI drifting and dropping "sudut istimewa"
+  const driftedAiOutput = {
+    desainPembelajaran: {
+      tujuanPembelajaran: [
+        'Melalui pengamatan segitiga siku-siku sebangun, peserta didik mampu menganalisis rasio sisi depan, samping, dan miring.',
+      ],
+    },
+  };
+  const normalized = validateAndNormalizeStructuredRpp(driftedAiOutput, rppMetaWithProta);
+  assert.deepEqual(normalized.desainPembelajaran.tujuanPembelajaran, [protaTp41]);
+  assert.ok(normalized.desainPembelajaran.capaianPembelajaran.includes('perbandingan trigonometri'));
+  assert.equal(normalized.desainPembelajaran.capaianPembelajaran.includes('matriks'), false);
+
+  // When no Prota TP is linked, AI-generated TPs still work normally
+  const freeTps = reconcileProtaTujuanPembelajaran(['TP AI 1', 'TP AI 2'], [], 'Topik Bebas');
+  assert.deepEqual(freeTps, ['TP AI 1', 'TP AI 2']);
 });

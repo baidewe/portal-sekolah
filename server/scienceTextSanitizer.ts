@@ -110,6 +110,9 @@ export function sanitizeScienceText(input: string): string {
  */
 export function deepSanitizeScienceObject<T>(value: T): T {
   if (typeof value === 'string') {
+    if (/^(?:data:image\/|https?:\/\/)/i.test(value)) {
+      return value;
+    }
     return sanitizeScienceText(value) as unknown as T;
   }
   if (Array.isArray(value)) {

@@ -15,14 +15,18 @@ import {
   type PrincipalAiReportRecord,
   type PrincipalAiSkillId,
 } from '../src/domains/academic/principalSkillEngine';
+import {
+  computeTeacherPerformanceRankings,
+  type TeacherPerformanceRow,
+} from '../src/domains/academic/teacherPerformanceEngine';
+import { safeParseMetadata } from '../src/domains/academic/lmsAssignmentUtils';
+import { dispatchNotificationsToUsers } from './pushService';
+import { PRINCIPAL_EXECUTIVE_ROLE_SET } from '../src/foundation/security/executiveRbac';
 
-const EXECUTIVE_ROLES = new Set([
-  'super_admin',
-  'admin',
-  'principal',
-  'platform_admin',
-  'platform_engineer',
-]);
+// Enterprise Separation of Duties:
+// Pure School Admin (`super_admin`) is intentionally EXCLUDED from executive Principal analytics.
+// Only explicit Kepala Sekolah (`admin` / `principal`) or Platform Engineering/Admin may access.
+const EXECUTIVE_ROLES = PRINCIPAL_EXECUTIVE_ROLE_SET;
 
 const ANALYTICS_COLLECTIONS = [
   'users',
@@ -71,9 +75,6 @@ async function canAccessPrincipalAnalytics(
         String(profile.role || ''),
         ...(Array.isArray(profile.additionalRoles) ? profile.additionalRoles.map(String) : []),
       ];
-      if (roles.some((r) => r === 'platform_admin' || r === 'platform_engineer')) {
-        return true;
-      }
       const userTenantId = String(profile.tenantId || '');
       if ((!userTenantId || userTenantId === tenantId) && roles.some((r) => EXECUTIVE_ROLES.has(r))) {
         return true;
@@ -276,6 +277,135 @@ async function computeTenantExecutiveSnapshot(
   };
 }
 
+async function computeTenantTeacherPerformance(
+  tenantId: string,
+  monthYm?: string,
+  scope: 'month' | 'semester' = 'month'
+) {
+  const pool = getDbPool();
+  const placeholders = ANALYTICS_COLLECTIONS.map(() => '?').join(', ');
+  const [rows] = await pool.query<RowDataPacket[]>(
+    `SELECT collection_path, doc_id, data FROM app_documents WHERE collection_path IN (${placeholders})`,
+    [...ANALYTICS_COLLECTIONS]
+  );
+
+  const byCollection: Record<string, any[]> = {};
+  for (const col of ANALYTICS_COLLECTIONS) byCollection[col] = [];
+  for (const row of rows) {
+    const col = String(row.collection_path || '');
+    if (!byCollection[col]) byCollection[col] = [];
+    try {
+      const parsed = typeof row.data === 'string' ? JSON.parse(row.data) : row.data;
+      if (parsed && typeof parsed === 'object') {
+        byCollection[col].push({ id: row.doc_id, ...parsed });
+      }
+    } catch {
+      // skip malformed
+    }
+  }
+
+  // Pull real LMS operational tables safely
+  let lmsRooms: any[] = [];
+  let lmsMaterials: any[] = [];
+  let lmsAssignments: any[] = [];
+  let lmsSubmissions: any[] = [];
+  let lmsBooks: any[] = [];
+
+  try {
+    const [roomRows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, tenant_id, teacher_id, class_name, subject FROM lms_rooms WHERE tenant_id = ?`,
+      [tenantId]
+    );
+    lmsRooms = roomRows;
+  } catch { /* ignore */ }
+
+  try {
+    const [matRows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, tenant_id, room_id, teacher_id, created_at FROM lms_materials WHERE tenant_id = ?`,
+      [tenantId]
+    );
+    lmsMaterials = matRows;
+  } catch { /* ignore */ }
+
+  try {
+    const [assRows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, tenant_id, room_id, teacher_id, created_at FROM lms_assignments WHERE tenant_id = ?`,
+      [tenantId]
+    );
+    lmsAssignments = assRows;
+  } catch { /* ignore */ }
+
+  try {
+    const [subRows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, tenant_id, assignment_id, room_id, status, metadata_json, submitted_at FROM lms_submissions WHERE tenant_id = ?`,
+      [tenantId]
+    );
+    lmsSubmissions = subRows.map((s) => ({
+      ...s,
+      metadata: safeParseMetadata(s.metadata_json),
+    }));
+  } catch { /* ignore */ }
+
+  try {
+    const [bookRows] = await pool.query<RowDataPacket[]>(
+      `SELECT id, tenant_id, teacher_id, status, page_count FROM lms_books WHERE tenant_id = ?`,
+      [tenantId]
+    );
+    const [pageRows] = await pool.query<RowDataPacket[]>(
+      `SELECT book_id, objects_json FROM lms_book_pages WHERE tenant_id = ?`,
+      [tenantId]
+    );
+    const objCountByBook = new Map<string, number>();
+    for (const p of pageRows) {
+      try {
+        const objs = JSON.parse(String(p.objects_json || '[]'));
+        if (Array.isArray(objs)) {
+          objCountByBook.set(p.book_id, (objCountByBook.get(p.book_id) || 0) + objs.length);
+        }
+      } catch { /* ignore */ }
+    }
+    lmsBooks = bookRows.map((b) => ({
+      id: b.id,
+      tenantId: b.tenant_id,
+      teacherId: b.teacher_id,
+      status: b.status,
+      pageCount: Number(b.page_count || 1),
+      objectCount: objCountByBook.get(b.id) || 0,
+    }));
+  } catch { /* ignore */ }
+
+  const calendarEvents = extractCalendarEvents(byCollection.curriculum_data, tenantId);
+  const schoolName = extractSchoolName(byCollection.school_profiles, byCollection.tenants, tenantId);
+
+  const report = computeTeacherPerformanceRankings({
+    tenantId,
+    monthYm,
+    scope,
+    users: byCollection.users,
+    schedules: byCollection.schedules,
+    calendarEvents,
+    attendanceLogs: byCollection.attendance_logs,
+    teacherDocs: byCollection.teacher_documents,
+    teacherAbsences: byCollection.teacher_absences,
+    piketLogs: byCollection.piket_logs,
+    protaPromes: byCollection.prota_promes,
+    lmsRooms,
+    lmsMaterials,
+    lmsAssignments,
+    lmsSubmissions,
+    lmsBooks,
+    academicAssessments: byCollection.academic_assessments,
+    academicGrades: byCollection.academic_grades,
+    lessonReflections: byCollection.lesson_reflections,
+    supervisions: [...byCollection.supervisions, ...byCollection.supervision_sessions],
+    supervisionFollowUps: byCollection.supervision_follow_ups,
+    studentConsultations: byCollection.student_consultations,
+    studentCases: byCollection.student_cases,
+  });
+
+  return { schoolName, ...report };
+}
+
 function parseJsonObjectLenient(rawText: string): any {
   const cleaned = String(rawText || '')
     .replace(/```json/gi, '')
@@ -318,7 +448,7 @@ export function createPrincipalAnalyticsRouter(): Router {
         return res.status(403).json({
           success: false,
           code: 'FORBIDDEN',
-          error: 'Akses ditolak: Ringkasan eksekutif khusus Kepala Sekolah / Admin Sekolah.',
+          error: 'Akses ditolak (Pemisahan Wewenang): Ringkasan eksekutif khusus Kepala Sekolah.',
         });
       }
 
@@ -378,7 +508,7 @@ export function createPrincipalAnalyticsRouter(): Router {
         return res.status(403).json({
           success: false,
           code: 'FORBIDDEN',
-          error: 'Akses ditolak: Asisten AI Eksekutif khusus Kepala Sekolah / Admin Sekolah.',
+          error: 'Akses ditolak (Pemisahan Wewenang): Asisten AI Eksekutif khusus Kepala Sekolah.',
         });
       }
 
@@ -592,6 +722,181 @@ export function createPrincipalAnalyticsRouter(): Router {
     } catch (error) {
       console.error('[principalAnalyticsApi] Error deleting AI report:', error);
       return res.status(500).json({ success: false, error: 'Gagal menghapus arsip.' });
+    }
+  });
+
+  /**
+   * GET /api/principal/analytics/teacher-performance?tenantId=...&month=YYYY-MM&scope=month|semester
+   * STRICT RBAC: Principal / School Admin ONLY — full ranked 6-pillar + Book Innovation teacher report.
+   */
+  router.get('/teacher-performance', async (req: Request, res: Response) => {
+    try {
+      const ctx = await resolveAuthenticatedTenant(req, req.query.tenantId);
+      if (!ctx.ok || !ctx.tenantId || !ctx.user) {
+        return res
+          .status(ctx.status || 401)
+          .json({ success: false, code: ctx.code, error: ctx.error || 'Autentikasi diperlukan.' });
+      }
+
+      const allowed = await canAccessPrincipalAnalytics(
+        ctx.user.uid,
+        ctx.user.email || '',
+        ctx.tenantId
+      );
+      if (!allowed) {
+        return res.status(403).json({
+          success: false,
+          code: 'FORBIDDEN',
+          error: 'Akses ditolak (Pemisahan Wewenang): Peringkat kinerja seluruh guru khusus Kepala Sekolah.',
+        });
+      }
+
+      const rawMonth = String(req.query.month || '').trim();
+      const monthYm = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : undefined;
+      const scope = String(req.query.scope || 'month') === 'semester' ? 'semester' : 'month';
+
+      const computed = await computeTenantTeacherPerformance(ctx.tenantId, monthYm, scope);
+      return res.json({
+        success: true,
+        ...computed,
+      });
+    } catch (error) {
+      console.error('[principalAnalyticsApi] Error computing teacher performance:', error);
+      return res.status(500).json({
+        success: false,
+        error: 'Gagal menghitung rapor kinerja guru.',
+      });
+    }
+  });
+
+  /**
+   * POST /api/principal/analytics/teacher-performance/notify
+   * STRICT RBAC: Principal / School Admin ONLY — 1-click Appreciation or Polite Coaching push notification.
+   */
+  router.post('/teacher-performance/notify', async (req: Request, res: Response) => {
+    try {
+      const { tenantId, teacherUid, kind, message, monthYm } = req.body || {};
+      const ctx = await resolveAuthenticatedTenant(req, tenantId);
+      if (!ctx.ok || !ctx.tenantId || !ctx.user) {
+        return res
+          .status(ctx.status || 401)
+          .json({ success: false, code: ctx.code, error: ctx.error || 'Autentikasi diperlukan.' });
+      }
+
+      const allowed = await canAccessPrincipalAnalytics(
+        ctx.user.uid,
+        ctx.user.email || '',
+        ctx.tenantId
+      );
+      if (!allowed) {
+        return res.status(403).json({
+          success: false,
+          code: 'FORBIDDEN',
+          error: 'Akses ditolak (Pemisahan Wewenang): Hanya Kepala Sekolah yang dapat mengirim apresiasi/pembinaan kinerja.',
+        });
+      }
+
+      const cleanTarget = String(teacherUid || '').trim();
+      if (!cleanTarget) {
+        return res.status(400).json({ success: false, error: 'Guru tujuan wajib dipilih.' });
+      }
+
+      const safeKind = kind === 'coaching' ? 'coaching' : 'appreciation';
+      const defaultTitle =
+        safeKind === 'appreciation'
+          ? 'Apresiasi Kinerja dari Kepala Sekolah'
+          : 'Pengingat & Arahan Pembinaan dari Kepala Sekolah';
+      const defaultBody =
+        safeKind === 'appreciation'
+          ? `Terima kasih atas dedikasi, kedisiplinan, dan inovasi pembelajaran Anda${monthYm ? ` pada periode ${monthYm}` : ''}. Terus pertahankan prestasi hebat ini!`
+          : `Mohon melengkapi administrasi KBM, perangkat ajar, atau tindak lanjut kelas Anda${monthYm ? ` pada periode ${monthYm}` : ''}. Silakan cek Rapor Kinerja Mandiri di Dashboard Guru.`;
+
+      const result = await dispatchNotificationsToUsers({
+        tenantId: ctx.tenantId,
+        userIds: [cleanTarget],
+        category: safeKind === 'appreciation' ? 'principal_appreciation' : 'principal_coaching',
+        tier: safeKind === 'coaching' ? 'urgent' : 'soft',
+        title: defaultTitle,
+        body: String(message || defaultBody).trim().slice(0, 500),
+        deepLink: '/app',
+      });
+
+      return res.json({
+        success: true,
+        kind: safeKind,
+        savedCount: result.savedCount,
+        fcmSentCount: result.fcmSentCount,
+      });
+    } catch (error) {
+      console.error('[principalAnalyticsApi] Error notifying teacher:', error);
+      return res.status(500).json({
+        success: false,
+        error: 'Gagal mengirim notifikasi ke guru.',
+      });
+    }
+  });
+
+  /**
+   * GET /api/principal/analytics/my-performance?tenantId=...&month=YYYY-MM&scope=month|semester
+   * STRICT SELF-ONLY RBAC: Returns ONLY the authenticated teacher's own 6-pillar & Book Innovation
+   * self-report. NEVER returns rank, top3, or any peer teacher data!
+   */
+  router.get('/my-performance', async (req: Request, res: Response) => {
+    try {
+      const ctx = await resolveAuthenticatedTenant(req, req.query.tenantId);
+      if (!ctx.ok || !ctx.tenantId || !ctx.user) {
+        return res
+          .status(ctx.status || 401)
+          .json({ success: false, code: ctx.code, error: ctx.error || 'Autentikasi diperlukan.' });
+      }
+
+      const rawMonth = String(req.query.month || '').trim();
+      const monthYm = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : undefined;
+      const scope = String(req.query.scope || 'month') === 'semester' ? 'semester' : 'month';
+
+      const computed = await computeTenantTeacherPerformance(ctx.tenantId, monthYm, scope);
+      const mine: TeacherPerformanceRow | undefined = computed.teachers.find(
+        (t) => t.uid === ctx.user!.uid
+      );
+
+      if (!mine) {
+        return res.json({
+          success: true,
+          schoolName: computed.schoolName,
+          monthYm: computed.monthYm,
+          scope: computed.scope,
+          myReport: null,
+        });
+      }
+
+      // Strictly strip `rank` & peer comparisons — privacy-first self-report only!
+      return res.json({
+        success: true,
+        schoolName: computed.schoolName,
+        monthYm: computed.monthYm,
+        scope: computed.scope,
+        myReport: {
+          uid: mine.uid,
+          name: mine.name,
+          subjects: mine.subjects,
+          classesCount: mine.classesCount,
+          baseScore: mine.baseScore,
+          bookInnovationBonus: mine.bookInnovationBonus,
+          finalScore: mine.finalScore,
+          grade: mine.grade,
+          pillars: mine.pillars,
+          bookStats: mine.bookStats,
+          evidence: mine.evidence,
+          badges: mine.badges,
+          improvementHints: mine.improvementHints,
+        },
+      });
+    } catch (error) {
+      console.error('[principalAnalyticsApi] Error computing teacher self-performance:', error);
+      return res.status(500).json({
+        success: false,
+        error: 'Gagal memuat rapor kinerja mandiri guru.',
+      });
     }
   });
 

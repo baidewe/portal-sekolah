@@ -15,6 +15,7 @@ import {
   PPA2025_OFFICIAL_CORE_RULES,
   buildModelStageMappingBlock,
 } from './ppa2025RuleBase';
+import { buildRppInnovationPromptBlock } from '../src/domains/academic/rppInnovationUtils';
 import {
   auditDocumentFormulas,
   deepSanitizeScienceObject,
@@ -189,7 +190,19 @@ export function buildSyncedLkpdPrompt(
   const phaseCal = rpp.phaseCalibration || resolvePhaseCalibration(rpp.identitas.fase);
   const discipline = resolveSubjectDiscipline(rpp.identitas.mataPelajaran);
   const resolvedModelId: PedagogicalModelId = rpp.pedagogicalModelId || 'pbl';
-  const modelStageMapping = buildModelStageMappingBlock(resolvedModelId, 'lkpd');
+  const activeInnovation =
+    rpp.pedagogicalInnovation && rpp.pedagogicalInnovation.mode !== 'none'
+      ? rpp.pedagogicalInnovation
+      : undefined;
+  const modelStageMapping =
+    activeInnovation?.mode === 'standalone'
+      ? ''
+      : buildModelStageMappingBlock(resolvedModelId, 'lkpd');
+  const innovationPromptBlock = buildRppInnovationPromptBlock(
+    activeInnovation,
+    rpp.identitas?.modelPembelajaranLabel || resolvedModelId,
+    'lkpd'
+  );
   const scienceRule = buildScienceNotationRule(rpp.identitas.mataPelajaran);
 
   const stageSummary = (rpp.pengalamanBelajar || [])
@@ -279,7 +292,7 @@ D. RUANG KERJA / SKETSA LEGA ("showCalculationBox"):
    - Set \`"showCalculationBox": true\` pada Bagian C atau Bagian E jika kegiatan memerlukan kotak kosong lega (${discipline.workspaceBoxLabel}).
 
 ${modelStageMapping}
-
+${innovationPromptBlock}
 ${PPA2025_OFFICIAL_CORE_RULES}
 
 ${INDONESIAN_EYD_GRAMMAR_RULE}${scienceRule}

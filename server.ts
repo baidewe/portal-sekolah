@@ -13,11 +13,14 @@ import { createTenantIntegrationsRouter } from './server/tenantIntegrationsApi';
 import { createTeacherAiRouter } from './server/teacherAiApi';
 import { createCurriculumKbRouter } from './server/curriculumKbApi';
 import { createLmsRouter } from './server/lmsApi';
+import { createDisciplinePointsRouter } from './server/disciplinePointsApi';
 import { createParentLinkRouter } from './server/parentLinkApi';
 import { createLmsBookRouter } from './server/lmsBookApi';
 import { createLegalDocPublicRouter } from './server/legalDocApi';
+import { createSchoolLegalVaultRouter } from './server/schoolLegalVaultApi';
 import { createPrincipalAnalyticsRouter } from './server/principalAnalyticsApi';
 import { createNotificationsRouter } from './server/notificationsApi';
+import { createCbtRouter } from './server/cbtApi';
 import { callTenantAI, sendTenantWhatsApp } from './server/aiGateway';
 import { startMonthlyParentWaScheduler } from './server/parentMonthlyWaJob';
 
@@ -86,10 +89,13 @@ async function startServer() {
   app.use('/api/ai/teacher', createTeacherAiRouter());
   app.use('/api/lms/books', createLmsBookRouter());
   app.use('/api/lms', createLmsRouter());
+  app.use('/api/discipline-points', createDisciplinePointsRouter());
   app.use('/api/parent-link', createParentLinkRouter());
   app.use('/api/principal/analytics', createPrincipalAnalyticsRouter());
   app.use('/api/notifications', createNotificationsRouter());
   app.use('/api/public', createLegalDocPublicRouter());
+  app.use('/api/legal-vault', createSchoolLegalVaultRouter());
+  app.use('/api/cbt', createCbtRouter());
 
   app.post('/api/analyze-calendar', async (req, res) => {
     try {

@@ -26,12 +26,14 @@ import {
   INDONESIAN_EYD_GRAMMAR_RULE,
   buildScienceNotationRule,
   buildRppSkillPrompt,
+  selectRelevantVerbatimCpText,
   validateAndNormalizeStructuredRpp,
 } from './rppSkillEngine';
 import {
   buildSyncedLkpdPrompt,
   validateAndNormalizeStructuredLkpd,
 } from './lkpdSkillEngine';
+import { validateRppInnovation } from '../src/domains/academic/rppInnovationUtils';
 import { buildPpa2025ProtaPromesRuleBlock } from './ppa2025RuleBase';
 import {
   sanitizeAndShuffleQualitativePool,
@@ -629,10 +631,13 @@ Gunakan Bahasa Indonesia baku sesuai EYD V yang rapi, terstruktur, akurat secara
       classroomMode,
       differentiationMode,
       selectedTp,
+      selectedTps,
       linkedPromesTitle,
       linkedPromesJP,
+      linkedPromesCpElement,
       teacherNotes,
       teacherNameOverride,
+      pedagogicalInnovation,
     } = body || {};
 
     if (!subject || !topic) {
@@ -640,6 +645,20 @@ Gunakan Bahasa Indonesia baku sesuai EYD V yang rapi, terstruktur, akurat secara
         ok: false as const,
         status: 400,
         error: 'Mata pelajaran dan topik/materi pokok wajib diisi.',
+      };
+    }
+
+    // Procedural Guardrail: when teacher chooses to innovate (inject or standalone),
+    // concrete learning steps / instructional design MUST be provided!
+    const innovationCheck = validateRppInnovation(pedagogicalInnovation);
+    if (!innovationCheck.valid) {
+      return {
+        ok: false as const,
+        status: 400,
+        code: 'INNOVATION_DESIGN_REQUIRED',
+        error:
+          innovationCheck.error ||
+          'Langkah / desain pembelajaran inovasi guru wajib diisi sebelum menyusun RPP.',
       };
     }
 
@@ -660,10 +679,11 @@ Gunakan Bahasa Indonesia baku sesuai EYD V yang rapi, terstruktur, akurat secara
     });
 
     const verbatimCp = findNationalCpReference(String(subject), grounding.phaseInfo.phase);
-    const verbatimCpText =
-      verbatimCp.elementDetails && verbatimCp.elementDetails.length > 0
-        ? verbatimCp.elementDetails.map((el) => `${el.element}: ${el.text}`).join('\n')
-        : verbatimCp.cpSummary;
+    const verbatimCpText = selectRelevantVerbatimCpText(
+      verbatimCp,
+      linkedPromesCpElement ? String(linkedPromesCpElement).trim().slice(0, 120) : undefined,
+      String(topic || '').trim().slice(0, 200)
+    );
 
     let schoolName = 'Satuan Pendidikan';
     let principalName = 'Kepala Sekolah';
@@ -748,10 +768,18 @@ Gunakan Bahasa Indonesia baku sesuai EYD V yang rapi, terstruktur, akurat secara
       pedagogicalModel: safeModel,
       classroomMode: safeFacility,
       differentiationMode: safeDiff,
-      selectedTp: selectedTp ? String(selectedTp).trim().slice(0, 400) : undefined,
+      selectedTp: selectedTp ? String(selectedTp).trim().slice(0, 1500) : undefined,
+      selectedTps: Array.isArray(selectedTps)
+        ? selectedTps
+            .map((t: any) => String(t || '').trim().slice(0, 450))
+            .filter(Boolean)
+            .slice(0, 8)
+        : undefined,
       linkedPromesTitle: linkedPromesTitle ? String(linkedPromesTitle).trim().slice(0, 180) : undefined,
       linkedPromesJP: linkedPromesJP ? Number(linkedPromesJP) : undefined,
+      linkedPromesCpElement: linkedPromesCpElement ? String(linkedPromesCpElement).trim().slice(0, 120) : undefined,
       teacherNotes: teacherNotes ? String(teacherNotes).trim().slice(0, 500) : undefined,
+      pedagogicalInnovation: innovationCheck.normalized,
     };
 
     return {
@@ -1228,16 +1256,12 @@ Kembalikan langsung teks catatannya saja tanpa pembuka atau tanda kutip.`;
         // ignore
       }
     }
-    const isAdminOrPrincipal =
-      roles.has('super_admin') ||
-      roles.has('school_admin') ||
-      roles.has('admin') ||
-      roles.has('principal') ||
-      roles.has('platform_admin') ||
-      roles.has('platform_engineer');
+    // Enterprise Zero-Trust Separation of Duties:
+    // ONLY explicit Kepala Sekolah (`admin` / `principal`) gets executive reflection access.
+    const isPrincipalOrPlatform = roles.has('admin') || roles.has('principal');
     const isCurriculum = roles.has('curriculum');
-    const isTeacher = roles.has('teacher') || isCurriculum || isAdminOrPrincipal;
-    return { roles, isAdminOrPrincipal, isCurriculum, isTeacher };
+    const isTeacher = roles.has('teacher') || isCurriculum || isPrincipalOrPlatform;
+    return { roles, isPrincipalOrPlatform, isCurriculum, isTeacher };
   };
 
   /**
@@ -1293,10 +1317,10 @@ Kembalikan langsung teks catatannya saja tanpa pembuka atau tanda kutip.`;
         return res.json({ success: true, summary: null, cached: false });
       }
 
-      // Strict ownership check for non-admin/non-curriculum teachers
+      // Strict ownership check for non-principal/non-curriculum teachers
       const ownerTeacherId = String(sessionRefs[0].teacherId || '');
       if (
-        !callerRoles.isAdminOrPrincipal &&
+        !callerRoles.isPrincipalOrPlatform &&
         !callerRoles.isCurriculum &&
         ownerTeacherId &&
         ownerTeacherId !== tenantCtx.user.uid
@@ -1419,7 +1443,7 @@ Kembalikan langsung teks catatannya saja tanpa pembuka atau tanda kutip.`;
 
       const callerRoles = await loadCallerRoles(tenantCtx.user.uid);
       const isOwnTeacher = cleanTeacherId && cleanTeacherId === tenantCtx.user.uid;
-      if (!callerRoles.isAdminOrPrincipal && !callerRoles.isCurriculum && !isOwnTeacher) {
+      if (!callerRoles.isPrincipalOrPlatform && !callerRoles.isCurriculum && !isOwnTeacher) {
         return res.status(403).json({
           success: false,
           error: 'Akses ditolak (RBAC): Rekap bulanan guru hanya dapat diakses Kepala Sekolah, Waka Kurikulum, atau guru yang bersangkutan.',

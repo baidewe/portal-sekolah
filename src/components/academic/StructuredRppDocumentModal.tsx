@@ -3,6 +3,10 @@ import { X, Printer, Upload, Edit3, Eye, Clock, CheckCircle2, ShieldCheck, Spark
 import OfficialSchoolLetterhead from '../common/OfficialSchoolLetterhead';
 import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
 import { ScienceRichText } from '../shared/ScienceRichText';
+import {
+  RPP_INNOVATION_TARGET_STAGE_LABELS,
+  type RppPedagogicalInnovation,
+} from '../../domains/academic/rppInnovationUtils';
 
 export type RppSyncIdClient =
   | 'STAGE_1_GATE'
@@ -84,6 +88,7 @@ export interface StructuredRppDocumentClient {
     | 'ctl_stem'
     | 'game_based'
     | 'genre_based';
+  pedagogicalInnovation?: RppPedagogicalInnovation;
   phaseCalibration?: RppPhaseCalibrationClient;
   identitas: {
     satuanPendidikan: string;
@@ -148,11 +153,12 @@ interface StructuredRppDocumentModalProps {
   rpp: StructuredRppDocumentClient;
   letterhead: SchoolLetterheadInfo;
   modelUsed?: string;
+  savingArchive?: boolean;
   generatingSyncedLkpd?: boolean;
   onGenerateSyncedLkpd?: (rpp: StructuredRppDocumentClient) => void;
   onOpenHybridLkpd?: (rpp: StructuredRppDocumentClient) => void;
   onChange: (updated: StructuredRppDocumentClient) => void;
-  onAttachOfficialHtml: (htmlString: string, rpp: StructuredRppDocumentClient) => void;
+  onAttachOfficialHtml: (htmlString: string, rpp: StructuredRppDocumentClient) => void | Promise<void>;
   onClose: () => void;
 }
 
@@ -164,6 +170,7 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
   rpp,
   letterhead,
   modelUsed,
+  savingArchive = false,
   generatingSyncedLkpd = false,
   onGenerateSyncedLkpd,
   onOpenHybridLkpd,
@@ -366,10 +373,12 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
 
           <button
             type="button"
+            disabled={savingArchive}
             onClick={handleAttach}
-            className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+            className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5"
           >
-            <Upload className="w-3.5 h-3.5" /> Jadikan File Arsip RPP
+            <Upload className="w-3.5 h-3.5" />
+            {savingArchive ? 'Menyimpan Arsip RPP...' : 'Simpan ke Arsip RPP'}
           </button>
 
           {onGenerateSyncedLkpd && (
@@ -649,6 +658,28 @@ export const StructuredRppDocumentModal: React.FC<StructuredRppDocumentModalProp
                     )}
                   </td>
                 </tr>
+                {rpp.pedagogicalInnovation && rpp.pedagogicalInnovation.mode !== 'none' && (
+                  <tr>
+                    <td className="border border-slate-300 bg-indigo-50/70 px-2.5 py-1.5 font-semibold text-indigo-950 align-top">
+                      Desain Inovasi Guru
+                    </td>
+                    <td className="border border-slate-300 px-2.5 py-1.5 bg-indigo-50/30" colSpan={3}>
+                      <div className="font-semibold text-indigo-950">
+                        {rpp.pedagogicalInnovation.mode === 'standalone'
+                          ? `Model Mandiri: ${rpp.pedagogicalInnovation.name}`
+                          : `Injeksi ke Model Utama: ${rpp.pedagogicalInnovation.name} (${RPP_INNOVATION_TARGET_STAGE_LABELS[rpp.pedagogicalInnovation.targetStage || 'ALL']})`}
+                      </div>
+                      <div className="text-[11px] text-slate-700 whitespace-pre-line mt-1 leading-relaxed">
+                        {rpp.pedagogicalInnovation.designSteps}
+                      </div>
+                      {rpp.pedagogicalInnovation.mediaOrOutput && (
+                        <div className="text-[11px] text-slate-600 mt-1">
+                          <strong>Media / Produk Inovasi:</strong> {rpp.pedagogicalInnovation.mediaOrOutput}
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
 

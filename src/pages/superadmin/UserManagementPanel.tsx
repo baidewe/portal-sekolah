@@ -22,6 +22,11 @@ import {
   ASSIGNABLE_SCHOOL_ROLES,
 } from '../../domains/admin/services/RoleManagementService';
 import { PLATFORM_ROLE_KEYS, isPlatformAdminUser } from '../../foundation/security/platformRoles';
+import {
+  hasPrincipalRole,
+  isExplicitPrincipalOrPlatform,
+  normalizeRoleList,
+} from '../../foundation/security/executiveRbac';
 
 interface SchoolRoleMeta {
   key: Exclude<UserRole, null>;
@@ -33,6 +38,7 @@ const SCHOOL_ROLES_META: SchoolRoleMeta[] = [
   { key: 'super_admin', label: 'Admin Sekolah', desc: 'Pusat kendali sekolah, pengguna, website, & cadangan data' },
   { key: 'admin', label: 'Kepala Sekolah', desc: 'Overview eksekutif, supervisi guru, pengumuman, & persetujuan' },
   { key: 'curriculum', label: 'Waka Kurikulum', desc: 'Jadwal KBM, beban ajar, kalender, ujian, & verifikasi Prota/Promes' },
+  { key: 'exam_committee', label: 'Panitia / Operator Ujian', desc: 'Manajemen ruang & jadwal ujian, kontrol sesi/token CBT, & cetak kartu peserta' },
   { key: 'tu', label: 'Tata Usaha', desc: 'Administrasi persuratan, buku induk, & operasional kantor' },
   { key: 'bendahara', label: 'Bendahara', desc: 'Master tagihan SPP, verifikasi pembayaran, & laporan tunggakan' },
   { key: 'admission_staff', label: 'Panitia PPDB', desc: 'Verifikasi pendaftar, seleksi, dan pengumuman PPDB' },
@@ -48,6 +54,19 @@ const SCHOOL_ROLE_LABELS: Record<string, string> = Object.fromEntries(
 function getSchoolRoleLabel(role?: string | null): string {
   if (!role) return '-';
   return SCHOOL_ROLE_LABELS[role] || role;
+}
+
+function resolveUserPhotoUrl(u?: any): string {
+  const raw = String(u?.photoUrl || u?.photoURL || u?.avatarUrl || '').trim();
+  if (!raw) return '';
+  if (
+    /^https?:\/\//i.test(raw) ||
+    raw.startsWith('/') ||
+    /^data:image\/(?:jpeg|jpg|png|webp|gif);base64,/i.test(raw)
+  ) {
+    return raw;
+  }
+  return '';
 }
 
 function isHiddenPlatformAccount(u: UserProfile): boolean {
@@ -72,7 +91,7 @@ function getVisibleSchoolAdditionalRoles(u: UserProfile): Exclude<UserRole, null
 }
 
 export default function UserManagementPanel() {
-  const { user: currentUser, refreshProfile } = useAuth();
+  const { user: currentUser, profile, realProfile, refreshProfile } = useAuth();
   const { activeTenant } = useTenant();
   const { isVirtualMode, vUsers } = useVirtualMode();
 
@@ -101,16 +120,38 @@ export default function UserManagementPanel() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [brokenPhotoUids, setBrokenPhotoUids] = useState<Record<string, boolean>>({});
+  const [zoomedUser, setZoomedUser] = useState<{
+    name: string;
+    email: string;
+    roleLabel: string;
+    photoUrl: string;
+  } | null>(null);
 
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 10;
+
+  useEffect(() => {
+    if (!zoomedUser) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setZoomedUser(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [zoomedUser]);
 
   useEffect(() => {
     if (isVirtualMode) {
       const tenantId = activeTenant?.id;
       setUsers(
         (vUsers as any[]).filter(
-          (u) => !isHiddenPlatformAccount(u) && (!tenantId || !u.tenantId || u.tenantId === tenantId)
+          (u) =>
+            !isHiddenPlatformAccount(u) &&
+            (!tenantId ||
+              !u.tenantId ||
+              u.tenantId === 'default' ||
+              u.tenantId === tenantId ||
+              (currentUser && (u.uid === currentUser.uid || u.id === currentUser.uid)))
         )
       );
       setLoading(false);
@@ -118,22 +159,51 @@ export default function UserManagementPanel() {
       fetchUsers();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isVirtualMode, vUsers, activeTenant?.id]);
+  }, [isVirtualMode, vUsers, activeTenant?.id, currentUser?.uid]);
 
   const fetchUsers = async () => {
     setLoading(true);
     try {
       const usersRef = collection(db, 'users');
       const q = query(usersRef, orderBy('createdAt', 'desc'));
-      const querySnapshot = await getDocs(q);
       const tenantId = activeTenant?.id;
+
+      const [querySnapshot, membershipSnap] = await Promise.all([
+        getDocs(q),
+        tenantId
+          ? getDocs(query(collection(db, 'tenant_memberships'), where('tenantId', '==', tenantId))).catch(
+              () => null
+            )
+          : Promise.resolve(null),
+      ]);
+
+      const memberUserIds = new Set<string>();
+      const memberEmails = new Set<string>();
+      if (membershipSnap) {
+        membershipSnap.forEach((mDoc) => {
+          const m = mDoc.data() as any;
+          if (m?.userId) memberUserIds.add(String(m.userId));
+          if (m?.email) memberEmails.add(String(m.email).trim().toLowerCase());
+        });
+      }
 
       const usersList: (UserProfile & { status?: string; lastLoginAt?: number; tenantId?: string })[] = [];
       querySnapshot.forEach((docSnap) => {
         const data = docSnap.data() as any;
         const normalized = { ...data, uid: data.uid || docSnap.id };
         if (isHiddenPlatformAccount(normalized)) return;
-        if (tenantId && normalized.tenantId && normalized.tenantId !== tenantId) return;
+
+        const isCurrentActor = Boolean(currentUser && normalized.uid === currentUser.uid);
+        const isTenantMember =
+          memberUserIds.has(String(normalized.uid)) ||
+          Boolean(normalized.email && memberEmails.has(String(normalized.email).trim().toLowerCase()));
+        const matchesTenantField =
+          !tenantId ||
+          !normalized.tenantId ||
+          normalized.tenantId === 'default' ||
+          normalized.tenantId === tenantId;
+
+        if (!matchesTenantField && !isTenantMember && !isCurrentActor) return;
         usersList.push(normalized);
       });
 
@@ -326,6 +396,24 @@ export default function UserManagementPanel() {
   const paginatedUsers = filteredUsers.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
   const selectedPrimaryMeta = SCHOOL_ROLES_META.find((m) => m.key === draftPrimaryRole);
 
+  const actorOperator = realProfile || profile;
+  const actorCanSelfAssignPrincipal = isExplicitPrincipalOrPlatform(
+    normalizeRoleList(actorOperator?.role, actorOperator?.additionalRoles)
+  );
+  const isEditingOwnAccount = Boolean(
+    selectedUser && currentUser && selectedUser.uid === currentUser.uid
+  );
+  const selectedUserAlreadyPrincipal = hasPrincipalRole(
+    normalizeRoleList(selectedUser?.role, selectedUser?.additionalRoles)
+  );
+  const blockSelfPrincipalAssignment =
+    isEditingOwnAccount && !actorCanSelfAssignPrincipal && !selectedUserAlreadyPrincipal;
+  const draftWillTouchPrincipalRole = Boolean(
+    selectedUser &&
+      selectedUserAlreadyPrincipal !==
+        (draftPrimaryRole === 'admin' || draftAdditionalRoles.includes('admin'))
+  );
+
   return (
     <div className="space-y-6">
       {actionError && (
@@ -432,20 +520,51 @@ export default function UserManagementPanel() {
                   paginatedUsers.map((user) => {
                     const visibleExtras = getVisibleSchoolAdditionalRoles(user);
                     const isSuspended = user.status === 'suspended';
+                    const photoUrl = !brokenPhotoUids[user.uid] ? resolveUserPhotoUrl(user) : '';
+                    const displayName = user.name || 'Tanpa Nama';
                     return (
                       <tr key={user.uid} className={`hover:bg-gray-50 transition-colors ${isSuspended ? 'bg-gray-50/70 opacity-75' : ''}`}>
                         <td className="px-6 py-4">
                           <div className="flex items-center">
-                            <div
-                              className={`h-10 w-10 flex-shrink-0 rounded-full flex items-center justify-center font-bold text-sm ${
-                                isSuspended ? 'bg-red-50 text-red-700' : 'bg-blue-50 text-blue-700'
-                              }`}
-                            >
-                              {(user.name || user.email || '?').charAt(0).toUpperCase()}
-                            </div>
+                            {photoUrl ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setZoomedUser({
+                                    name: displayName,
+                                    email: user.email || '',
+                                    roleLabel: getSchoolRoleLabel(user.role),
+                                    photoUrl,
+                                  })
+                                }
+                                title="Klik untuk memperbesar foto profil"
+                                className="h-[52px] w-[52px] flex-shrink-0 rounded-xl overflow-hidden border border-gray-200 bg-gray-100 shadow-2xs hover:ring-2 hover:ring-blue-400 transition-all cursor-zoom-in focus:outline-none focus:ring-2 focus:ring-blue-500"
+                              >
+                                <img
+                                  src={photoUrl}
+                                  alt={displayName}
+                                  loading="lazy"
+                                  referrerPolicy="no-referrer"
+                                  onError={() =>
+                                    setBrokenPhotoUids((prev) => ({ ...prev, [user.uid]: true }))
+                                  }
+                                  className="h-full w-full object-cover object-top"
+                                />
+                              </button>
+                            ) : (
+                              <div
+                                className={`h-[52px] w-[52px] flex-shrink-0 rounded-xl flex items-center justify-center font-bold text-base border ${
+                                  isSuspended
+                                    ? 'bg-red-50 text-red-700 border-red-100'
+                                    : 'bg-blue-50 text-blue-700 border-blue-100'
+                                }`}
+                              >
+                                {(user.name || user.email || '?').charAt(0).toUpperCase()}
+                              </div>
+                            )}
                             <div className="ml-4">
                               <div className="text-sm font-bold text-gray-900 flex items-center gap-2">
-                                {user.name || 'Tanpa Nama'}
+                                {displayName}
                                 {user.uid === currentUser?.uid && (
                                   <span className="text-[10px] font-semibold bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded">
                                     Anda
@@ -552,15 +671,54 @@ export default function UserManagementPanel() {
             </div>
 
             <div className="p-6 overflow-y-auto space-y-6">
-              <div className="bg-gray-50 p-4 rounded-xl border border-gray-200 flex items-center justify-between">
-                <div>
-                  <h4 className="font-bold text-gray-900">{selectedUser.name || 'Tanpa Nama'}</h4>
-                  <p className="text-sm text-gray-500">{selectedUser.email}</p>
-                </div>
-                <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-blue-100 text-blue-800">
-                  Saat ini: {getSchoolRoleLabel(selectedUser.role)}
-                </span>
-              </div>
+              {(() => {
+                const modalPhotoUrl = !brokenPhotoUids[selectedUser.uid]
+                  ? resolveUserPhotoUrl(selectedUser)
+                  : '';
+                const modalDisplayName = selectedUser.name || 'Tanpa Nama';
+                return (
+                  <div className="bg-gray-50 p-4 rounded-xl border border-gray-200 flex items-center justify-between gap-4">
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      {modalPhotoUrl ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setZoomedUser({
+                              name: modalDisplayName,
+                              email: selectedUser.email || '',
+                              roleLabel: getSchoolRoleLabel(selectedUser.role),
+                              photoUrl: modalPhotoUrl,
+                            })
+                          }
+                          title="Klik untuk memperbesar foto profil"
+                          className="h-16 w-16 flex-shrink-0 rounded-xl overflow-hidden border border-gray-200 bg-white shadow-xs hover:ring-2 hover:ring-blue-400 transition-all cursor-zoom-in"
+                        >
+                          <img
+                            src={modalPhotoUrl}
+                            alt={modalDisplayName}
+                            referrerPolicy="no-referrer"
+                            onError={() =>
+                              setBrokenPhotoUids((prev) => ({ ...prev, [selectedUser.uid]: true }))
+                            }
+                            className="h-full w-full object-cover object-top"
+                          />
+                        </button>
+                      ) : (
+                        <div className="h-16 w-16 flex-shrink-0 rounded-xl bg-blue-50 border border-blue-100 text-blue-700 flex items-center justify-center font-bold text-xl">
+                          {(selectedUser.name || selectedUser.email || '?').charAt(0).toUpperCase()}
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <h4 className="font-bold text-gray-900 truncate">{modalDisplayName}</h4>
+                        <p className="text-sm text-gray-500 truncate">{selectedUser.email}</p>
+                      </div>
+                    </div>
+                    <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-blue-100 text-blue-800 shrink-0">
+                      Saat ini: {getSchoolRoleLabel(selectedUser.role)}
+                    </span>
+                  </div>
+                );
+              })()}
 
               {modalError && (
                 <div className="p-3.5 bg-red-50 text-red-800 border border-red-200 rounded-xl flex items-start gap-2 text-xs font-medium">
@@ -580,13 +738,30 @@ export default function UserManagementPanel() {
                   className="w-full border border-gray-300 rounded-xl px-3.5 py-2.5 text-sm font-medium bg-white outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
                 >
                   {SCHOOL_ROLES_META.map((r) => (
-                    <option key={r.key} value={r.key}>
+                    <option
+                      key={r.key}
+                      value={r.key}
+                      disabled={r.key === 'admin' && blockSelfPrincipalAssignment}
+                    >
                       {r.label}
+                      {r.key === 'admin' && blockSelfPrincipalAssignment
+                        ? ' (Terkunci — Pemisahan Wewenang)'
+                        : ''}
                     </option>
                   ))}
                 </select>
                 {selectedPrimaryMeta && (
                   <p className="text-xs text-gray-500">{selectedPrimaryMeta.desc}</p>
+                )}
+                {blockSelfPrincipalAssignment && (
+                  <p className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                    <strong>Pemisahan Wewenang (Enterprise RBAC):</strong> Admin Sekolah tidak dapat mengangkat akunnya sendiri menjadi Kepala Sekolah.
+                  </p>
+                )}
+                {draftWillTouchPrincipalRole && !blockSelfPrincipalAssignment && (
+                  <p className="text-[11px] font-medium text-blue-800 bg-blue-50 border border-blue-200 rounded-lg px-3 py-2">
+                    <strong>Audit Keamanan Aktif:</strong> Penetapan atau pencabutan peran <strong>Kepala Sekolah</strong> akan dicatat otomatis di Log Sistem dan mengirim notifikasi peringatan ke akun Kepala Sekolah aktif.
+                  </p>
                 )}
               </div>
 
@@ -603,6 +778,7 @@ export default function UserManagementPanel() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {SCHOOL_ROLES_META.map((r) => {
                     const isPrimary = r.key === draftPrimaryRole;
+                    const isLockedPrincipal = r.key === 'admin' && blockSelfPrincipalAssignment;
                     const checked = isPrimary || draftAdditionalRoles.includes(r.key);
                     return (
                       <label
@@ -610,6 +786,8 @@ export default function UserManagementPanel() {
                         className={`flex items-start gap-2.5 p-3 rounded-xl border transition-colors ${
                           isPrimary
                             ? 'bg-blue-50/70 border-blue-200 cursor-not-allowed'
+                            : isLockedPrincipal
+                            ? 'bg-gray-100/80 border-gray-200 opacity-65 cursor-not-allowed'
                             : checked
                             ? 'bg-indigo-50/60 border-indigo-300 cursor-pointer'
                             : 'bg-white border-gray-200 hover:bg-gray-50 cursor-pointer'
@@ -618,16 +796,24 @@ export default function UserManagementPanel() {
                         <input
                           type="checkbox"
                           checked={checked}
-                          disabled={isPrimary}
-                          onChange={() => toggleDraftAdditionalRole(r.key)}
+                          disabled={isPrimary || isLockedPrincipal}
+                          onChange={() => {
+                            if (isLockedPrincipal) return;
+                            toggleDraftAdditionalRole(r.key);
+                          }}
                           className="mt-0.5 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
                         />
                         <div className="min-w-0">
-                          <div className="text-sm font-semibold text-gray-900 flex items-center gap-1.5">
+                          <div className="text-sm font-semibold text-gray-900 flex items-center gap-1.5 flex-wrap">
                             <span>{r.label}</span>
                             {isPrimary && (
                               <span className="text-[10px] font-bold bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded">
                                 Utama
+                              </span>
+                            )}
+                            {isLockedPrincipal && (
+                              <span className="text-[10px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded">
+                                Terkunci
                               </span>
                             )}
                           </div>
@@ -772,6 +958,44 @@ export default function UserManagementPanel() {
                 <Save className="w-4 h-4" />
                 {savingAccess ? 'Menyimpan...' : 'Simpan Perubahan Akses'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* LIGHTBOX PRATINJAU FOTO PROFIL (RINGAN, TANPA QUERY TAMBAHAN) */}
+      {zoomedUser && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/65 backdrop-blur-xs p-4"
+          onClick={() => setZoomedUser(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl max-w-xs w-full p-4 space-y-3 relative"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setZoomedUser(null)}
+              aria-label="Tutup pratinjau foto"
+              className="absolute top-3 right-3 p-1.5 rounded-full bg-white/90 text-gray-500 hover:text-gray-800 hover:bg-gray-100 shadow-xs"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <div className="w-60 h-60 mx-auto rounded-2xl overflow-hidden border border-gray-200 bg-gray-100">
+              <img
+                src={zoomedUser.photoUrl}
+                alt={zoomedUser.name}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover object-top"
+              />
+            </div>
+            <div className="text-center space-y-0.5">
+              <div className="font-bold text-sm text-gray-900">{zoomedUser.name}</div>
+              {zoomedUser.email && <div className="text-xs text-gray-500 break-all">{zoomedUser.email}</div>}
+              <div className="pt-1">
+                <span className="inline-block text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
+                  {zoomedUser.roleLabel}
+                </span>
+              </div>
             </div>
           </div>
         </div>

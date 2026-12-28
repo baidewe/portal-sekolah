@@ -20,6 +20,11 @@ import SupervisorDashboardTab from './supervision/SupervisorDashboardTab';
 import LegalDocumentsConsole from '../../components/legal/LegalDocumentsConsole';
 import SetupChecklistWidget from '../../components/onboarding/SetupChecklistWidget';
 import PrincipalExecutiveHealthCard from '../../components/academic/PrincipalExecutiveHealthCard';
+import PrincipalTeacherPerformancePanel from '../../components/academic/PrincipalTeacherPerformancePanel';
+import {
+  isExplicitPrincipalOrPlatform,
+  normalizeRoleList,
+} from '../../foundation/security/executiveRbac';
 
 interface AnnouncementItem {
   id: string;
@@ -45,10 +50,18 @@ function formatFlexibleDate(value: any): string {
 
 export default function AdminDashboard() {
   const { activeTenant, entitlement } = useTenant();
-  const { profile, activeRole, hasPermission } = useAuth();
+  const { profile, realProfile, activeRole, isPublicDemo, switchRole, hasPermission } = useAuth();
+  const effectivePrincipalAuthorized = useMemo(() => {
+    if (isPublicDemo) return true;
+    const effectiveRoles = normalizeRoleList(
+      (realProfile || profile)?.role,
+      (realProfile || profile)?.additionalRoles
+    );
+    return isExplicitPrincipalOrPlatform(effectiveRoles);
+  }, [isPublicDemo, realProfile, profile]);
   const hasModule = (code: string) =>
     !entitlement?.activeModules || entitlement.activeModules.includes(code);
-  const [activeTab, setActiveTab] = useState<'overview' | 'admission' | 'website' | 'supervision' | 'legal'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'performance' | 'admission' | 'website' | 'supervision' | 'legal'>('overview');
   const [announcements, setAnnouncements] = useState<AnnouncementItem[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [newAnnouncement, setNewAnnouncement] = useState('');
@@ -103,7 +116,7 @@ export default function AdminDashboard() {
   );
 
   useEffect(() => {
-    if (activeRole === 'admission_staff') return;
+    if (activeRole === 'admission_staff' || !effectivePrincipalAuthorized) return;
     let isMounted = true;
 
     const fetchOverviewData = async () => {
@@ -358,6 +371,31 @@ export default function AdminDashboard() {
     return <AdmissionStaffDashboard />;
   }
 
+  if (!effectivePrincipalAuthorized) {
+    return (
+      <div className="max-w-xl mx-auto my-12 bg-white rounded-2xl shadow-sm border border-red-200 p-8 text-center space-y-4">
+        <div className="w-12 h-12 rounded-full bg-red-50 text-red-600 flex items-center justify-center mx-auto">
+          <ShieldCheck className="w-6 h-6" />
+        </div>
+        <h2 className="text-xl font-bold text-gray-900">Portal Kepala Sekolah Terbatas</h2>
+        <p className="text-sm text-gray-600 leading-relaxed">
+          Sesuai kebijakan <strong>Pemisahan Wewenang (Enterprise RBAC)</strong>, data eksekutif, rapor kinerja guru,
+          refleksi anonim siswa, dan supervisi akademik hanya dapat diakses oleh akun yang secara resmi memegang peran{' '}
+          <strong>Kepala Sekolah</strong>.
+        </p>
+        {(realProfile?.role === 'super_admin' || profile?.role === 'super_admin') && (
+          <button
+            type="button"
+            onClick={() => switchRole('super_admin')}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition-colors"
+          >
+            Kembali ke Dashboard Admin Sekolah
+          </button>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6 flex flex-col">
       <div className="bg-white rounded-xl shadow-none sm:shadow-sm border border-slate-200 overflow-hidden">
@@ -371,6 +409,12 @@ export default function AdminDashboard() {
             className={`px-5 py-3.5 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap ${activeTab === 'overview' ? 'border-emerald-700 text-emerald-800 bg-emerald-50/40' : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'}`}
           >
             Overview
+          </button>
+          <button
+            onClick={() => setActiveTab('performance')}
+            className={`px-6 py-4 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap flex items-center gap-1.5 ${activeTab === 'performance' ? 'border-blue-600 text-blue-700' : 'border-transparent text-gray-500 hover:text-gray-700 hover:bg-gray-50'}`}
+          >
+            <span>Rapor Kinerja Guru</span>
           </button>
           {hasModule('supervision') && (
           <button 
@@ -409,10 +453,16 @@ export default function AdminDashboard() {
       <SetupChecklistWidget
         currentRole="admin"
         onNavigateTab={(tab) => setActiveTab(tab as any)}
-        supportedTabs={['overview', 'supervision', 'legal', 'admission', 'website']}
+        supportedTabs={['overview', 'performance', 'supervision', 'legal', 'admission', 'website']}
       />
 
-      {activeTab === 'website' ? (
+      {activeTab === 'performance' ? (
+        <PrincipalTeacherPerformancePanel
+          tenantId={activeTenant?.id}
+          monthYm={selectedAttendanceMonth}
+          onMonthChange={setSelectedAttendanceMonth}
+        />
+      ) : activeTab === 'website' ? (
         <WebsiteAdminPanel />
       ) : activeTab === 'admission' ? (
         <AdmissionAdminPanel />

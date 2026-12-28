@@ -3,20 +3,31 @@ import { Routes, Route, Navigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useVirtualMode } from '../contexts/VirtualModeContext';
 import { useTenant } from '../foundation/tenant/TenantContext';
-import StudentDashboard from './student/StudentDashboard';
-import TeacherDashboard from './teacher/TeacherDashboard';
-import CurriculumDashboard from './curriculum/CurriculumDashboard';
-import AdminDashboard from './admin/AdminDashboard';
-import AdmissionStaffDashboard from './admin/admission/AdmissionStaffDashboard';
-import SuperAdminDashboard from './superadmin/SuperAdminDashboard';
-import TUDashboard from './tu/TUDashboard';
-import BendaharaDashboard from './bendahara/BendaharaDashboard';
-import ParentDashboard from './parent/ParentDashboard';
 import Layout from '../components/Layout';
 import { PermissionGuard } from '../components/PermissionGuard';
 import { ModuleGuard } from '../components/ModuleGuard';
 import { OnboardingProvider } from '../contexts/OnboardingContext';
-import SchoolOnboardingWizard from '../components/onboarding/SchoolOnboardingWizard';
+
+const StudentDashboard = React.lazy(() => import('./student/StudentDashboard'));
+const TeacherDashboard = React.lazy(() => import('./teacher/TeacherDashboard'));
+const CurriculumDashboard = React.lazy(() => import('./curriculum/CurriculumDashboard'));
+const ExamCommitteeDashboard = React.lazy(() => import('./curriculum/ExamCommitteeDashboard'));
+const AdminDashboard = React.lazy(() => import('./admin/AdminDashboard'));
+const AdmissionStaffDashboard = React.lazy(() => import('./admin/admission/AdmissionStaffDashboard'));
+const SuperAdminDashboard = React.lazy(() => import('./superadmin/SuperAdminDashboard'));
+const TUDashboard = React.lazy(() => import('./tu/TUDashboard'));
+const BendaharaDashboard = React.lazy(() => import('./bendahara/BendaharaDashboard'));
+const ParentDashboard = React.lazy(() => import('./parent/ParentDashboard'));
+const SchoolOnboardingWizard = React.lazy(() => import('../components/onboarding/SchoolOnboardingWizard'));
+
+const DashboardLoadingFallback = () => (
+  <div className="flex items-center justify-center min-h-[50vh]">
+    <div className="flex items-center gap-3 text-sm text-neutral-500">
+      <div className="animate-spin h-5 w-5 border-2 border-blue-600 rounded-full border-t-transparent" />
+      <span>Memuat modul dashboard...</span>
+    </div>
+  </div>
+);
 
 export default function DashboardRouter() {
   const { profile, activeRole, isPublicDemo } = useAuth();
@@ -74,6 +85,12 @@ export default function DashboardRouter() {
             <ModuleGuard moduleCode="academic"><CurriculumDashboard /></ModuleGuard>
           </PermissionGuard>
         );
+      case 'exam_committee':
+        return (
+          <PermissionGuard key={dashboardIdentityKey} permission="dashboard:access" fallback={<div>Akses Ditolak</div>}>
+            <ModuleGuard moduleCode="academic"><ExamCommitteeDashboard /></ModuleGuard>
+          </PermissionGuard>
+        );
       case 'admin':
         return (
           <PermissionGuard key={dashboardIdentityKey} permission="dashboard:access" fallback={<div>Akses Ditolak</div>}>
@@ -116,11 +133,13 @@ export default function DashboardRouter() {
   return (
     <OnboardingProvider>
       <Layout>
-        {!isPublicDemo && <SchoolOnboardingWizard />}
-        <Routes>
-          <Route path="/" element={getDashboardByRole()} />
-          {/* Add more nested routes for specific roles if needed here */}
-        </Routes>
+        <React.Suspense fallback={<DashboardLoadingFallback />}>
+          {!isPublicDemo && <SchoolOnboardingWizard />}
+          <Routes>
+            <Route path="/" element={getDashboardByRole()} />
+            {/* Add more nested routes for specific roles if needed here */}
+          </Routes>
+        </React.Suspense>
       </Layout>
     </OnboardingProvider>
   );

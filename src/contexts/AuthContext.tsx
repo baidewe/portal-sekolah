@@ -5,14 +5,20 @@ import { auth, db } from '../lib/firebase';
 import { getRolePermissions, getAllUserPermissions } from '../lib/rbac';
 import { virtualDatabase } from '../foundation/sandbox/VirtualDatabase';
 import {
+  canImpersonateSandboxPersona,
+  canSwitchToRole,
+  normalizeRoleList,
+} from '../foundation/security/executiveRbac';
+import {
   buildDemoSchoolSeed,
   DEMO_ROLE_ACCOUNTS,
   DEMO_SCHOOL_NAME,
   DEMO_TENANT_ID,
   type PublicDemoRole,
 } from '../foundation/sandbox/demoSchoolSeed';
+import type { CbtCapabilities } from '../domains/cbt/cbtTypes';
 
-export type UserRole = 'admin' | 'teacher' | 'curriculum' | 'student' | 'tu' | 'bendahara' | 'parent' | 'super_admin' | 'applicant' | 'admission_staff' | 'platform_admin' | 'platform_support' | null;
+export type UserRole = 'admin' | 'teacher' | 'curriculum' | 'exam_committee' | 'student' | 'tu' | 'bendahara' | 'parent' | 'super_admin' | 'applicant' | 'admission_staff' | 'platform_admin' | 'platform_support' | null;
 
 export interface UserProfile {
   uid: string;
@@ -46,6 +52,8 @@ interface AuthContextType {
   loading: boolean;
   activeRole: UserRole;
   permissions: string[];
+  cbtCapabilities: CbtCapabilities | null;
+  refreshCbtAccess: (tenantId?: string) => Promise<CbtCapabilities | null>;
   switchRole: (role: UserRole) => void;
   refreshProfile: () => Promise<void>;
   hasPermission: (permission: string) => boolean;
@@ -66,6 +74,8 @@ const AuthContext = createContext<AuthContextType>({
   loading: true,
   activeRole: null,
   permissions: [],
+  cbtCapabilities: null,
+  refreshCbtAccess: async () => null,
   switchRole: () => {},
   refreshProfile: async () => {},
   hasPermission: () => false,
@@ -83,6 +93,25 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   const [simActiveRole, setSimActiveRole] = useState<UserRole>(null);
   const [publicDemoRole, setPublicDemoRole] = useState<PublicDemoRole | null>(null);
   const [permissions, setPermissions] = useState<string[]>([]);
+  const [cbtCapabilities, setCbtCapabilities] = useState<CbtCapabilities | null>(null);
+
+  const refreshCbtAccess = useCallback(async (tenantId?: string): Promise<CbtCapabilities | null> => {
+    if (virtualDatabase.isActive() || virtualDatabase.isPublicDemo()) {
+      return null;
+    }
+    try {
+      const qs = tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : '';
+      const res = await fetch(`/api/cbt/my-access${qs}`, { credentials: 'include' });
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success && json.capabilities) {
+        setCbtCapabilities(json.capabilities as CbtCapabilities);
+        return json.capabilities as CbtCapabilities;
+      }
+    } catch {
+      // ignore network/non-auth errors
+    }
+    return null;
+  }, []);
 
   const enterPublicDemo = useCallback(async (role: PublicDemoRole = 'admin') => {
     const account = DEMO_ROLE_ACCOUNTS[role] || DEMO_ROLE_ACCOUNTS.admin;
@@ -124,6 +153,14 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     }
     const rawSim = virtualDatabase.getImpersonatedUser();
     if (!rawSim || (rawSim.uid && rawSim.uid === realProfile?.uid)) {
+      setSimProfile(null);
+      setSimActiveRole(null);
+      return;
+    }
+    const realRoles = normalizeRoleList(realProfile?.role, realProfile?.additionalRoles);
+    const targetRoles = normalizeRoleList(rawSim.role, rawSim.additionalRoles);
+    if (!canImpersonateSandboxPersona(realRoles, targetRoles)) {
+      void virtualDatabase.setImpersonatedUid(null);
       setSimProfile(null);
       setSimActiveRole(null);
       return;
@@ -176,6 +213,19 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   }, [realProfile, syncSandboxPersona]);
 
   const isPublicDemo = Boolean(publicDemoRole && virtualDatabase.isPublicDemo());
+
+  useEffect(() => {
+    if (!user || !realProfile || isPublicDemo) {
+      setCbtCapabilities(null);
+      return;
+    }
+    if (realProfile.role === 'student' || realProfile.role === 'parent' || realProfile.role === 'applicant') {
+      setCbtCapabilities(null);
+      return;
+    }
+    void refreshCbtAccess(realProfile.tenantId);
+  }, [user?.uid, realProfile?.uid, realProfile?.tenantId, realProfile?.role, isPublicDemo, refreshCbtAccess]);
+
   const demoAccount = publicDemoRole ? DEMO_ROLE_ACCOUNTS[publicDemoRole] : null;
   const demoProfile: UserProfile | null = useMemo(
     () =>
@@ -246,6 +296,13 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         setSimActiveRole(null);
         return;
       }
+      const targetUser = await virtualDatabase.getDoc('users', uid);
+      const realRoles = normalizeRoleList(realProfile.role, realProfile.additionalRoles);
+      const targetRoles = normalizeRoleList(targetUser?.role, targetUser?.additionalRoles);
+      if (!canImpersonateSandboxPersona(realRoles, targetRoles)) {
+        console.warn('[RBAC] Blocked unauthorized Sandbox impersonation of Principal/Platform account.');
+        return;
+      }
       await virtualDatabase.setImpersonatedUid(uid);
       syncSandboxPersona();
     },
@@ -253,20 +310,24 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   );
 
   const switchRole = async (role: UserRole) => {
+    const realRoles = normalizeRoleList(realProfile?.role, realProfile?.additionalRoles);
+    if (cbtCapabilities?.hasActiveDelegation) {
+      realRoles.push('exam_committee');
+    }
     const isRealSuperAdmin = realProfile?.role === 'super_admin';
 
     // If currently simulating a specific sandbox persona:
-    // - If the requested role belongs to the simulated user (primary or additionalRoles) and isn't super_admin, switch within that persona.
-    // - Otherwise (e.g. Admin clicks "Admin Sekolah" or "Kurikulum" from the top Role Switcher), automatically exit persona simulation and switch real Admin's activeRole!
+    // - If the requested role belongs to the simulated user (primary or additionalRoles) and isn't super_admin/admin (for pure super_admin), switch within that persona.
+    // - Otherwise, automatically exit persona simulation and switch real Admin's activeRole if permitted by enterprise RBAC.
     if (isImpersonating && simProfile) {
       const simHasRole =
         role !== 'super_admin' &&
         (role === simProfile.role || (simProfile.additionalRoles && simProfile.additionalRoles.includes(role)));
-      if (simHasRole) {
+      if (simHasRole && canSwitchToRole(realRoles, role)) {
         setSimActiveRole(role);
         return;
       }
-      if (isRealSuperAdmin) {
+      if (isRealSuperAdmin && canSwitchToRole(realRoles, role)) {
         await virtualDatabase.setImpersonatedUid(null);
         setSimProfile(null);
         setSimActiveRole(null);
@@ -276,10 +337,8 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
       }
     }
 
-    const isAllowedRole =
-      role === realProfile?.role || (realProfile?.additionalRoles && realProfile.additionalRoles.includes(role));
-    if (!isAllowedRole && !isRealSuperAdmin) {
-      console.error('Unauthorized role switch attempt');
+    if (!canSwitchToRole(realRoles, role)) {
+      console.error('Unauthorized role switch attempt (Enterprise Separation of Duties):', role);
       return;
     }
     setRealActiveRole(role);
@@ -311,11 +370,14 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
       if (data) {
         setRealProfile(data);
         
-        // Restore active role if valid
+        // Restore active role strictly if permitted by Enterprise RBAC (prevents cached 'admin' for pure super_admin)
         const savedRole = localStorage.getItem(`activeRole_${user.uid}`) as UserRole;
+        const userRoles = normalizeRoleList(data.role, data.additionalRoles);
         let finalRole = data.role;
-        if (savedRole && (data.role === 'super_admin' || data.role === savedRole || data.additionalRoles?.includes(savedRole))) { 
-           finalRole = savedRole;
+        if (savedRole && canSwitchToRole(userRoles, savedRole)) {
+          finalRole = savedRole;
+        } else if (savedRole && savedRole !== data.role) {
+          localStorage.setItem(`activeRole_${user.uid}`, data.role || '');
         }
         
         setRealActiveRole(finalRole);
@@ -430,11 +492,14 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
           if (data) {
             setRealProfile(data);
             
-            // Restore active role if valid
+            // Restore active role strictly if permitted by Enterprise RBAC (prevents cached 'admin' for pure super_admin)
             const savedRole = localStorage.getItem(`activeRole_${currentUser.uid}`) as UserRole;
+            const userRoles = normalizeRoleList(data.role, data.additionalRoles);
             let finalRole = data.role;
-            if (savedRole && (data.role === 'super_admin' || data.role === savedRole || data.additionalRoles?.includes(savedRole))) { 
-               finalRole = savedRole;
+            if (savedRole && canSwitchToRole(userRoles, savedRole)) {
+              finalRole = savedRole;
+            } else if (savedRole && savedRole !== data.role) {
+              localStorage.setItem(`activeRole_${currentUser.uid}`, data.role || '');
             }
             
             setRealActiveRole(finalRole);
@@ -478,6 +543,8 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         loading: effectiveLoading,
         activeRole,
         permissions,
+        cbtCapabilities,
+        refreshCbtAccess,
         switchRole,
         refreshProfile,
         hasPermission,

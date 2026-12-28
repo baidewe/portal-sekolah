@@ -3,7 +3,15 @@ import crypto from 'crypto';
 import { RowDataPacket, PoolConnection } from 'mysql2/promise';
 import { getDbPool } from './db';
 import { getSessionUser, SessionUser } from './auth';
-import { handleDocumentWriteNotificationTrigger } from './pushService';
+import {
+  handleDocumentWriteNotificationTrigger,
+  dispatchNotificationsToUsers,
+} from './pushService';
+import {
+  hasPrincipalRole,
+  normalizeRoleList,
+  validatePrincipalRoleMutation,
+} from '../src/foundation/security/executiveRbac';
 
 // Collections that unauthenticated visitors may read (public website, PPDB landing, domain lookup)
 const PUBLIC_READ_COLLECTIONS = new Set([
@@ -229,7 +237,7 @@ async function checkSupervisionOwnerOrAdmin(
   if (docData.teacherId === user.uid || docData.principalId === user.uid) {
     return true;
   }
-  // Allow platform_admin / super_admin / admin
+  // Zero-Trust: ONLY explicit Kepala Sekolah (`admin` / `principal`) or Waka Kurikulum (`curriculum`)
   const [userRows] = (await poolOrConn.query(
     'SELECT data FROM app_documents WHERE collection_path = ? AND doc_id = ? LIMIT 1',
     ['users', user.uid]
@@ -238,7 +246,7 @@ async function checkSupervisionOwnerOrAdmin(
     try {
       const profile = JSON.parse(userRows[0].data);
       const roles = [profile.role, ...(profile.additionalRoles || [])];
-      if (roles.some((r) => ['platform_admin', 'platform_engineer', 'super_admin', 'school_admin', 'admin', 'curriculum'].includes(r))) {
+      if (roles.some((r) => ['admin', 'principal', 'curriculum'].includes(r))) {
         return true;
       }
     } catch {
@@ -246,6 +254,103 @@ async function checkSupervisionOwnerOrAdmin(
     }
   }
   return false;
+}
+
+const SUPERVISION_COLLECTIONS = new Set([
+  'supervisions',
+  'supervision_sessions',
+  'supervision_evidences',
+  'supervision_follow_ups',
+]);
+
+async function notifyPrincipalRoleChangeIfNeeded(
+  pool: { query: Function },
+  actorUser: SessionUser,
+  targetDocId: string,
+  previousData: Record<string, any> | null,
+  finalData: Record<string, any> | null
+): Promise<void> {
+  if (!finalData) return;
+  const prevRoles = normalizeRoleList(previousData?.role, previousData?.additionalRoles);
+  const nextRoles = normalizeRoleList(finalData?.role, finalData?.additionalRoles);
+  const prevHad = hasPrincipalRole(prevRoles);
+  const nextHas = hasPrincipalRole(nextRoles);
+  if (prevHad === nextHas) return;
+
+  const tenantId = String(finalData.tenantId || previousData?.tenantId || '').trim();
+  const targetName = String(finalData.name || finalData.email || targetDocId);
+  const actorLabel = actorUser.displayName || actorUser.email || actorUser.uid;
+  const granted = !prevHad && nextHas;
+  const now = Date.now();
+
+  const actionCode = granted ? 'SECURITY_PRINCIPAL_ROLE_GRANTED' : 'SECURITY_PRINCIPAL_ROLE_REVOKED';
+  const detail = granted
+    ? `[KEAMANAN] Peran Kepala Sekolah diberikan kepada ${targetName} (${finalData.email || targetDocId}) oleh ${actorLabel}.`
+    : `[KEAMANAN] Peran Kepala Sekolah dicabut dari ${targetName} (${finalData.email || targetDocId}) oleh ${actorLabel}.`;
+
+  // 1. Write immutable server-side audit log
+  try {
+    const auditId = `sec_ks_${now}_${crypto.randomBytes(3).toString('hex')}`;
+    const auditDoc = {
+      id: auditId,
+      tenantId: tenantId || 'default',
+      action: actionCode,
+      detail,
+      user: actorLabel,
+      actorUid: actorUser.uid,
+      actorEmail: actorUser.email || actorUser.uid,
+      targetUid: targetDocId,
+      severity: 'HIGH',
+      time: new Date(now).toISOString(),
+      timestamp: now,
+      status: 'Success',
+    };
+    await pool.query(
+      `INSERT INTO app_documents (collection_path, doc_id, tenant_id, data, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      ['audit_logs', auditId, tenantId || null, JSON.stringify(auditDoc), now, now]
+    );
+  } catch (err: any) {
+    console.warn('[security-audit] Failed writing principal role audit log:', err?.message || err);
+  }
+
+  // 2. Notify all active Principal accounts in this tenant (plus target user)
+  if (!tenantId) return;
+  try {
+    const [uRows] = (await pool.query(
+      `SELECT doc_id, data FROM app_documents WHERE collection_path = 'users'`
+    )) as [RowDataPacket[], any];
+    const principalUids = new Set<string>([targetDocId]);
+    for (const row of uRows) {
+      try {
+        const u = JSON.parse(row.data);
+        if (u.tenantId && u.tenantId !== tenantId) continue;
+        if (u.status === 'suspended' || u.status === 'disabled') continue;
+        const rList = normalizeRoleList(u.role, u.additionalRoles);
+        if (hasPrincipalRole(rList)) {
+          principalUids.add(String(u.uid || row.doc_id));
+        }
+      } catch {
+        // ignore
+      }
+    }
+    const recipients = Array.from(principalUids).filter((uid) => uid && uid !== actorUser.uid);
+    if (recipients.length > 0) {
+      await dispatchNotificationsToUsers({
+        tenantId,
+        userIds: recipients,
+        category: 'principal_security_alert',
+        tier: 'urgent',
+        title: granted
+          ? 'Peringatan Keamanan: Penetapan Peran Kepala Sekolah'
+          : 'Peringatan Keamanan: Pencabutan Peran Kepala Sekolah',
+        body: detail,
+        deepLink: '/app',
+      });
+    }
+  } catch (err: any) {
+    console.warn('[security-audit] Failed notifying principals of role change:', err?.message || err);
+  }
 }
 
 // Collections where only Waka Kurikulum / Admin Sekolah / Platform Admin may write/delete
@@ -332,6 +437,8 @@ export function anonymizeLessonReflectionForReader(
 interface EffectiveUserRoles {
   roles: Set<string>;
   isPlatformStaff: boolean;
+  isPrincipalOrPlatform: boolean;
+  isSuperAdmin: boolean;
   isSchoolAdmin: boolean;
   isCurriculumManager: boolean;
   isTeacher: boolean;
@@ -385,12 +492,22 @@ async function getUserEffectiveRoles(
   }
 
   const isPlatformStaff = roles.has('platform_admin') || roles.has('platform_engineer');
-  const isSchoolAdmin =
-    isPlatformStaff || roles.has('super_admin') || roles.has('admin') || roles.has('school_admin');
+  // Zero-Trust: ONLY explicit Kepala Sekolah (`admin` / `principal`) holds executive Principal access.
+  const isPrincipalOrPlatform = roles.has('admin') || roles.has('principal');
+  const isSuperAdmin = roles.has('super_admin') || roles.has('school_admin');
+  const isSchoolAdmin = isPlatformStaff || isPrincipalOrPlatform || isSuperAdmin;
   const isCurriculumManager = isSchoolAdmin || roles.has('curriculum');
   const isTeacher = isCurriculumManager || roles.has('teacher');
 
-  return { roles, isPlatformStaff, isSchoolAdmin, isCurriculumManager, isTeacher };
+  return {
+    roles,
+    isPlatformStaff,
+    isPrincipalOrPlatform,
+    isSuperAdmin,
+    isSchoolAdmin,
+    isCurriculumManager,
+    isTeacher,
+  };
 }
 
 async function isTeacherAssignedToClassSubject(
@@ -489,13 +606,39 @@ async function enforceCollectionWriteRBAC(
   const eff = precomputedRoles || (await getUserEffectiveRoles(poolOrConn, user));
 
   // 1. Curriculum & Academic Core Collections: strictly curriculum / admin / super_admin / platform
+  // Exception: delegated Panitia Ujian (`COMMITTEE` in `cbt_delegations` or `exam_committee` role)
+  // may write ONLY `exam_rooms` and `exam_schedules` (never daily KBM schedules or academic years).
   if (CURRICULUM_ADMIN_WRITE_COLLECTIONS.has(collectionPath)) {
     if (!eff.isCurriculumManager) {
-      return {
-        allowed: false,
-        status: 403,
-        error: `Akses ditolak (RBAC): Hanya Waka Kurikulum atau Admin Sekolah yang diizinkan mengubah ${collectionPath}.`,
-      };
+      let allowedByExamCommittee = false;
+      if (collectionPath === 'exam_rooms' || collectionPath === 'exam_schedules') {
+        if (eff.roles.has('exam_committee')) {
+          allowedByExamCommittee = true;
+        } else {
+          try {
+            const [delRows] = (await poolOrConn.query(
+              `SELECT delegation_level, expires_at FROM cbt_delegations
+               WHERE user_uid = ? AND is_active = 1 AND delegation_level = 'COMMITTEE' LIMIT 1`,
+              [user.uid]
+            )) as [RowDataPacket[], any];
+            if (delRows.length > 0) {
+              const exp = delRows[0].expires_at ? Number(delRows[0].expires_at) : null;
+              if (!exp || Date.now() <= exp) {
+                allowedByExamCommittee = true;
+              }
+            }
+          } catch {
+            // table may not exist yet in unit test mocks
+          }
+        }
+      }
+      if (!allowedByExamCommittee) {
+        return {
+          allowed: false,
+          status: 403,
+          error: `Akses ditolak (RBAC): Hanya Waka Kurikulum, Panitia Ujian (COMMITTEE), atau Admin Sekolah yang diizinkan mengubah ${collectionPath}.`,
+        };
+      }
     }
     return { allowed: true };
   }
@@ -607,16 +750,28 @@ async function enforceCollectionWriteRBAC(
     return { allowed: true };
   }
 
-  // 2c. Supervision Governance & Separation of Duties (supervisions, supervision_evidences, supervision_follow_ups)
-  if (collectionPath === 'supervisions') {
-    if (eff.isSchoolAdmin) {
-      return { allowed: true };
-    }
-    if (!eff.isTeacher) {
+  // 2b-bis. Principal AI Executive Reports: strictly Kepala Sekolah / Platform ONLY
+  if (collectionPath === 'principal_ai_reports') {
+    if (!eff.isPrincipalOrPlatform) {
       return {
         allowed: false,
         status: 403,
-        error: 'Akses ditolak (RBAC): Anda tidak memiliki izin mengubah data supervisi.',
+        error: 'Akses ditolak (Pemisahan Wewenang): Laporan AI Eksekutif khusus Kepala Sekolah.',
+      };
+    }
+    return { allowed: true };
+  }
+
+  // 2c. Supervision Governance & Separation of Duties (supervisions, supervision_sessions, supervision_evidences, supervision_follow_ups)
+  if (collectionPath === 'supervisions' || collectionPath === 'supervision_sessions') {
+    if (eff.isPrincipalOrPlatform) {
+      return { allowed: true };
+    }
+    if (!eff.roles.has('teacher') && !eff.roles.has('curriculum')) {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'Akses ditolak (Pemisahan Wewenang): Data supervisi akademik hanya dapat diubah oleh Kepala Sekolah, Waka Kurikulum, atau Guru terkait.',
       };
     }
 
@@ -698,10 +853,10 @@ async function enforceCollectionWriteRBAC(
   }
 
   if (collectionPath === 'supervision_evidences') {
-    if (eff.isCurriculumManager) {
+    if (eff.isPrincipalOrPlatform || eff.roles.has('curriculum')) {
       return { allowed: true };
     }
-    if (!eff.isTeacher) {
+    if (!eff.roles.has('teacher')) {
       return {
         allowed: false,
         status: 403,
@@ -756,10 +911,10 @@ async function enforceCollectionWriteRBAC(
   }
 
   if (collectionPath === 'supervision_follow_ups') {
-    if (eff.isSchoolAdmin) {
+    if (eff.isPrincipalOrPlatform) {
       return { allowed: true };
     }
-    if (!eff.isTeacher) {
+    if (!eff.roles.has('teacher')) {
       return {
         allowed: false,
         status: 403,
@@ -1029,6 +1184,27 @@ async function enforceCollectionWriteRBAC(
           };
         }
       }
+
+      // 3a-bis. Enterprise Separation of Duties: pure Admin Sekolah (`super_admin`) CANNOT self-promote to Kepala Sekolah (`admin`)
+      const prevTargetRoles = normalizeRoleList(existingObj?.role, existingObj?.additionalRoles);
+      const nextTargetRoles = normalizeRoleList(
+        patch.role !== undefined ? patch.role : existingObj?.role,
+        patch.additionalRoles !== undefined ? patch.additionalRoles : existingObj?.additionalRoles
+      );
+      const ksCheck = validatePrincipalRoleMutation({
+        actorUid: user.uid,
+        actorRoles: eff.roles,
+        targetUid: String(docId || patch.uid || ''),
+        prevTargetRoles,
+        nextTargetRoles,
+      });
+      if (!ksCheck.allowed) {
+        return {
+          allowed: false,
+          status: 403,
+          error: ksCheck.error,
+        };
+      }
     }
 
     // 3b. Non-super_admin (including Kepala Sekolah, Kurikulum, Guru, TU, Siswa, Ortu) cannot alter roles/status or delete real users
@@ -1082,6 +1258,33 @@ async function enforceCollectionWriteRBAC(
             error: 'Akses ditolak (RBAC): Tidak diizinkan membuat akun dengan peran tersebut.',
           };
         }
+      }
+    }
+  }
+
+  // 3c. Tenant memberships anti-self-promotion guard for pure super_admin
+  if (collectionPath === 'tenant_memberships' && !eff.isPrincipalOrPlatform) {
+    const patch = incomingData || {};
+    const targetUid = String(patch.userId || existingObj?.userId || '');
+    if (targetUid === user.uid) {
+      const nextMemRoles = normalizeRoleList(
+        patch.role ?? existingObj?.role,
+        [
+          ...(Array.isArray(patch.roles) ? patch.roles : Array.isArray(existingObj?.roles) ? existingObj.roles : []),
+          ...(Array.isArray(patch.additionalRoles)
+            ? patch.additionalRoles
+            : Array.isArray(existingObj?.additionalRoles)
+              ? existingObj.additionalRoles
+              : []),
+        ]
+      );
+      if (hasPrincipalRole(nextMemRoles)) {
+        return {
+          allowed: false,
+          status: 403,
+          error:
+            'Akses ditolak (Pemisahan Wewenang): Admin Sekolah tidak diizinkan menambahkan peran Kepala Sekolah ke keanggotaannya sendiri.',
+        };
       }
     }
   }
@@ -1162,10 +1365,34 @@ export function createFirestoreRouter(): Router {
 
       let finalId = rows[0].doc_id;
       let finalData = JSON.parse(rows[0].data);
-      if (collectionPath === 'supervisions' && user) {
+      if (collectionPath === 'principal_ai_reports' && user) {
+        const eff = await getUserEffectiveRoles(pool, user);
+        if (!eff.isPrincipalOrPlatform) {
+          return res.status(403).json({
+            success: false,
+            error: 'Akses ditolak (Pemisahan Wewenang): Arsip AI Eksekutif khusus Kepala Sekolah.',
+          });
+        }
+      }
+
+      if (SUPERVISION_COLLECTIONS.has(collectionPath) && user) {
         const ok = await checkSupervisionOwnerOrAdmin(pool, user, finalData, 'read');
         if (!ok) {
           return res.status(403).json({ success: false, error: 'Akses supervisi ditolak.' });
+        }
+      }
+
+      if (collectionPath === 'teacher_legal_docs' && user) {
+        const eff = await getUserEffectiveRoles(pool, user);
+        const isOwnDoc =
+          String(finalData?.teacherId || '') === user.uid ||
+          String(finalData?.userId || '') === user.uid ||
+          String(finalData?.createdBy || '') === user.uid;
+        if (!eff.isPrincipalOrPlatform && !eff.roles.has('tu') && !isOwnDoc) {
+          return res.status(403).json({
+            success: false,
+            error: 'Akses ditolak (Pemisahan Wewenang): Dokumen legal guru khusus Kepala Sekolah, TU, atau guru terkait.',
+          });
         }
       }
 
@@ -1173,8 +1400,14 @@ export function createFirestoreRouter(): Router {
         const eff = await getUserEffectiveRoles(pool, user);
         const isOwnStudentDoc = String(finalData?.studentId || '') === user.uid;
         if (!isOwnStudentDoc) {
-          if (!eff.isTeacher && !eff.isCurriculumManager && !eff.isSchoolAdmin) {
-            return res.status(403).json({ success: false, error: 'Akses refleksi siswa lain ditolak.' });
+          const canReadAllReflections = eff.isPrincipalOrPlatform || eff.roles.has('curriculum');
+          const isOwnTeacherDoc =
+            eff.roles.has('teacher') && String(finalData?.teacherId || '') === user.uid;
+          if (!canReadAllReflections && !isOwnTeacherDoc) {
+            return res.status(403).json({
+              success: false,
+              error: 'Akses ditolak (Pemisahan Wewenang): Refleksi pembelajaran hanya dapat diakses Kepala Sekolah, Waka Kurikulum, atau guru pengampu sesi.',
+            });
           }
           const anon = anonymizeLessonReflectionForReader(String(finalId), finalData);
           finalId = anon.id;
@@ -1251,8 +1484,16 @@ export function createFirestoreRouter(): Router {
         })
         .filter((d): d is { id: string; data: Record<string, any> } => d !== null);
 
-      // Apply supervision ownership filter if non-admin
-      if (collectionPath === 'supervisions' && user) {
+      // Enterprise Separation of Duties: Principal AI reports strictly Kepala Sekolah / Platform
+      if (collectionPath === 'principal_ai_reports' && user) {
+        const eff = await getUserEffectiveRoles(pool, user);
+        if (!eff.isPrincipalOrPlatform) {
+          docs = [];
+        }
+      }
+
+      // Apply supervision ownership filter (pure super_admin excluded)
+      if (SUPERVISION_COLLECTIONS.has(collectionPath) && user) {
         const filtered: typeof docs = [];
         for (const d of docs) {
           if (await checkSupervisionOwnerOrAdmin(pool, user, d.data, 'read')) {
@@ -1262,20 +1503,38 @@ export function createFirestoreRouter(): Router {
         docs = filtered;
       }
 
+      // Apply confidentiality scoping on teacher_legal_docs (KS / TU / own teacher only)
+      if (collectionPath === 'teacher_legal_docs' && user) {
+        const eff = await getUserEffectiveRoles(pool, user);
+        if (!eff.isPrincipalOrPlatform && !eff.roles.has('tu')) {
+          docs = docs.filter(
+            (d) =>
+              String(d.data?.teacherId || '') === user.uid ||
+              String(d.data?.userId || '') === user.uid ||
+              String(d.data?.createdBy || '') === user.uid
+          );
+        }
+      }
+
       // Apply strict anonymity & privacy scoping on lesson_reflections BEFORE where filters
-      // so teachers/principals can NEVER probe by studentId or read student names.
+      // Pure super_admin (without KS/Kurikulum/Guru role) gets 0 rows; teachers see ONLY their own sessions anonymized.
       if (collectionPath === 'lesson_reflections' && user) {
         const eff = await getUserEffectiveRoles(pool, user);
-        const isPureStudent = !eff.isTeacher && !eff.isCurriculumManager && !eff.isSchoolAdmin;
-        const hasExplicitStudentFilter = whereList.some(
-          (w: any) => w.field === 'studentId' && w.op === '=='
-        );
+        const canReadAllReflections = eff.isPrincipalOrPlatform || eff.roles.has('curriculum');
+        const hasTeacherRole = eff.roles.has('teacher');
+        const isStudent = eff.roles.has('student');
 
-        if (isPureStudent) {
-          docs = docs.filter((d) => String(d.data?.studentId || '') === user.uid);
-        } else if (!(eff.isSchoolAdmin && hasExplicitStudentFilter)) {
-          // Redact studentId, studentName, and docId for teachers, curriculum, principals, and general admin views
+        if (canReadAllReflections) {
           docs = docs.map((d) => anonymizeLessonReflectionForReader(d.id, d.data));
+        } else if (hasTeacherRole) {
+          docs = docs
+            .filter((d) => String(d.data?.teacherId || '') === user.uid)
+            .map((d) => anonymizeLessonReflectionForReader(d.id, d.data));
+        } else if (isStudent) {
+          docs = docs.filter((d) => String(d.data?.studentId || '') === user.uid);
+        } else {
+          // Pure super_admin / TU / Bendahara / Parent without academic role: strictly isolated
+          docs = [];
         }
       }
 
@@ -1363,6 +1622,11 @@ export function createFirestoreRouter(): Router {
       );
 
       if (user) {
+        if (collectionPath === 'users') {
+          void notifyPrincipalRoleChangeIfNeeded(pool, user, docId, existingObj, finalData).catch((e) =>
+            console.warn('[security-audit] set-doc warning:', e?.message || e)
+          );
+        }
         void handleDocumentWriteNotificationTrigger({
           collectionPath,
           docId,
@@ -1476,6 +1740,11 @@ export function createFirestoreRouter(): Router {
       );
 
       if (user) {
+        if (collectionPath === 'users') {
+          void notifyPrincipalRoleChangeIfNeeded(pool, user, docId, existingObj, finalData).catch((e) =>
+            console.warn('[security-audit] update-doc warning:', e?.message || e)
+          );
+        }
         void handleDocumentWriteNotificationTrigger({
           collectionPath,
           docId,

@@ -1,6 +1,8 @@
 @import "tailwindcss";
 
 @theme {
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --animate-spin-slow: spin 3s linear infinite;
   --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
@@ -66,5 +68,55 @@
   }
   .portal-input {
     @apply w-full min-h-[40px] px-3.5 py-2 rounded-lg border border-slate-200 bg-white text-slate-800 text-sm placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-700 transition-colors;
+  }
+}
+
+@layer base {
+  :root {
+    --eduos-bg: #fafafa;
+    --eduos-surface: #ffffff;
+    --eduos-raised: #f4f4f5;
+    --eduos-hairline: rgba(23, 23, 23, 0.08);
+    --eduos-text-primary: #171717;
+    --eduos-text-secondary: #525252;
+    --eduos-text-muted: #737373;
+    --eduos-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  html {
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    background-color: var(--eduos-bg);
+    color: var(--eduos-text-primary);
+  }
+}
+
+/* Subtle, quiet scrollbars for horizontal tab strips on desktop screens */
+@media screen {
+  .overflow-x-auto {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(23, 23, 23, 0.16) transparent;
+  }
+
+  .overflow-x-auto::-webkit-scrollbar {
+    height: 6px;
+  }
+
+  .overflow-x-auto::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .overflow-x-auto::-webkit-scrollbar-thumb {
+    background-color: rgba(23, 23, 23, 0.14);
+    border-radius: 9999px;
+  }
+
+  .overflow-x-auto::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(23, 23, 23, 0.28);
   }
 }

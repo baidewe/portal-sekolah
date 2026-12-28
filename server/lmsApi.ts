@@ -10,6 +10,15 @@ import {
   type LmsAssignmentMetadata,
   type LmsSubmissionMetadata,
 } from '../src/domains/academic/lmsAssignmentUtils';
+import {
+  buildLmsTaskPointLogId,
+  computeLmsTaskTimelinessPoints,
+} from '../src/domains/student/disciplinePointsUtils';
+import {
+  deleteDisciplinePointLog,
+  upsertDisciplinePointLog,
+} from './disciplinePointsApi';
+import { dispatchNotificationsToUsers } from './pushService';
 
 function genId(prefix: string): string {
   return `${prefix}_${crypto.randomBytes(8).toString('hex')}`;
@@ -610,6 +619,7 @@ export function createLmsRouter(): Router {
               ? {
                   id: sub.id,
                   status: sub.status,
+                  metadata: safeParseMetadata<LmsSubmissionMetadata>(sub.metadata_json),
                   finalScore: sub.final_score != null ? Number(sub.final_score) : null,
                   autoScore: Number(sub.auto_score || 0),
                   teacherFeedback: sub.teacher_feedback || '',
@@ -1238,13 +1248,15 @@ export function createLmsRouter(): Router {
       const info = await resolveUserInfo(session, tenantId);
 
       const [assRows] = await conn.query<RowDataPacket[]>(
-        `SELECT a.*, r.class_name FROM lms_assignments a JOIN lms_rooms r ON r.id = a.room_id
+        `SELECT a.*, r.class_name, r.subject, r.teacher_id AS room_teacher_id
+         FROM lms_assignments a JOIN lms_rooms r ON r.id = a.room_id
          WHERE a.id = ? AND a.tenant_id = ? LIMIT 1`,
         [assignmentId, info.tenantId]
       );
       if (assRows.length === 0) return res.status(404).json({ success: false, error: 'Tugas tidak ditemukan.' });
       const ass = assRows[0];
       const assMeta = safeParseMetadata<LmsAssignmentMetadata>(ass.metadata_json);
+      const isOfflinePhysical = assMeta.submissionMode === 'offline_class';
 
       const isAllowedStudent = !info.isGraduated && info.isStudent && norm(info.className) === norm(ass.class_name);
       if (!isAllowedStudent && !info.isSchoolAdmin) {
@@ -1281,6 +1293,9 @@ export function createLmsRouter(): Router {
         return res.status(400).json({ success: false, error: linkCheck.error });
       }
 
+      const existingMeta = existingSubs.length > 0
+        ? safeParseMetadata<LmsSubmissionMetadata>(existingSubs[0].metadata_json)
+        : {};
       const cleanSubMeta: LmsSubmissionMetadata = {};
       if (typeof submissionMetadata?.videoLinkUrl === 'string' && submissionMetadata.videoLinkUrl.trim()) {
         cleanSubMeta.videoLinkUrl = submissionMetadata.videoLinkUrl.trim().slice(0, 1000);
@@ -1291,6 +1306,36 @@ export function createLmsRouter(): Router {
       if (typeof submissionMetadata?.reflectionNote === 'string' && submissionMetadata.reflectionNote.trim()) {
         cleanSubMeta.reflectionNote = submissionMetadata.reflectionNote.trim().slice(0, 2000);
       }
+
+      const now = Date.now();
+      const dueDateMs = ass.due_date != null && Number(ass.due_date) > 0 ? Number(ass.due_date) : null;
+      const effectiveSubmittedAt =
+        existingSubs.length > 0 &&
+        existingMeta.physicalVerification !== 'rejected' &&
+        Number(existingSubs[0].submitted_at || 0) > 0
+          ? Number(existingSubs[0].submitted_at)
+          : now;
+
+      let digitalTimeliness: ReturnType<typeof computeLmsTaskTimelinessPoints> | null = null;
+      if (isOfflinePhysical) {
+        // Lock timestamp & wait for teacher's 1-click verification before awarding points (anti-cheat)
+        cleanSubMeta.physicalVerification =
+          existingMeta.physicalVerification === 'confirmed' ? 'confirmed' : 'pending_teacher_check';
+        if (existingMeta.physicalVerification === 'confirmed') {
+          cleanSubMeta.verifiedBy = existingMeta.verifiedBy;
+          cleanSubMeta.verifiedAt = existingMeta.verifiedAt;
+          cleanSubMeta.disciplinePointsAwarded = existingMeta.disciplinePointsAwarded;
+          cleanSubMeta.disciplineTimeliness = existingMeta.disciplineTimeliness;
+        }
+      } else {
+        digitalTimeliness = computeLmsTaskTimelinessPoints({
+          submittedAt: effectiveSubmittedAt,
+          dueDate: dueDateMs,
+        });
+        cleanSubMeta.disciplinePointsAwarded = digitalTimeliness.points;
+        cleanSubMeta.disciplineTimeliness = digitalTimeliness.subCode;
+      }
+
       const subMetaJson = Object.keys(cleanSubMeta).length > 0 ? JSON.stringify(cleanSubMeta) : null;
 
       const ansMap = new Map<string, string>();
@@ -1319,7 +1364,6 @@ export function createLmsRouter(): Router {
         }
       }
 
-      const now = Date.now();
       const status = hasManualQuestion ? 'submitted' : 'graded';
       const finalScore = hasManualQuestion ? null : autoScore;
       const subId = existingSubs.length > 0 ? existingSubs[0].id : genId('sub');
@@ -1338,7 +1382,7 @@ export function createLmsRouter(): Router {
             autoScore,
             finalScore,
             Number(ass.max_score || 100),
-            now,
+            effectiveSubmittedAt,
             hasManualQuestion ? null : now,
             subId,
           ]
@@ -1362,7 +1406,7 @@ export function createLmsRouter(): Router {
             autoScore,
             finalScore,
             Number(ass.max_score || 100),
-            now,
+            effectiveSubmittedAt,
             hasManualQuestion ? null : now,
           ]
         );
@@ -1377,6 +1421,38 @@ export function createLmsRouter(): Router {
       }
 
       await conn.commit();
+
+      if (isOfflinePhysical && cleanSubMeta.physicalVerification === 'pending_teacher_check' && ass.room_teacher_id) {
+        void dispatchNotificationsToUsers({
+          tenantId: info.tenantId,
+          userIds: [String(ass.room_teacher_id)],
+          excludeUserId: info.uid,
+          category: 'lms_physical_claim',
+          tier: 'soft',
+          title: `Laporan Kumpul LKS/Fisik — ${ass.class_name}`,
+          body: `${info.name} melaporkan telah mengumpulkan "${ass.title}" (${ass.subject}). Silakan cek tumpukan buku & konfirmasi 1-klik di Kelas Digital.`,
+          deepLink: '/app',
+        }).catch(() => {});
+      } else if (!isOfflinePhysical && digitalTimeliness && info.isStudent) {
+        await upsertDisciplinePointLog({
+          id: buildLmsTaskPointLogId(assignmentId, info.uid),
+          tenantId: info.tenantId,
+          studentUid: info.uid,
+          studentName: info.name,
+          className: String(ass.class_name || info.className || ''),
+          sourceType: 'lms_task',
+          sourceRefId: assignmentId,
+          subCode: digitalTimeliness.subCode,
+          subject: String(ass.subject || ''),
+          label: `${digitalTimeliness.label} — ${ass.title}`,
+          points: digitalTimeliness.points,
+          maxPossiblePoints: digitalTimeliness.maxPossiblePoints,
+          actorUid: info.uid,
+          actorName: info.name,
+          eventTimestampMs: effectiveSubmittedAt,
+        }).catch((e) => console.warn('[lms/submit] discipline points sync skipped:', e));
+      }
+
       return res.json({
         success: true,
         submissionId: subId,
@@ -1384,6 +1460,9 @@ export function createLmsRouter(): Router {
         autoScore,
         finalScore,
         maxScore: Number(ass.max_score || 100),
+        physicalVerification: cleanSubMeta.physicalVerification || null,
+        disciplinePointsAwarded: digitalTimeliness ? digitalTimeliness.points : 0,
+        disciplineTimeliness: digitalTimeliness ? digitalTimeliness.subCode : null,
       });
     } catch (err) {
       try {
@@ -1459,6 +1538,8 @@ export function createLmsRouter(): Router {
         })
       );
 
+      const classRoster = await getClassStudents(info.tenantId, ass.class_name);
+
       return res.json({
         success: true,
         assignment: {
@@ -1468,6 +1549,7 @@ export function createLmsRouter(): Router {
           metadata: safeParseMetadata<LmsAssignmentMetadata>(ass.metadata_json),
           className: ass.class_name,
           subject: ass.subject,
+          dueDate: ass.due_date != null ? Number(ass.due_date) : null,
           maxScore: Number(ass.max_score || 100),
           syncedAssessmentId: ass.synced_assessment_id,
         },
@@ -1479,10 +1561,187 @@ export function createLmsRouter(): Router {
           points: Number(q.points || 10),
         })),
         submissions,
+        roster: classRoster,
       });
     } catch (err) {
       console.error('[lms/submissions GET] Error:', err);
       return res.status(500).json({ success: false, error: 'Gagal memuat daftar pengumpulan siswa.' });
+    }
+  });
+
+  // 8b. TEACHER: 1-CLICK VERIFY OR REJECT PHYSICAL / ORAL LKS SUBMISSIONS (AWARDS/REVOKES DISCIPLINE POINTS)
+  router.post('/assignments/:assignmentId/verify-physical', async (req: Request, res: Response) => {
+    try {
+      const session = getSessionUser(req);
+      if (!session) return res.status(401).json({ success: false, error: 'Autentikasi diperlukan.' });
+      const { assignmentId } = req.params;
+      const { tenantId, action, studentIds, note } = req.body || {};
+      const info = await resolveUserInfo(session, tenantId);
+      const pool = getDbPool();
+
+      const [assRows] = await pool.query<RowDataPacket[]>(
+        `SELECT a.*, r.teacher_id AS room_teacher_id, r.class_name, r.subject
+         FROM lms_assignments a JOIN lms_rooms r ON r.id = a.room_id
+         WHERE a.id = ? AND a.tenant_id = ? LIMIT 1`,
+        [assignmentId, info.tenantId]
+      );
+      if (assRows.length === 0) return res.status(404).json({ success: false, error: 'Tugas tidak ditemukan.' });
+      const ass = assRows[0];
+
+      if (ass.room_teacher_id !== info.uid && !info.isCurriculumManager) {
+        return res.status(403).json({
+          success: false,
+          error: 'Akses ditolak (RBAC): Hanya guru pengampu yang dapat memverifikasi pengumpulan fisik.',
+        });
+      }
+
+      const safeAction = action === 'reject' ? 'reject' : 'confirm';
+      const ids = Array.isArray(studentIds)
+        ? Array.from(new Set(studentIds.map((id: any) => String(id || '').trim()).filter(Boolean)))
+        : [];
+      if (ids.length === 0) {
+        return res.status(400).json({ success: false, error: 'Pilih minimal 1 siswa untuk diverifikasi.' });
+      }
+
+      const roster = await getClassStudents(info.tenantId, ass.class_name);
+      const rosterMap = new Map(roster.map((st) => [st.uid, st]));
+      const dueDateMs = ass.due_date != null && Number(ass.due_date) > 0 ? Number(ass.due_date) : null;
+      const now = Date.now();
+      let processedCount = 0;
+
+      for (const studentUid of ids) {
+        const [existingSubs] = await pool.query<RowDataPacket[]>(
+          `SELECT * FROM lms_submissions WHERE assignment_id = ? AND student_id = ? AND tenant_id = ? LIMIT 1`,
+          [assignmentId, studentUid, info.tenantId]
+        );
+        const rosterStudent = rosterMap.get(studentUid);
+        const studentName = String(existingSubs[0]?.student_name || rosterStudent?.name || 'Siswa');
+
+        if (safeAction === 'confirm') {
+          const lockedSubmittedAt =
+            existingSubs.length > 0 && Number(existingSubs[0].submitted_at || 0) > 0
+              ? Number(existingSubs[0].submitted_at)
+              : now;
+          const timeliness = computeLmsTaskTimelinessPoints({
+            submittedAt: lockedSubmittedAt,
+            dueDate: dueDateMs,
+          });
+          const nextMeta: LmsSubmissionMetadata = {
+            ...(existingSubs.length > 0
+              ? safeParseMetadata<LmsSubmissionMetadata>(existingSubs[0].metadata_json)
+              : {}),
+            physicalVerification: 'confirmed',
+            verifiedBy: info.name,
+            verifiedAt: now,
+            disciplinePointsAwarded: timeliness.points,
+            disciplineTimeliness: timeliness.subCode,
+          };
+
+          if (existingSubs.length > 0) {
+            const keepStatus = existingSubs[0].status === 'graded' ? 'graded' : 'submitted';
+            await pool.query(
+              `UPDATE lms_submissions SET status = ?, metadata_json = ? WHERE id = ?`,
+              [keepStatus, JSON.stringify(nextMeta), existingSubs[0].id]
+            );
+          } else {
+            await pool.query(
+              `INSERT INTO lms_submissions (id, tenant_id, assignment_id, room_id, student_id, student_name, status, text_response, metadata_json, auto_score, max_score, submitted_at)
+               VALUES (?, ?, ?, ?, ?, ?, 'submitted', ?, ?, 0, ?, ?)`,
+              [
+                genId('sub'),
+                info.tenantId,
+                assignmentId,
+                ass.room_id,
+                studentUid,
+                studentName,
+                'Dikonfirmasi langsung oleh guru di kelas.',
+                JSON.stringify(nextMeta),
+                Number(ass.max_score || 100),
+                lockedSubmittedAt,
+              ]
+            );
+          }
+
+          await upsertDisciplinePointLog({
+            id: buildLmsTaskPointLogId(assignmentId, studentUid),
+            tenantId: info.tenantId,
+            studentUid,
+            studentName,
+            className: String(ass.class_name || ''),
+            sourceType: 'lms_task',
+            sourceRefId: assignmentId,
+            subCode: timeliness.subCode,
+            subject: String(ass.subject || ''),
+            label: `${timeliness.label} (LKS/Fisik) — ${ass.title}`,
+            note: `Dikonfirmasi oleh ${info.name}`,
+            points: timeliness.points,
+            maxPossiblePoints: timeliness.maxPossiblePoints,
+            actorUid: info.uid,
+            actorName: info.name,
+            eventTimestampMs: lockedSubmittedAt,
+          });
+
+          void dispatchNotificationsToUsers({
+            tenantId: info.tenantId,
+            userIds: [studentUid],
+            category: 'discipline_reward',
+            tier: 'soft',
+            title: `Tugas Fisik Diterima (+${timeliness.points} Poin)`,
+            body: `${info.name} mengonfirmasi pengumpulan "${ass.title}" (${timeliness.label}).`,
+            deepLink: '/app',
+          }).catch(() => {});
+
+          processedCount++;
+        } else {
+          // Reject claim ("Buku/LKS belum diterima")
+          if (existingSubs.length > 0) {
+            const nextMeta: LmsSubmissionMetadata = {
+              ...safeParseMetadata<LmsSubmissionMetadata>(existingSubs[0].metadata_json),
+              physicalVerification: 'rejected',
+              verifiedBy: info.name,
+              verifiedAt: now,
+              disciplinePointsAwarded: 0,
+            };
+            const rejectNote = String(
+              note || 'Buku/LKS belum ditemukan di meja guru. Silakan serahkan ke guru lalu laporkan ulang.'
+            )
+              .trim()
+              .slice(0, 400);
+            await pool.query(
+              `UPDATE lms_submissions SET status = 'returned', teacher_feedback = ?, metadata_json = ? WHERE id = ?`,
+              [rejectNote, JSON.stringify(nextMeta), existingSubs[0].id]
+            );
+          }
+          await deleteDisciplinePointLog(
+            info.tenantId,
+            buildLmsTaskPointLogId(assignmentId, studentUid),
+            studentUid
+          );
+          void dispatchNotificationsToUsers({
+            tenantId: info.tenantId,
+            userIds: [studentUid],
+            category: 'lms_physical_claim',
+            tier: 'soft',
+            title: `Tugas Fisik Belum Diterima — ${ass.subject}`,
+            body: `${info.name}: "${ass.title}" belum diterima di meja guru. Silakan serahkan bukunya lalu laporkan ulang.`,
+            deepLink: '/app',
+          }).catch(() => {});
+          processedCount++;
+        }
+      }
+
+      return res.json({
+        success: true,
+        action: safeAction,
+        processedCount,
+        message:
+          safeAction === 'confirm'
+            ? `${processedCount} pengumpulan fisik dikonfirmasi & poin disiplin otomatis dicairkan.`
+            : `${processedCount} laporan ditandai belum diterima & siswa telah diberitahu.`,
+      });
+    } catch (err) {
+      console.error('[lms/assignments/verify-physical] Error:', err);
+      return res.status(500).json({ success: false, error: 'Gagal memverifikasi pengumpulan fisik.' });
     }
   });
 

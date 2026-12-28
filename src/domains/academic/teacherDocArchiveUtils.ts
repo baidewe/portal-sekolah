@@ -1,3 +1,5 @@
+import type { RppPedagogicalInnovation } from './rppInnovationUtils';
+
 export interface TeacherDocAiSetup {
   format: 'rpm_deep_learning' | 'rpp_ringkas';
   pedagogicalStyle?: 'gasing_bbl_dl' | 'ppa_standard';
@@ -17,6 +19,7 @@ export interface TeacherDocAiSetup {
   linkedPromesTitle?: string;
   linkedPromesJP?: number;
   teacherNotes?: string;
+  pedagogicalInnovation?: RppPedagogicalInnovation;
   modelUsed?: string;
 }
 

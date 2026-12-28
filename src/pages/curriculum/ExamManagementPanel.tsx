@@ -27,21 +27,53 @@ import OfficialSchoolLetterhead from '../../components/common/OfficialSchoolLett
 import { loadSchoolLetterhead } from '../../domains/legal/legalDocumentService';
 import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
 import { ExamRoom, ExamSchedule } from '../../domains/academic/types';
+import CurriculumCbtControlPanel from '../../components/cbt/CurriculumCbtControlPanel';
+import type { CbtParticipantCredential } from '../../domains/cbt/cbtTypes';
+import {
+  extractRoomClassesLabel,
+  formatAcademicYearWords,
+  formatClockDot,
+  formatIndonesianDateParts,
+  numberToIndonesianWords,
+} from '../../domains/cbt/beritaAcaraUtils';
+
+const CbtQuestionBankStudio = React.lazy(() => import('../../components/cbt/CbtQuestionBankStudio'));
+const CbtAnalyticsAndGradingPanel = React.lazy(() => import('../../components/cbt/CbtAnalyticsAndGradingPanel'));
+
+type ExamPrintDocType =
+  | 'berita_acara'
+  | 'daftar_hadir'
+  | 'denah_ruangan'
+  | 'label_meja'
+  | 'jadwal_ruangan'
+  | 'kartu_peserta'
+  | 'kartu_proktor';
 
 export default function ExamManagementPanel({ 
   classes: externalClasses,
   teachers: externalTeachers,
-  teachingLoads: externalLoads
+  teachingLoads: externalLoads,
+  accessMode = 'full',
 }: { 
   classes?: string[];
   teachers?: any[];
   teachingLoads?: any[];
+  accessMode?: 'full' | 'committee' | 'operator';
 }) {
-  const [activeSubTab, setActiveSubTab] = useState<'rooms' | 'schedules' | 'print'>('rooms');
+  const isOperatorOnly = accessMode === 'operator';
+  const [activeSubTab, setActiveSubTab] = useState<'rooms' | 'schedules' | 'cbt' | 'bank' | 'analytics' | 'print'>(
+    isOperatorOnly ? 'cbt' : 'rooms'
+  );
   const [initialPrintRoomId, setInitialPrintRoomId] = useState<string | null>(null);
-  const [initialPrintDocType, setInitialPrintDocType] = useState<'berita_acara' | 'denah_ruangan' | 'label_meja' | 'jadwal_ruangan'>('denah_ruangan');
+  const [initialPrintDocType, setInitialPrintDocType] = useState<ExamPrintDocType>('denah_ruangan');
 
-  const handleQuickPrint = (roomId: string, docType: 'denah_ruangan' | 'label_meja' | 'berita_acara' | 'jadwal_ruangan') => {
+  useEffect(() => {
+    if (isOperatorOnly && (activeSubTab === 'rooms' || activeSubTab === 'schedules' || activeSubTab === 'bank' || activeSubTab === 'analytics')) {
+      setActiveSubTab('cbt');
+    }
+  }, [isOperatorOnly, activeSubTab]);
+
+  const handleQuickPrint = (roomId: string, docType: ExamPrintDocType) => {
     setInitialPrintRoomId(roomId);
     setInitialPrintDocType(docType);
     setActiveSubTab('print');
@@ -50,11 +82,12 @@ export default function ExamManagementPanel({
   return (
     <div className="space-y-6" id="exam-management-container">
       {/* Sub Navigation Bar */}
-      <div className="flex bg-white rounded-xl p-1.5 border border-gray-200 shadow-sm w-full md:w-max mx-auto print:hidden gap-1">
+      <div className="flex bg-white rounded-xl p-1.5 border border-gray-200 shadow-sm w-full md:w-max mx-auto print:hidden gap-1 overflow-x-auto">
+        {!isOperatorOnly && (
         <button 
           id="tab-rooms-btn"
           onClick={() => setActiveSubTab('rooms')} 
-          className={`flex-1 md:flex-none px-5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 flex items-center justify-center gap-2 ${
+          className={`flex-1 md:flex-none px-5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 flex items-center justify-center gap-2 whitespace-nowrap ${
             activeSubTab === 'rooms' 
               ? 'bg-blue-600 text-white shadow-sm' 
               : 'text-gray-600 hover:bg-gray-100'
@@ -63,10 +96,12 @@ export default function ExamManagementPanel({
           <LayoutGrid className="w-4 h-4" />
           Pemetaan Ruang Ujian
         </button>
+        )}
+        {!isOperatorOnly && (
         <button 
           id="tab-schedules-btn"
           onClick={() => setActiveSubTab('schedules')} 
-          className={`flex-1 md:flex-none px-5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 flex items-center justify-center gap-2 ${
+          className={`flex-1 md:flex-none px-5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 flex items-center justify-center gap-2 whitespace-nowrap ${
             activeSubTab === 'schedules' 
               ? 'bg-blue-600 text-white shadow-sm' 
               : 'text-gray-600 hover:bg-gray-100'
@@ -75,32 +110,100 @@ export default function ExamManagementPanel({
           <CalendarDays className="w-4 h-4" />
           Jadwal & Pengawas (Multi-Mapel)
         </button>
+        )}
+        <button 
+          id="tab-cbt-btn"
+          onClick={() => setActiveSubTab('cbt')} 
+          className={`flex-1 md:flex-none px-5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 flex items-center justify-center gap-2 whitespace-nowrap ${
+            activeSubTab === 'cbt' 
+              ? 'bg-indigo-600 text-white shadow-sm' 
+              : 'text-gray-600 hover:bg-gray-100'
+          }`}
+        >
+          <Sparkles className="w-4 h-4" />
+          CBT &amp; Token Ujian
+        </button>
+        {!isOperatorOnly && (
+        <button 
+          id="tab-bank-btn"
+          onClick={() => setActiveSubTab('bank')} 
+          className={`flex-1 md:flex-none px-5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 flex items-center justify-center gap-2 whitespace-nowrap ${
+            activeSubTab === 'bank' 
+              ? 'bg-indigo-600 text-white shadow-sm' 
+              : 'text-gray-600 hover:bg-gray-100'
+          }`}
+        >
+          <Layers className="w-4 h-4" />
+          Bank Soal &amp; Paket
+        </button>
+        )}
+        {!isOperatorOnly && (
+        <button 
+          id="tab-analytics-btn"
+          onClick={() => setActiveSubTab('analytics')} 
+          className={`flex-1 md:flex-none px-5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 flex items-center justify-center gap-2 whitespace-nowrap ${
+            activeSubTab === 'analytics' 
+              ? 'bg-emerald-600 text-white shadow-sm' 
+              : 'text-gray-600 hover:bg-gray-100'
+          }`}
+        >
+          <CheckSquare className="w-4 h-4" />
+          Nilai, Psikometri &amp; E-Raport
+        </button>
+        )}
         <button 
           id="tab-print-btn"
           onClick={() => setActiveSubTab('print')} 
-          className={`flex-1 md:flex-none px-5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 flex items-center justify-center gap-2 ${
+          className={`flex-1 md:flex-none px-5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 flex items-center justify-center gap-2 whitespace-nowrap ${
             activeSubTab === 'print' 
               ? 'bg-blue-600 text-white shadow-sm' 
               : 'text-gray-600 hover:bg-gray-100'
           }`}
         >
           <Printer className="w-4 h-4" />
-          Cetak Dokumen, Jadwal & Label
+          Cetak Dokumen, Kartu &amp; Label
         </button>
       </div>
 
-      {activeSubTab === 'rooms' && (
+      {!isOperatorOnly && activeSubTab === 'rooms' && (
         <ExamRoomsManager 
           initialClasses={externalClasses} 
           onQuickPrint={handleQuickPrint} 
         />
       )}
-      {activeSubTab === 'schedules' && (
+      {!isOperatorOnly && activeSubTab === 'schedules' && (
         <ExamSchedulesManager 
           initialTeachers={externalTeachers}
           initialLoads={externalLoads}
           initialClasses={externalClasses}
         />
+      )}
+      {activeSubTab === 'cbt' && (
+        <CurriculumCbtControlPanel
+          onQuickPrintCards={(docType, roomId) => handleQuickPrint(roomId || '', docType)}
+        />
+      )}
+      {!isOperatorOnly && activeSubTab === 'bank' && (
+        <React.Suspense
+          fallback={
+            <div className="py-12 text-center text-sm text-gray-500">
+              Memuat Studio Bank Soal &amp; Multi-Paket CBT...
+            </div>
+          }
+        >
+          <CbtQuestionBankStudio mode="committee" />
+        </React.Suspense>
+      )}
+      {!isOperatorOnly && activeSubTab === 'analytics' && (
+        <React.Suspense
+          fallback={
+            <div className="py-12 text-center text-sm text-gray-500">
+              Memuat Analisis Psikometri, Koreksi Esai &amp; E-Raport CBT...
+            </div>
+          }
+        >
+          <CbtAnalyticsAndGradingPanel />
+        </React.Suspense>
       )}
       {activeSubTab === 'print' && (
         <ExamPrintCenter 
@@ -1305,6 +1408,73 @@ interface DailySessionRow {
   supervisorId: string;
 }
 
+const HOURS_24 = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'));
+const MINUTES_STEP_5 = ['00', '05', '10', '15', '20', '25', '30', '35', '40', '45', '50', '55'];
+
+function parseHhMm(val: string): { h: string; m: string } {
+  const m = String(val || '07:30').trim().match(/^(\d{1,2}):(\d{1,2})/);
+  if (!m) return { h: '07', m: '30' };
+  const hh = String(Math.min(23, Math.max(0, Number(m[1])))).padStart(2, '0');
+  const mm = String(Math.min(59, Math.max(0, Number(m[2])))).padStart(2, '0');
+  return { h: hh, m: mm };
+}
+
+function calcTimeRangeMinutes(start: string, end: string): number {
+  const s = parseHhMm(start);
+  const e = parseHhMm(end);
+  return Number(e.h) * 60 + Number(e.m) - (Number(s.h) * 60 + Number(s.m));
+}
+
+function addMinutesToTime24(start: string, deltaMinutes: number): string {
+  const s = parseHhMm(start);
+  const total = Math.min(23 * 60 + 55, Math.max(0, Number(s.h) * 60 + Number(s.m) + deltaMinutes));
+  const hh = String(Math.floor(total / 60)).padStart(2, '0');
+  const mm = String(total % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function Time24Picker({
+  value,
+  onChange,
+  label,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  label: string;
+}) {
+  const { h, m } = parseHhMm(value);
+  const minuteOptions = MINUTES_STEP_5.includes(m)
+    ? MINUTES_STEP_5
+    : [...MINUTES_STEP_5, m].sort();
+
+  return (
+    <div className="inline-flex items-center gap-1 bg-white border border-gray-300 rounded-lg px-2 py-1 focus-within:ring-2 focus-within:ring-blue-500">
+      <span className="text-[10px] font-bold text-gray-500 uppercase mr-0.5">{label}</span>
+      <select
+        aria-label={`${label} Jam`}
+        value={h}
+        onChange={(e) => onChange(`${e.target.value}:${m}`)}
+        className="text-xs font-mono font-bold text-gray-900 bg-transparent outline-none cursor-pointer"
+      >
+        {HOURS_24.map((hh) => (
+          <option key={hh} value={hh}>{hh}</option>
+        ))}
+      </select>
+      <span className="text-xs font-black text-gray-400">:</span>
+      <select
+        aria-label={`${label} Menit`}
+        value={m}
+        onChange={(e) => onChange(`${h}:${e.target.value}`)}
+        className="text-xs font-mono font-bold text-gray-900 bg-transparent outline-none cursor-pointer"
+      >
+        {minuteOptions.map((mm) => (
+          <option key={mm} value={mm}>{mm}</option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
 function ExamSchedulesManager({
   initialTeachers,
   initialLoads,
@@ -1322,6 +1492,10 @@ function ExamSchedulesManager({
   const [rooms, setRooms] = useState<ExamRoom[]>([]);
   const [teachers, setTeachers] = useState<any[]>([]);
   const [subjectsList, setSubjectsList] = useState<string[]>(STANDARD_EXAM_SUBJECTS);
+  const [curriculumSubjects, setCurriculumSubjects] = useState<string[]>([]);
+  const [subjectsByClass, setSubjectsByClass] = useState<Record<string, string[]>>({});
+  const [schoolStartTime, setSchoolStartTime] = useState<string>('07:30');
+  const [customSubjectInputs, setCustomSubjectInputs] = useState<Record<string, boolean>>({});
   const [calendarEvents, setCalendarEvents] = useState<any[]>([]);
   const [syncToCalendarOnPublish, setSyncToCalendarOnPublish] = useState<boolean>(true);
   const [syncGradeScope, setSyncGradeScope] = useState<'ALL' | 'AUTO'>('AUTO');
@@ -1426,10 +1600,24 @@ function ExamSchedulesManager({
         console.warn('Could not fetch DB teachers:', e);
       }
 
-      // D. Attach taught subjects from teaching loads
+      // D. Fetch Master Curriculum Config FIRST so real `teachingLoads` (Kelas <-> Mapel <-> Guru) are always connected!
+      let masterVal: any = null;
+      try {
+        const masterRes = await getMasterCurriculumConfig();
+        masterVal = masterRes.isSuccess ? (masterRes.getValue() as any) : null;
+      } catch (e) {
+        console.warn('Could not fetch master config:', e);
+      }
+
+      const detectedStart = String(masterVal?.startTime || vMaster?.startTime || '07:30').trim();
+      if (/^\d{1,2}:\d{2}/.test(detectedStart)) {
+        setSchoolStartTime(detectedStart.slice(0, 5));
+      }
+
       const allLoads = [
         ...(initialLoads || []),
-        ...(vMaster?.teachingLoads || [])
+        ...(vMaster?.teachingLoads || []),
+        ...(Array.isArray(masterVal?.teachingLoads) ? masterVal.teachingLoads : []),
       ];
 
       allLoads.forEach((ld: any) => {
@@ -1446,34 +1634,38 @@ function ExamSchedulesManager({
       const loadedTeachers = Array.from(teacherMap.values()).sort((a, b) => a.name.localeCompare(b.name));
       setTeachers(loadedTeachers);
 
-      // 3. Fetch Subjects
-      const subjectsSet = new Set<string>(STANDARD_EXAM_SUBJECTS);
+      // 3. Build Relational Curriculum Subjects (per-class + school-wide from Kurikulum teachingLoads)
+      const perClassMap = new Map<string, Set<string>>();
+      const currSubjSet = new Set<string>();
 
-      if (vMaster?.subjects && Array.isArray(vMaster.subjects)) {
-        vMaster.subjects.forEach((s: string) => {
-          if (s && s) subjectsSet.add(s);
-        });
+      const addCurriculumSubject = (rawSubj: any, rawClass?: any) => {
+        const cleanSubj = String(rawSubj || '').trim();
+        if (!cleanSubj) return;
+        currSubjSet.add(cleanSubj);
+        const cleanCls = String(rawClass || '').trim();
+        if (cleanCls) {
+          if (!perClassMap.has(cleanCls)) perClassMap.set(cleanCls, new Set());
+          perClassMap.get(cleanCls)!.add(cleanSubj);
+        }
+      };
+
+      allLoads.forEach((ld: any) => addCurriculumSubject(ld?.subject, ld?.className));
+      if (Array.isArray(vMaster?.subjects)) {
+        vMaster.subjects.forEach((s: string) => addCurriculumSubject(s));
+      }
+      if (Array.isArray(masterVal?.subjects)) {
+        masterVal.subjects.forEach((s: string) => addCurriculumSubject(s));
       }
 
-      allLoads.forEach((ld: any) => {
-        if (ld.subject && ld.subject) {
-          subjectsSet.add(ld.subject);
-        }
+      const perClassObj: Record<string, string[]> = {};
+      perClassMap.forEach((set, cls) => {
+        perClassObj[cls] = Array.from(set).sort((a, b) => a.localeCompare(b, 'id'));
       });
+      const sortedCurrSubjects = Array.from(currSubjSet).sort((a, b) => a.localeCompare(b, 'id'));
 
-      try {
-        const masterRes = await getMasterCurriculumConfig();
-        const masterVal = masterRes.isSuccess ? (masterRes.getValue() as any) : null;
-        if (masterVal?.subjects && Array.isArray(masterVal.subjects)) {
-          masterVal.subjects.forEach((s: string) => {
-            if (s && s) subjectsSet.add(s);
-          });
-        }
-      } catch (e) {
-        console.warn('Could not fetch master config subjects:', e);
-      }
-
-      setSubjectsList(Array.from(subjectsSet));
+      setSubjectsByClass(perClassObj);
+      setCurriculumSubjects(sortedCurrSubjects);
+      setSubjectsList(sortedCurrSubjects.length > 0 ? sortedCurrSubjects : STANDARD_EXAM_SUBJECTS);
     } catch (e) {
       console.error('Error fetching exam schedule dependencies:', e);
     } finally {
@@ -1518,21 +1710,28 @@ function ExamSchedulesManager({
     setSessions(updated);
   };
 
-  const handleApplyPreset = (presetType: '1_sesi' | '2_sesi' | '3_sesi') => {
+  const handleApplyPreset = (presetType: '1_sesi' | '2_sesi' | '3_sesi', customStart?: string) => {
+    const base = customStart || sessions[0]?.startTime || schoolStartTime || '07:30';
+    const s1End = addMinutesToTime24(base, 90);
+    const s2Start = addMinutesToTime24(s1End, 30);
+    const s2End = addMinutesToTime24(s2Start, 90);
+    const s3Start = addMinutesToTime24(s2End, 15);
+    const s3End = addMinutesToTime24(s3Start, 90);
+
     if (presetType === '1_sesi') {
       setSessions([
-        { sessionName: 'Sesi 1 (Pagi)', startTime: '07:30', endTime: '09:00', subject: '', supervisorId: '' }
+        { sessionName: 'Sesi 1', startTime: base, endTime: s1End, subject: '', supervisorId: '' }
       ]);
     } else if (presetType === '2_sesi') {
       setSessions([
-        { sessionName: 'Sesi 1 (Pagi)', startTime: '07:30', endTime: '09:00', subject: '', supervisorId: '' },
-        { sessionName: 'Sesi 2 (Siang)', startTime: '09:30', endTime: '11:00', subject: '', supervisorId: '' }
+        { sessionName: 'Sesi 1', startTime: base, endTime: s1End, subject: '', supervisorId: '' },
+        { sessionName: 'Sesi 2', startTime: s2Start, endTime: s2End, subject: '', supervisorId: '' }
       ]);
     } else if (presetType === '3_sesi') {
       setSessions([
-        { sessionName: 'Sesi 1 (Pagi)', startTime: '07:30', endTime: '09:00', subject: '', supervisorId: '' },
-        { sessionName: 'Sesi 2 (Pagi Ke-2)', startTime: '09:30', endTime: '11:00', subject: '', supervisorId: '' },
-        { sessionName: 'Sesi 3 (Siang)', startTime: '11:15', endTime: '12:45', subject: '', supervisorId: '' }
+        { sessionName: 'Sesi 1', startTime: base, endTime: s1End, subject: '', supervisorId: '' },
+        { sessionName: 'Sesi 2', startTime: s2Start, endTime: s2End, subject: '', supervisorId: '' },
+        { sessionName: 'Sesi 3', startTime: s3Start, endTime: s3End, subject: '', supervisorId: '' }
       ]);
     }
   };
@@ -1551,6 +1750,10 @@ function ExamSchedulesManager({
     // Validate sessions
     for (let i = 0; i < sessions.length; i++) {
       const s = sessions[i];
+      if (calcTimeRangeMinutes(s.startTime, s.endTime) <= 0) {
+        alert(`Jam Selesai untuk ${s.sessionName || `Sesi ${i + 1}`} harus lebih besar dari Jam Mulai (${s.startTime}–${s.endTime}).`);
+        return;
+      }
       if (!s.subject) {
         alert(`Mata pelajaran untuk ${s.sessionName || `Sesi ${i + 1}`} belum diisi.`);
         return;
@@ -1862,7 +2065,17 @@ function ExamSchedulesManager({
               />
               <span>Terapkan susunan sesi ini serentak ke <strong>Semua {rooms.length} Ruangan</strong></span>
             </label>
-            <div className="flex gap-1">
+            <div className="flex flex-wrap gap-1">
+              {schoolStartTime && schoolStartTime !== '07:30' && (
+                <button
+                  type="button"
+                  onClick={() => handleApplyPreset(sessions.length === 1 ? '1_sesi' : sessions.length === 3 ? '3_sesi' : '2_sesi', schoolStartTime)}
+                  className="text-[11px] font-bold px-2 py-0.5 bg-emerald-50 border border-emerald-200 rounded text-emerald-700 hover:bg-emerald-100"
+                  title={`Mulai jam ujian mengikuti jam masuk Kurikulum (${schoolStartTime})`}
+                >
+                  Mulai {schoolStartTime}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => handleApplyPreset('1_sesi')}
@@ -1902,11 +2115,66 @@ function ExamSchedulesManager({
               </button>
             </div>
 
-            {sessions.map((ses, idx) => (
+            {sessions.map((ses, idx) => {
+              const durationMin = calcTimeRangeMinutes(ses.startTime, ses.endTime);
+              const singleClass = uniqueTargetClasses.length === 1 ? uniqueTargetClasses[0] : '';
+              const singleClassSubjects = singleClass ? subjectsByClass[singleClass] || [] : [];
+              const otherSchoolSubjects = (curriculumSubjects.length > 0 ? curriculumSubjects : subjectsList).filter(
+                (s) => !singleClassSubjects.includes(s)
+              );
+
+              const updateClassSubjectMapping = (cls: string, newSub: string) => {
+                const newMapping = { ...(ses.subjectsMapping || {}), [cls]: newSub };
+                const subjectsStr = Object.entries(newMapping)
+                  .filter(([_, v]) => v)
+                  .map(([k, v]) => `Kls ${k}: ${v}`)
+                  .join(' | ');
+
+                const updatedSessions = [...sessions];
+                updatedSessions[idx] = {
+                  ...ses,
+                  subjectsMapping: newMapping,
+                  subject: subjectsStr,
+                };
+
+                if (newSub && !ses.supervisorId) {
+                  const match = teachers.find(
+                    (t) =>
+                      t.teachingSubjects &&
+                      t.teachingSubjects.some(
+                        (ts: string) =>
+                          ts.toLowerCase().includes(newSub.toLowerCase()) ||
+                          newSub.toLowerCase().includes(ts.toLowerCase())
+                      )
+                  );
+                  if (match) {
+                    updatedSessions[idx].supervisorId = match.uid;
+                  }
+                }
+                setSessions(updatedSessions);
+              };
+
+              const applySameSubjectToAllClasses = (subjectName: string) => {
+                if (!subjectName) return;
+                const newMapping: Record<string, string> = {};
+                uniqueTargetClasses.forEach((c) => {
+                  newMapping[c] = subjectName;
+                });
+                const subjectsStr = uniqueTargetClasses.map((c) => `Kls ${c}: ${subjectName}`).join(' | ');
+                const updatedSessions = [...sessions];
+                updatedSessions[idx] = {
+                  ...ses,
+                  subjectsMapping: newMapping,
+                  subject: subjectsStr,
+                };
+                setSessions(updatedSessions);
+              };
+
+              return (
               <div key={idx} className="p-4 bg-gray-50 rounded-2xl border border-gray-200 space-y-3 relative">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="w-6 h-6 rounded-full bg-blue-600 text-white font-black text-xs flex items-center justify-center">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <span className="w-6 h-6 rounded-full bg-blue-600 text-white font-black text-xs flex items-center justify-center shrink-0">
                       {idx + 1}
                     </span>
                     <input
@@ -1914,110 +2182,198 @@ function ExamSchedulesManager({
                       value={ses.sessionName}
                       onChange={e => handleUpdateSession(idx, 'sessionName', e.target.value)}
                       placeholder="Nama Sesi (contoh: Sesi 1)"
-                      className="font-bold text-sm text-gray-900 bg-transparent border-b border-dashed border-gray-300 focus:border-blue-500 outline-none w-36"
+                      className="font-bold text-sm text-gray-900 bg-transparent border-b border-dashed border-gray-300 focus:border-blue-500 outline-none w-44"
                     />
                   </div>
-                  <div className="flex items-center gap-2">
-                    <div className="flex items-center gap-1 text-xs text-gray-600 bg-white px-2 py-1 rounded-lg border border-gray-200">
-                      <Clock className="w-3.5 h-3.5 text-blue-600" />
-                      <input
-                        type="time"
-                        value={ses.startTime}
-                        onChange={e => handleUpdateSession(idx, 'startTime', e.target.value)}
-                        className="bg-transparent text-xs font-bold outline-none"
-                      />
-                      <span>-</span>
-                      <input
-                        type="time"
-                        value={ses.endTime}
-                        onChange={e => handleUpdateSession(idx, 'endTime', e.target.value)}
-                        className="bg-transparent text-xs font-bold outline-none"
-                      />
-                    </div>
-                    {sessions.length > 1 && (
+                  {sessions.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveSessionRow(idx)}
+                      className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg shrink-0"
+                      title="Hapus Sesi"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+
+                {/* Dedicated 24-Hour Exam Time Bar (Locale-Independent HH:MM) */}
+                <div className="p-2.5 bg-white rounded-xl border border-blue-100 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Clock className="w-4 h-4 text-blue-600 shrink-0" />
+                    <Time24Picker
+                      label="Mulai"
+                      value={ses.startTime}
+                      onChange={(nextStart) => {
+                        const prevDur = calcTimeRangeMinutes(ses.startTime, ses.endTime);
+                        const keepDur = prevDur > 0 ? prevDur : 90;
+                        const updated = [...sessions];
+                        updated[idx] = {
+                          ...ses,
+                          startTime: nextStart,
+                          endTime: addMinutesToTime24(nextStart, keepDur),
+                        };
+                        setSessions(updated);
+                      }}
+                    />
+                    <span className="text-xs font-bold text-gray-400">s/d</span>
+                    <Time24Picker
+                      label="Selesai"
+                      value={ses.endTime}
+                      onChange={(nextEnd) => handleUpdateSession(idx, 'endTime', nextEnd)}
+                    />
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                        durationMin > 0
+                          ? 'bg-blue-50 text-blue-700 border-blue-200'
+                          : 'bg-rose-50 text-rose-700 border-rose-200'
+                      }`}
+                    >
+                      {durationMin > 0 ? `${durationMin} menit` : 'Jam tidak valid'}
+                    </span>
+                    {[60, 90, 120].map((m) => (
                       <button
+                        key={m}
                         type="button"
-                        onClick={() => handleRemoveSessionRow(idx)}
-                        className="p-1 text-red-500 hover:bg-red-50 rounded-lg"
-                        title="Hapus Sesi"
+                        onClick={() =>
+                          handleUpdateSession(idx, 'endTime', addMinutesToTime24(ses.startTime, m))
+                        }
+                        className="px-1.5 py-0.5 rounded bg-gray-100 hover:bg-blue-100 text-[10px] font-bold text-gray-700 hover:text-blue-700"
+                        title={`Set durasi ${m} menit dari jam mulai`}
                       >
-                        <Trash2 className="w-4 h-4" />
+                        {m}m
                       </button>
-                    )}
+                    ))}
                   </div>
                 </div>
 
-                {/* Subject Selection for this Session */}
+                {/* Subject Selection for this Session (Relational to Kurikulum teachingLoads) */}
                 <div>
-                  <div className="flex items-center justify-between mb-1">
+                  <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
                     <label className="text-[11px] font-bold text-gray-700">
                       Mata Pelajaran Sesi {idx + 1} <span className="text-red-500">*</span>
                     </label>
+                    {curriculumSubjects.length > 0 && (
+                      <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                        Terhubung Kurikulum ({curriculumSubjects.length} mapel)
+                      </span>
+                    )}
                   </div>
 
                   {uniqueTargetClasses.length > 1 ? (
-                    <div className="space-y-2 mb-2 p-2.5 bg-gray-50 border border-gray-200 rounded-xl">
-                      {uniqueTargetClasses.map(cls => (
-                        <div key={cls} className="flex items-center gap-2">
-                          <span className="text-[10px] font-bold text-gray-600 bg-gray-200 px-2 py-1 rounded w-20 text-center truncate" title={`Kelas ${cls}`}>Kelas {cls}</span>
-                          <div className="flex-1">
-                            <input
-                              type="text"
-                              list={`subjects-list-${idx}`}
-                              placeholder="Pilih/Ketik Mapel..."
-                              value={ses.subjectsMapping?.[cls] || ''}
-                              onChange={e => {
-                                const newMapping = { ...(ses.subjectsMapping || {}), [cls]: e.target.value };
-                                const subjectsStr = Object.entries(newMapping)
-                                  .filter(([_, v]) => v)
-                                  .map(([k, v]) => `Kls ${k}: ${v}`)
-                                  .join(' | ');
-                                
-                                const updatedSessions = [...sessions];
-                                updatedSessions[idx] = { 
-                                  ...ses, 
-                                  subjectsMapping: newMapping, 
-                                  subject: subjectsStr 
-                                };
+                    <div className="space-y-2 mb-2 p-2.5 bg-white border border-gray-200 rounded-xl">
+                      {uniqueTargetClasses.map((cls, cIdx) => {
+                        const clsSubjects = subjectsByClass[cls] || [];
+                        const otherSubjects = (curriculumSubjects.length > 0 ? curriculumSubjects : subjectsList).filter(
+                          (s) => !clsSubjects.includes(s)
+                        );
+                        const currentVal = ses.subjectsMapping?.[cls] || '';
+                        const customKey = `${idx}:${cls}`;
+                        const isKnownOption =
+                          !currentVal ||
+                          clsSubjects.includes(currentVal) ||
+                          otherSubjects.includes(currentVal);
+                        const isCustomMode = Boolean(customSubjectInputs[customKey]) || !isKnownOption;
 
-                                // Auto-suggest supervisor logic
-                                if (e.target.value && !ses.supervisorId) {
-                                  const newSub = e.target.value;
-                                  const match = teachers.find(t => 
-                                    t.teachingSubjects && t.teachingSubjects.some((ts: string) => 
-                                      ts.toLowerCase().includes(newSub.toLowerCase()) || 
-                                      newSub.toLowerCase().includes(ts.toLowerCase())
-                                    )
-                                  );
-                                  if (match) {
-                                    updatedSessions[idx].supervisorId = match.uid;
-                                  }
-                                }
-                                setSessions(updatedSessions);
-                              }}
-                              className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs text-gray-800 bg-white focus:ring-1 focus:ring-blue-500 outline-none"
-                            />
+                        return (
+                          <div key={cls} className="space-y-1">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className="text-[10px] font-bold text-indigo-800 bg-indigo-50 border border-indigo-200 px-2 py-1.5 rounded-lg w-22 text-center truncate shrink-0"
+                                title={`Kelas ${cls}`}
+                              >
+                                Kelas {cls}
+                              </span>
+                              <div className="flex-1 min-w-0">
+                                {isCustomMode ? (
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      type="text"
+                                      placeholder={`Ketik nama mapel khusus Kelas ${cls}...`}
+                                      value={currentVal}
+                                      onChange={(e) => updateClassSubjectMapping(cls, e.target.value)}
+                                      className="flex-1 border border-blue-300 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-gray-900 bg-white focus:ring-1 focus:ring-blue-500 outline-none"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setCustomSubjectInputs((prev) => ({ ...prev, [customKey]: false }))
+                                      }
+                                      className="text-[10px] font-bold text-gray-500 hover:text-blue-700 px-1.5"
+                                    >
+                                      Daftar
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <select
+                                    value={currentVal}
+                                    onChange={(e) => {
+                                      if (e.target.value === '__CUSTOM__') {
+                                        setCustomSubjectInputs((prev) => ({ ...prev, [customKey]: true }));
+                                        return;
+                                      }
+                                      updateClassSubjectMapping(cls, e.target.value);
+                                    }}
+                                    className="w-full border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs font-bold text-gray-900 bg-white focus:ring-2 focus:ring-blue-500 outline-none"
+                                  >
+                                    <option value="">-- Pilih Mapel Kelas {cls} --</option>
+                                    {clsSubjects.length > 0 && (
+                                      <optgroup label={`Mapel Kurikulum Kelas ${cls} (${clsSubjects.length})`}>
+                                        {clsSubjects.map((sub) => (
+                                          <option key={sub} value={sub}>{sub}</option>
+                                        ))}
+                                      </optgroup>
+                                    )}
+                                    {otherSubjects.length > 0 && (
+                                      <optgroup label="Mapel Kurikulum Sekolah Lainnya">
+                                        {otherSubjects.map((sub) => (
+                                          <option key={sub} value={sub}>{sub}</option>
+                                        ))}
+                                      </optgroup>
+                                    )}
+                                    <option value="__CUSTOM__">+ Ketik Nama Mapel Manual...</option>
+                                  </select>
+                                )}
+                              </div>
+                              {cIdx === 0 && currentVal && (
+                                <button
+                                  type="button"
+                                  onClick={() => applySameSubjectToAllClasses(currentVal)}
+                                  className="text-[10px] font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 px-2 py-1.5 rounded-lg whitespace-nowrap shrink-0"
+                                  title={`Terapkan "${currentVal}" ke seluruh kelas di ruangan ini`}
+                                >
+                                  Samakan Semua
+                                </button>
+                              )}
+                            </div>
                           </div>
-                        </div>
-                      ))}
-                      <datalist id={`subjects-list-${idx}`}>
-                        {subjectsList.map((s, i) => (
-                          <option key={i} value={s} />
-                        ))}
-                      </datalist>
+                        );
+                      })}
                     </div>
                   ) : (
                     <>
                       <select
-                        value={ses.subject}
+                        value={
+                          !ses.subject ||
+                          singleClassSubjects.includes(ses.subject) ||
+                          otherSchoolSubjects.includes(ses.subject)
+                            ? ses.subject
+                            : '__CUSTOM__'
+                        }
                         onChange={e => {
+                          if (e.target.value === '__CUSTOM__') {
+                            setCustomSubjectInputs((prev) => ({ ...prev, [`single:${idx}`]: true }));
+                            return;
+                          }
+                          setCustomSubjectInputs((prev) => ({ ...prev, [`single:${idx}`]: false }));
                           const newSub = e.target.value;
                           handleUpdateSession(idx, 'subject', newSub);
-                          // Auto-suggest real teacher for this subject
                           if (newSub && !ses.supervisorId) {
-                            const match = teachers.find(t => 
-                              t.teachingSubjects && t.teachingSubjects.some((ts: string) => 
-                                ts.toLowerCase().includes(newSub.toLowerCase()) || 
+                            const match = teachers.find(t =>
+                              t.teachingSubjects && t.teachingSubjects.some((ts: string) =>
+                                ts.toLowerCase().includes(newSub.toLowerCase()) ||
                                 newSub.toLowerCase().includes(ts.toLowerCase())
                               )
                             );
@@ -2028,32 +2384,36 @@ function ExamSchedulesManager({
                         }}
                         className="w-full border border-gray-300 rounded-xl px-3 py-2 text-xs font-bold outline-none focus:ring-2 focus:ring-blue-500 bg-white text-gray-900 mb-1.5"
                       >
-                        <option value="">-- Pilih Mata Pelajaran --</option>
-                        <optgroup label="Muatan Umum">
-                          {subjectsList.slice(0, 11).map((sub, sIdx) => (
-                            <option key={sIdx} value={sub}>{sub}</option>
-                          ))}
-                        </optgroup>
-                        <optgroup label="Peminatan & Lainnya">
-                          {subjectsList.slice(11).map((sub, sIdx) => (
-                            <option key={sIdx} value={sub}>{sub}</option>
-                          ))}
-                        </optgroup>
+                        <option value="">-- Pilih Mata Pelajaran Kurikulum --</option>
+                        {singleClassSubjects.length > 0 && (
+                          <optgroup label={`Mapel Kurikulum Kelas ${singleClass} (${singleClassSubjects.length})`}>
+                            {singleClassSubjects.map((sub) => (
+                              <option key={sub} value={sub}>{sub}</option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {otherSchoolSubjects.length > 0 && (
+                          <optgroup label={singleClassSubjects.length > 0 ? 'Mapel Kurikulum Sekolah Lainnya' : 'Daftar Mapel Kurikulum Sekolah'}>
+                            {otherSchoolSubjects.map((sub) => (
+                              <option key={sub} value={sub}>{sub}</option>
+                            ))}
+                          </optgroup>
+                        )}
+                        <option value="__CUSTOM__">+ Ketik Nama Mapel Manual...</option>
                       </select>
 
-                      <input
-                        type="text"
-                        list={`subjects-list-${idx}`}
-                        placeholder="Atau ketik nama mata pelajaran..."
-                        value={ses.subject}
-                        onChange={e => handleUpdateSession(idx, 'subject', e.target.value)}
-                        className="w-full border border-gray-200 rounded-lg px-2.5 py-1 text-xs text-gray-700 bg-white focus:ring-1 focus:ring-blue-500 outline-none"
-                      />
-                      <datalist id={`subjects-list-${idx}`}>
-                        {subjectsList.map((s, i) => (
-                          <option key={i} value={s} />
-                        ))}
-                      </datalist>
+                      {(customSubjectInputs[`single:${idx}`] ||
+                        (ses.subject &&
+                          !singleClassSubjects.includes(ses.subject) &&
+                          !otherSchoolSubjects.includes(ses.subject))) && (
+                        <input
+                          type="text"
+                          placeholder="Ketik nama mata pelajaran khusus..."
+                          value={ses.subject}
+                          onChange={e => handleUpdateSession(idx, 'subject', e.target.value)}
+                          className="w-full border border-blue-300 rounded-lg px-2.5 py-1.5 text-xs text-gray-900 bg-white focus:ring-1 focus:ring-blue-500 outline-none"
+                        />
+                      )}
                     </>
                   )}
                 </div>
@@ -2080,7 +2440,8 @@ function ExamSchedulesManager({
                   </select>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
 
           {/* Submit Button */}
@@ -2258,10 +2619,11 @@ export function ExamPrintCenter({
   initialDocType
 }: {
   initialRoomId?: string | null;
-  initialDocType?: 'berita_acara' | 'denah_ruangan' | 'label_meja' | 'jadwal_ruangan';
+  initialDocType?: ExamPrintDocType;
 }) {
   const { activeTenant } = useTenant();
   const { viewingYear, viewingSemester } = usePeriod();
+  const { isVirtualMode } = useVirtualMode();
   const tenantId = activeTenant?.id || '';
   const schoolNameDisplay = (activeTenant?.name || 'PORTAL SEKOLAH').toUpperCase();
   const schoolNameTitle = activeTenant?.name || 'Sekolah';
@@ -2269,18 +2631,21 @@ export function ExamPrintCenter({
 
   const [schedules, setSchedules] = useState<ExamSchedule[]>([]);
   const [rooms, setRooms] = useState<ExamRoom[]>([]);
+  const [cbtCredentials, setCbtCredentials] = useState<CbtParticipantCredential[]>([]);
   const [letterhead, setLetterhead] = useState<SchoolLetterheadInfo>({
     schoolName: activeTenant?.name || 'PORTAL SEKOLAH',
     logoUrl: '/logo.png',
   });
   const [dateFilter, setDateFilter] = useState('');
-  const [docType, setDocType] = useState<'berita_acara' | 'denah_ruangan' | 'label_meja' | 'jadwal_ruangan'>(
+  const [docType, setDocType] = useState<ExamPrintDocType>(
     initialDocType || 'denah_ruangan'
   );
   const [roomFilter, setRoomFilter] = useState<string>(initialRoomId || '');
+  const [examEventTitle, setExamEventTitle] = useState<string>('Ujian Berbasis Komputer (CBT)');
+  const [includeAttendanceSheet, setIncludeAttendanceSheet] = useState<boolean>(false);
 
   useEffect(() => {
-    if (initialRoomId) setRoomFilter(initialRoomId);
+    if (initialRoomId !== undefined && initialRoomId !== null) setRoomFilter(initialRoomId);
     if (initialDocType) setDocType(initialDocType);
   }, [initialRoomId, initialDocType]);
 
@@ -2293,65 +2658,234 @@ export function ExamPrintCenter({
         setRoomFilter(r[0].id as string);
       }
     });
-  }, [tenantId, activeTenant?.name]);
+    if (!isVirtualMode) {
+      const qs = tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : '';
+      fetch(`/api/cbt/credentials${qs}`, { credentials: 'include' })
+        .then(res => (res.ok ? res.json() : null))
+        .then(json => {
+          if (json?.success && Array.isArray(json.credentials)) {
+            setCbtCredentials(json.credentials);
+          }
+        })
+        .catch(() => {});
+    }
+  }, [tenantId, activeTenant?.name, isVirtualMode]);
+
+  const cbtCredByStudentUid = new Map<string, CbtParticipantCredential>(
+    cbtCredentials.map(c => [c.studentUid, c])
+  );
 
   const handlePrint = () => {
     window.print();
   };
 
   const filteredRooms = rooms.filter(r => (roomFilter ? r.id === roomFilter : true));
+  const availableScheduleDates: string[] = Array.from(
+    new Set<string>(schedules.map(s => String(s.date || '').trim()).filter(Boolean))
+  ).sort();
   const filteredSchedules = schedules.filter(s => {
     const matchDate = dateFilter ? s.date === dateFilter : true;
     const matchRoom = roomFilter ? s.roomId === roomFilter : true;
     return matchDate && matchRoom;
   });
 
+  const renderDaftarHadirPage = (schedule: ExamSchedule, room: ExamRoom | undefined, keyPrefix: string) => {
+    const studentsList = room?.students || [];
+    const dateParts = formatIndonesianDateParts(schedule.date);
+    const locationLabel = (letterhead.district || letterhead.city || '').trim();
+    return (
+      <div
+        key={`${keyPrefix}-${schedule.id}`}
+        className="print-page w-full max-w-4xl mx-auto bg-white p-8 mb-8 border border-gray-300 rounded-xl shadow-xs print:border-none print:shadow-none print:p-0 print:m-0"
+        style={{ pageBreakAfter: 'always' }}
+      >
+        <OfficialSchoolLetterhead letterhead={letterhead} compact className="mb-4" />
+        <div className="text-center mb-4">
+          <h1 className="font-black text-base uppercase tracking-wide">
+            DAFTAR HADIR PESERTA {(examEventTitle || 'UJIAN BERBASIS KOMPUTER (CBT)').toUpperCase()}
+          </h1>
+          <p className="text-xs text-gray-600 mt-0.5">{periodLabel}</p>
+        </div>
+
+        <div className="grid grid-cols-2 gap-x-8 gap-y-1.5 mb-5 text-xs font-semibold p-3 border border-black rounded-lg bg-gray-50">
+          <div className="flex"><span className="w-28 text-gray-600">Mata Pelajaran:</span> <strong className="text-black uppercase">{schedule.subject}</strong></div>
+          <div className="flex"><span className="w-28 text-gray-600">Hari / Tanggal:</span> <strong className="text-black">{dateParts.isValid ? `${dateParts.weekdayName}, ${dateParts.fullDateText}` : schedule.date}</strong></div>
+          <div className="flex"><span className="w-28 text-gray-600">Sesi &amp; Waktu:</span> <strong className="text-black">{schedule.sessionName ? `${schedule.sessionName} (${formatClockDot(schedule.startTime)} - ${formatClockDot(schedule.endTime)} WIB)` : `${formatClockDot(schedule.startTime)} - ${formatClockDot(schedule.endTime)} WIB`}</strong></div>
+          <div className="flex"><span className="w-28 text-gray-600">Ruangan:</span> <strong className="text-black uppercase">{schedule.roomName}</strong></div>
+          <div className="flex"><span className="w-28 text-gray-600">Guru Pengawas:</span> <strong className="text-black">{schedule.supervisorName || '...........................'}</strong></div>
+          <div className="flex"><span className="w-28 text-gray-600">Jumlah Peserta:</span> <strong className="text-black">{studentsList.length} Siswa</strong></div>
+        </div>
+
+        <table className="w-full border-collapse border border-black text-xs mb-5">
+          <thead>
+            <tr className="bg-gray-100">
+              <th className="border border-black p-2 w-10 text-center">No</th>
+              <th className="border border-black p-2 w-28 text-center">No. Peserta CBT</th>
+              <th className="border border-black p-2 text-left">Nama Peserta / NISN</th>
+              <th className="border border-black p-2 w-20 text-center">Kelas</th>
+              <th className="border border-black p-2 w-18 text-center">Meja</th>
+              <th className="border border-black p-2 w-44 text-center" colSpan={2}>Tanda Tangan Peserta</th>
+            </tr>
+          </thead>
+          <tbody>
+            {studentsList.length > 0 ? (
+              studentsList.map((st: any, i: number) => {
+                const seatNum = st.seatNumber || (i + 1);
+                const cred = cbtCredByStudentUid.get(String(st.uid || st.id || ''));
+                return (
+                  <tr key={st.uid || i}>
+                    <td className="border border-black p-1.5 text-center">{i + 1}</td>
+                    <td className="border border-black p-1.5 text-center font-mono text-[11px] font-semibold">
+                      {cred?.participantNumber || '-'}
+                    </td>
+                    <td className="border border-black p-1.5">
+                      <span className="font-bold">{st.name}</span>
+                      {st.nisn && <span className="block text-[10px] text-gray-500 font-mono">{st.nisn}</span>}
+                    </td>
+                    <td className="border border-black p-1.5 text-center font-semibold">{st.className}</td>
+                    <td className="border border-black p-1.5 text-center font-bold">#{String(seatNum).padStart(2, '0')}</td>
+                    <td className="border border-black p-1.5 h-9 w-22 align-top">
+                      {i % 2 === 0 ? <span className="text-[10px]">{i + 1}.</span> : null}
+                    </td>
+                    <td className="border border-black p-1.5 h-9 w-22 align-top">
+                      {i % 2 !== 0 ? <span className="text-[10px]">{i + 1}.</span> : null}
+                    </td>
+                  </tr>
+                );
+              })
+            ) : (
+              <tr>
+                <td colSpan={7} className="border border-black p-4 text-center text-gray-500">
+                  Tidak ada peserta pada ruangan ini.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+
+        <div className="grid grid-cols-3 gap-3 mb-6 border border-black p-2.5 text-xs">
+          <div>Jumlah Peserta Seharusnya: <strong>{studentsList.length}</strong> orang</div>
+          <div>Jumlah Hadir: <strong>............</strong> orang</div>
+          <div>Jumlah Tidak Hadir: <strong>............</strong> orang</div>
+        </div>
+
+        <div className="flex justify-between text-xs pt-2 px-4">
+          <div className="text-center">
+            <p className="mb-14">Mengetahui,<br />Proktor / Panitia Ujian CBT</p>
+            <p className="font-bold underline">( _________________________ )</p>
+          </div>
+          <div className="text-center">
+            <p className="mb-14">
+              {locationLabel ? `${locationLabel}, ` : ''}{dateParts.fullDateText}<br />Pengawas Ruang
+            </p>
+            <p className="font-bold underline">{schedule.supervisorName || '( _________________________ )'}</p>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-6" id="exam-print-center">
       {/* Control Panel (Hidden on Print) */}
-      <div className="bg-white p-5 rounded-2xl border border-gray-200 shadow-sm flex flex-col md:flex-row items-end justify-between gap-4 print:hidden">
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 flex-1 w-full">
-          <div>
-            <label className="text-xs font-bold text-gray-700 block mb-1.5 uppercase tracking-wider">
-              Pilih Jenis Dokumen Cetak
-            </label>
-            <select
-              value={docType}
-              onChange={e => setDocType(e.target.value as any)}
-              className="w-full border border-gray-300 rounded-xl px-3.5 py-2.5 text-sm font-semibold bg-white outline-none focus:ring-2 focus:ring-blue-500"
-            >
-              <option value="denah_ruangan">📄 Denah Tempat Duduk Ruangan (A4)</option>
-              <option value="jadwal_ruangan">📅 Jadwal Ujian Ruangan (Ditempel di Pintu / Dinding)</option>
-              <option value="label_meja">🏷️ Label Meja / Nomor Meja Peserta Ujian</option>
-              <option value="berita_acara">📋 Berita Acara & Daftar Hadir Peserta</option>
-            </select>
+      <div className="bg-white p-5 rounded-2xl border border-gray-200 shadow-sm space-y-4 print:hidden">
+        <div className="flex flex-col md:flex-row items-end justify-between gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 flex-1 w-full">
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1.5 uppercase tracking-wider">
+                Pilih Jenis Dokumen Cetak
+              </label>
+              <select
+                value={docType}
+                onChange={e => setDocType(e.target.value as any)}
+                className="w-full border border-gray-300 rounded-xl px-3.5 py-2.5 text-sm font-semibold bg-white outline-none focus:ring-2 focus:ring-blue-500"
+              >
+                <option value="denah_ruangan">📄 Denah Tempat Duduk Ruangan (A4)</option>
+                <option value="jadwal_ruangan">📅 Jadwal Ujian Ruangan (Ditempel di Pintu / Dinding)</option>
+                <option value="label_meja">🏷️ Label Meja / Nomor Meja &amp; Nomor Peserta</option>
+                <option value="kartu_peserta">🪪 Kartu Peserta Ujian CBT (Foto + Nomor Peserta + Password)</option>
+                <option value="kartu_proktor">🛡️ Kartu Tugas Pengawas / Proktor Ruang</option>
+                <option value="berita_acara">📋 Berita Acara Penyelenggaraan Ujian CBT (Resmi)</option>
+                <option value="daftar_hadir">✍️ Daftar Hadir &amp; Tanda Tangan Peserta</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1.5 uppercase tracking-wider">
+                Pilih Ruangan
+              </label>
+              <select
+                value={roomFilter}
+                onChange={e => setRoomFilter(e.target.value)}
+                className="w-full border border-gray-300 rounded-xl px-3.5 py-2.5 text-sm font-medium bg-white outline-none focus:ring-2 focus:ring-blue-500"
+              >
+                <option value="">-- Semua Ruangan ({rooms.length}) --</option>
+                {rooms.map(r => (
+                  <option key={r.id} value={r.id}>
+                    {r.name} ({r.capacity} Siswa - {r.format})
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
-          <div>
-            <label className="text-xs font-bold text-gray-700 block mb-1.5 uppercase tracking-wider">
-              Pilih Ruangan
-            </label>
-            <select
-              value={roomFilter}
-              onChange={e => setRoomFilter(e.target.value)}
-              className="w-full border border-gray-300 rounded-xl px-3.5 py-2.5 text-sm font-medium bg-white outline-none focus:ring-2 focus:ring-blue-500"
-            >
-              <option value="">-- Semua Ruangan ({rooms.length}) --</option>
-              {rooms.map(r => (
-                <option key={r.id} value={r.id}>
-                  {r.name} ({r.capacity} Siswa - {r.format})
-                </option>
-              ))}
-            </select>
-          </div>
+          <button
+            onClick={handlePrint}
+            className="w-full md:w-auto px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold shadow-sm flex items-center justify-center gap-2 h-[42px]"
+          >
+            <Printer className="w-4 h-4" /> Cetak Dokumen (PDF/Printer)
+          </button>
         </div>
 
-        <button
-          onClick={handlePrint}
-          className="w-full md:w-auto px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold shadow-sm flex items-center justify-center gap-2 h-[42px]"
-        >
-          <Printer className="w-4 h-4" /> Cetak Dokumen (PDF/Printer)
-        </button>
+        {(docType === 'berita_acara' || docType === 'daftar_hadir') && (
+          <div className="pt-3 border-t border-gray-100 grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
+            <div className="md:col-span-1">
+              <label className="text-xs font-bold text-gray-700 block mb-1.5 uppercase tracking-wider">
+                Nama Kegiatan Ujian (Judul Dokumen)
+              </label>
+              <input
+                type="text"
+                value={examEventTitle}
+                onChange={e => setExamEventTitle(e.target.value)}
+                placeholder="Mis. Asesmen Sumatif Akhir Semester (ASAS) CBT"
+                className="w-full border border-gray-300 rounded-xl px-3.5 py-2 text-sm bg-white outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-bold text-gray-700 block mb-1.5 uppercase tracking-wider">
+                Filter Tanggal Ujian
+              </label>
+              <select
+                value={dateFilter}
+                onChange={e => setDateFilter(e.target.value)}
+                className="w-full border border-gray-300 rounded-xl px-3.5 py-2 text-sm bg-white outline-none focus:ring-2 focus:ring-blue-500"
+              >
+                <option value="">-- Semua Tanggal ({availableScheduleDates.length}) --</option>
+                {availableScheduleDates.map(dt => {
+                  const p = formatIndonesianDateParts(dt);
+                  return (
+                    <option key={dt} value={dt}>
+                      {p.isValid ? `${p.weekdayName}, ${p.fullDateText}` : dt}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+
+            {docType === 'berita_acara' && (
+              <label className="flex items-center gap-2.5 px-3.5 py-2 rounded-xl border border-gray-200 bg-gray-50 cursor-pointer text-xs font-semibold text-gray-700 h-[38px]">
+                <input
+                  type="checkbox"
+                  checked={includeAttendanceSheet}
+                  onChange={e => setIncludeAttendanceSheet(e.target.checked)}
+                  className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                />
+                <span>Lampirkan Daftar Hadir (Halaman 2)</span>
+              </label>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Printable Preview Area */}
@@ -2590,6 +3124,7 @@ export function ExamPrintCenter({
                 <div className="grid grid-cols-2 gap-4">
                   {(room.students || []).map((student: any, idx: number) => {
                     const seatNum = student.seatNumber || (idx + 1);
+                    const cbtCred = cbtCredByStudentUid.get(String(student.uid || student.id || ''));
                     return (
                       <div
                         key={idx}
@@ -2612,6 +3147,11 @@ export function ExamPrintCenter({
                           <p className="text-base font-black text-black leading-tight uppercase line-clamp-1">
                             {student.name}
                           </p>
+                          {cbtCred?.participantNumber && (
+                            <p className="text-xs font-mono font-bold text-blue-900">
+                              No. Peserta CBT: {cbtCred.participantNumber}
+                            </p>
+                          )}
                         </div>
 
                         <div className="flex justify-between items-center text-xs pt-1 border-t border-gray-200">
@@ -2633,94 +3173,389 @@ export function ExamPrintCenter({
           )
         )}
 
-        {/* 4. BERITA ACARA & DAFTAR HADIR PER SESI / MAPEL */}
+        {/* 4A. BERITA ACARA PENYELENGGARAAN UJIAN CBT (FORMAT RESMI SEKOLAH) */}
         {docType === 'berita_acara' && (
           filteredSchedules.length === 0 ? (
             <p className="text-center text-gray-500 py-12">Belum ada jadwal pelaksanaan ujian yang sesuai filter.</p>
           ) : (
             filteredSchedules.map(schedule => {
               const room = rooms.find(r => r.id === schedule.roomId);
+              const totalExpected = room?.students?.length || 0;
+              const expectedWords = numberToIndonesianWords(totalExpected);
+              const academicYearDisplay = (schedule.academicYear || viewingYear?.name || '').trim() || `${new Date().getFullYear()}/${new Date().getFullYear() + 1}`;
+              const academicYearWords = formatAcademicYearWords(academicYearDisplay);
+              const dateParts = formatIndonesianDateParts(schedule.date);
+              const classesLabel = extractRoomClassesLabel(room, schedule);
+              const eventTitleText = (examEventTitle || 'Ujian Berbasis Komputer (CBT)').trim();
+              const locationLabel = (letterhead.district || letterhead.city || '').trim() || '........................';
+              const startClock = formatClockDot(schedule.startTime);
+              const endClock = formatClockDot(schedule.endTime);
+
+              return (
+                <React.Fragment key={schedule.id}>
+                  <div
+                    className="print-page w-full max-w-4xl mx-auto bg-white p-10 mb-8 border border-gray-300 rounded-xl shadow-xs print:border-none print:shadow-none print:p-0 print:m-0 text-black"
+                    style={{
+                      pageBreakAfter: 'always',
+                      fontFamily: "'Times New Roman', Georgia, serif",
+                    }}
+                  >
+                    <OfficialSchoolLetterhead letterhead={letterhead} compact className="mb-5" />
+
+                    {/* Formal Centered Title */}
+                    <div className="text-center mb-6 leading-snug">
+                      <h1 className="font-bold text-[15px] uppercase tracking-wide">BERITA ACARA</h1>
+                      <h2 className="font-bold text-[14px] uppercase tracking-wide">
+                        PENYELENGGARAAN {eventTitleText.toUpperCase()}
+                      </h2>
+                      <p className="font-bold text-[13px] uppercase">
+                        TAHUN PELAJARAN {academicYearDisplay}
+                        {viewingSemester?.name ? ` — SEMESTER ${viewingSemester.name.toUpperCase()}` : ''}
+                      </p>
+                    </div>
+
+                    {/* Opening Formal Narrative Paragraph */}
+                    <p className="text-[13px] leading-[1.9] text-justify mb-4">
+                      Pada hari ini <strong className="font-bold">{dateParts.weekdayName}</strong> tanggal{' '}
+                      <strong className="font-bold">{dateParts.dayNumber}</strong> bulan{' '}
+                      <strong className="font-bold">{dateParts.monthName}</strong> tahun{' '}
+                      <strong className="font-bold">{dateParts.yearWords}</strong> telah diselenggarakan{' '}
+                      <strong className="font-bold">{eventTitleText}</strong> Tahun Pelajaran{' '}
+                      <strong className="font-bold">{academicYearWords}</strong>, Mata Pelajaran{' '}
+                      <strong className="font-bold">{schedule.subject || '........................................'}</strong>,{' '}
+                      kelas <strong className="font-bold">{classesLabel}</strong>, dilaksanakan dari pukul{' '}
+                      <strong className="font-bold">{startClock}</strong> sampai dengan pukul{' '}
+                      <strong className="font-bold">{endClock}</strong> WIB di ruang{' '}
+                      <strong className="font-bold">{schedule.roomName || room?.name || '......................'}</strong>.
+                    </p>
+
+                    {/* Participant Attendance Summary Block */}
+                    <div className="text-[13px] leading-[1.9] mb-4 space-y-1">
+                      <div className="grid grid-cols-[210px_14px_1fr] items-baseline">
+                        <span>Jumlah Peserta seharusnya</span>
+                        <span>:</span>
+                        <span>
+                          <strong className="font-bold">{totalExpected}</strong> ({' '}
+                          <span className="italic">{expectedWords}</span> ) orang
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-[210px_14px_1fr] items-baseline">
+                        <span>Yang hadir</span>
+                        <span>:</span>
+                        <span>
+                          ................ ( ........................................................ ) orang
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-[210px_14px_1fr] items-baseline">
+                        <span>Yang tidak hadir</span>
+                        <span>:</span>
+                        <span>
+                          ................ ( .......................................... ) orang, yakni nomor peserta :
+                        </span>
+                      </div>
+                      <div className="pt-1 space-y-3">
+                        <div className="border-b border-dotted border-black h-5 w-full" />
+                        <div className="border-b border-dotted border-black h-5 w-full" />
+                      </div>
+                    </div>
+
+                    {/* CBT-Adapted Operational Verification Block (replaces paper envelope opening) */}
+                    <p className="text-[13px] leading-[1.85] text-justify mb-3">
+                      Sesi ujian telah dibuka secara resmi melalui sistem{' '}
+                      <strong className="font-bold">Portal Ujian Berbasis Komputer (CBT)</strong> sekolah dengan
+                      menerbitkan <strong className="font-bold">Token Akses Sesi</strong> yang disaksikan oleh para
+                      peserta. Distribusi soal digital menggunakan sebanyak{' '}
+                      <strong>..........</strong> paket soal (<em>Paket A / B / C</em>) yang terverifikasi pada sistem
+                      CBT. Sebelum ujian dimulai, kesiapan server, koneksi jaringan, kartu/akun login peserta, serta
+                      perangkat ujian telah diperiksa dan dinyatakan dalam keadaan baik/siap digunakan.
+                    </p>
+
+                    <div className="text-[12.5px] leading-[1.8] mb-4 pl-1">
+                      <p className="font-bold mb-1">Rincian Pelaksanaan Teknis CBT Ruang Ujian:</p>
+                      <div className="grid grid-cols-[310px_14px_1fr] items-baseline">
+                        <span>1. Kondisi server &amp; jaringan selama sesi</span>
+                        <span>:</span>
+                        <span>[ &nbsp; ] Normal / Lancar &nbsp;&nbsp;&nbsp; [ &nbsp; ] Kendala Teknis</span>
+                      </div>
+                      <div className="grid grid-cols-[310px_14px_1fr] items-baseline">
+                        <span>2. Peserta berhasil masuk (login) sistem CBT</span>
+                        <span>:</span>
+                        <span>................ orang</span>
+                      </div>
+                      <div className="grid grid-cols-[310px_14px_1fr] items-baseline">
+                        <span>3. Peserta dilakukan reset login / ganti perangkat</span>
+                        <span>:</span>
+                        <span>................ orang</span>
+                      </div>
+                      <div className="grid grid-cols-[310px_14px_1fr] items-baseline">
+                        <span>4. Peserta terkunci otomatis (auto-lock) / buka kunci</span>
+                        <span>:</span>
+                        <span>................ orang</span>
+                      </div>
+                      <div className="grid grid-cols-[310px_14px_1fr] items-baseline">
+                        <span>5. Peserta berhasil mengumpulkan (submit) jawaban</span>
+                        <span>:</span>
+                        <span>................ orang</span>
+                      </div>
+                    </div>
+
+                    {/* Notes during execution */}
+                    <div className="text-[13px] leading-[1.85] mb-4">
+                      <p>
+                        Catatan selama pelaksanaan {eventTitleText} (kendala teknis, pelanggaran tata tertib, peserta
+                        susulan, dll.) :
+                      </p>
+                      <div className="pt-1 space-y-3">
+                        <div className="border-b border-dotted border-black h-5 w-full" />
+                        <div className="border-b border-dotted border-black h-5 w-full" />
+                        <div className="border-b border-dotted border-black h-5 w-full" />
+                      </div>
+                    </div>
+
+                    {/* Formal Closing Line */}
+                    <p className="text-[13px] leading-[1.85] mb-8">
+                      Seluruh jawaban peserta telah terekam dan tersimpan secara digital pada server CBT sekolah.
+                      Berita acara ini dibuat dengan sesungguhnya untuk dapat dipergunakan sebagaimana mestinya.
+                    </p>
+
+                    {/* Official Signatures */}
+                    <div className="grid grid-cols-2 gap-8 text-[13px] pt-2 px-4">
+                      <div className="text-center">
+                        <p className="leading-snug mb-16">
+                          Mengetahui,
+                          <br />
+                          PROKTOR / PANITIA UJIAN CBT
+                        </p>
+                        <p className="font-bold">( ................................................ )</p>
+                        <p className="text-left inline-block mt-0.5 text-[12px]">
+                          NIP / NIY : ........................................
+                        </p>
+                      </div>
+
+                      <div className="text-center">
+                        <p className="leading-snug mb-16">
+                          {locationLabel}, {dateParts.fullDateText}
+                          <br />
+                          PENGAWAS RUANG
+                        </p>
+                        <p className="font-bold">
+                          ( {schedule.supervisorName || '................................................'} )
+                        </p>
+                        <p className="text-left inline-block mt-0.5 text-[12px]">
+                          NIP / NIY : ........................................
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {includeAttendanceSheet && renderDaftarHadirPage(schedule, room, 'lampiran-dh')}
+                </React.Fragment>
+              );
+            })
+          )
+        )}
+
+        {/* 4B. DAFTAR HADIR & TANDA TANGAN PESERTA PER SESI / MAPEL */}
+        {docType === 'daftar_hadir' && (
+          filteredSchedules.length === 0 ? (
+            <p className="text-center text-gray-500 py-12">Belum ada jadwal pelaksanaan ujian yang sesuai filter.</p>
+          ) : (
+            filteredSchedules.map(schedule => {
+              const room = rooms.find(r => r.id === schedule.roomId);
+              return renderDaftarHadirPage(schedule, room, 'dh');
+            })
+          )
+        )}
+
+        {/* 5. KARTU PESERTA UJIAN CBT (BLENDED WITH EXAM ROOMS & CREDENTIALS) */}
+        {docType === 'kartu_peserta' && (
+          filteredRooms.length === 0 ? (
+            <p className="text-center text-gray-500 py-12">Tidak ada data ruangan ujian.</p>
+          ) : (
+            filteredRooms.map((room) => {
+              const roomStudents = room.students || [];
               return (
                 <div
-                  key={schedule.id}
-                  className="print-page w-full max-w-4xl mx-auto bg-white p-8 mb-8 border border-gray-300 rounded-xl shadow-xs print:border-none print:shadow-none print:p-0 print:m-0"
+                  key={room.id}
+                  className="print-page w-full max-w-4xl mx-auto bg-white p-6 mb-8 border border-gray-300 rounded-xl shadow-xs print:border-none print:shadow-none print:p-0 print:m-0"
                   style={{ pageBreakAfter: 'always' }}
                 >
-                  <OfficialSchoolLetterhead letterhead={letterhead} compact className="mb-4" />
-                  <div className="text-center mb-5">
-                    <h1 className="font-black text-lg uppercase">BERITA ACARA &amp; DAFTAR HADIR UJIAN</h1>
-                    <p className="text-xs text-gray-600">{periodLabel}</p>
+                  <div className="flex items-center justify-between border-b border-gray-300 pb-2 mb-4 print:hidden">
+                    <h3 className="font-bold text-sm text-gray-900">
+                      Kartu Peserta Ujian CBT: {room.name} ({roomStudents.length} Siswa)
+                    </h3>
+                    {cbtCredentials.length === 0 && (
+                      <span className="text-xs font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg">
+                        Buka tab &quot;CBT &amp; Token Ujian&quot; lalu klik &quot;Terbitkan Nomor Peserta &amp; Password&quot; agar password terisi otomatis.
+                      </span>
+                    )}
                   </div>
 
-                  <div className="grid grid-cols-2 gap-x-8 gap-y-2 mb-6 text-xs font-semibold p-3 border border-black rounded-lg bg-gray-50">
-                    <div className="flex"><span className="w-28 text-gray-600">Mata Pelajaran:</span> <strong className="text-black uppercase">{schedule.subject}</strong></div>
-                    <div className="flex"><span className="w-28 text-gray-600">Tanggal Ujian:</span> <strong className="text-black">{schedule.date}</strong></div>
-                    <div className="flex"><span className="w-28 text-gray-600">Sesi & Waktu:</span> <strong className="text-black">{schedule.sessionName ? `${schedule.sessionName} (${schedule.startTime} - ${schedule.endTime})` : `${schedule.startTime} - ${schedule.endTime}`}</strong></div>
-                    <div className="flex"><span className="w-28 text-gray-600">Ruangan:</span> <strong className="text-black uppercase">{schedule.roomName}</strong></div>
-                    <div className="flex"><span className="w-28 text-gray-600">Guru Pengawas:</span> <strong className="text-black">{schedule.supervisorName}</strong></div>
-                    <div className="flex"><span className="w-28 text-gray-600">Jumlah Peserta:</span> <strong className="text-black">{room?.students?.length || 0} Siswa</strong></div>
-                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {roomStudents.map((student: any, idx: number) => {
+                      const seatNum = student.seatNumber || idx + 1;
+                      const cred = cbtCredByStudentUid.get(String(student.uid || student.id || ''));
+                      const photoUrl = cred?.photoUrl || '';
+                      return (
+                        <div
+                          key={student.uid || idx}
+                          className="border-2 border-black rounded-xl p-3.5 bg-white break-inside-avoid flex flex-col justify-between gap-2.5"
+                        >
+                          <div className="flex items-center gap-2 border-b border-black pb-2">
+                            <img
+                              src={letterhead.logoUrl || '/logo.png'}
+                              alt="Logo"
+                              className="w-8 h-8 object-contain shrink-0"
+                            />
+                            <div className="min-w-0 leading-tight">
+                              <div className="text-[11px] font-black uppercase text-black truncate">
+                                {letterhead.schoolName || schoolNameDisplay}
+                              </div>
+                              <div className="text-[10px] font-bold text-blue-900 uppercase">
+                                KARTU PESERTA UJIAN CBT
+                              </div>
+                              <div className="text-[9px] text-gray-600 truncate">{periodLabel}</div>
+                            </div>
+                          </div>
 
-                  <table className="w-full border-collapse border border-black text-xs mb-6">
-                    <thead>
-                      <tr className="bg-gray-100">
-                        <th className="border border-black p-2 w-10 text-center">No</th>
-                        <th className="border border-black p-2 text-left">Nama Peserta</th>
-                        <th className="border border-black p-2 w-24 text-center">Kelas</th>
-                        <th className="border border-black p-2 w-24 text-center">Nomor Meja</th>
-                        <th className="border border-black p-2 w-44" colSpan={2}>Tanda Tangan Peserta</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {room?.students?.map((st: any, i: number) => {
-                        const seatNum = st.seatNumber || (i + 1);
-                        return (
-                          <tr key={st.uid || i}>
-                            <td className="border border-black p-2 text-center">{i + 1}</td>
-                            <td className="border border-black p-2">
-                              <span className="font-bold">{st.name}</span>
-                              <span className="block text-[10px] text-gray-500 font-mono">{st.nisn}</span>
-                            </td>
-                            <td className="border border-black p-2 text-center font-semibold">{st.className}</td>
-                            <td className="border border-black p-2 text-center font-bold">Meja #{seatNum}</td>
-                            <td className="border border-black p-2 h-10 w-22">
-                              {i % 2 === 0 ? <span className="text-[10px]">{i + 1}. .........</span> : null}
-                            </td>
-                            <td className="border border-black p-2 h-10 w-22">
-                              {i % 2 !== 0 ? <span className="text-[10px]">{i + 1}. .........</span> : null}
-                            </td>
-                          </tr>
-                        );
-                      }) || (
-                        <tr>
-                          <td colSpan={6} className="border border-black p-4 text-center text-gray-500">
-                            Tidak ada peserta pada ruangan ini.
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
+                          <div className="flex items-start gap-3">
+                            <div className="w-16 h-20 rounded border border-gray-400 bg-gray-100 overflow-hidden shrink-0 flex items-center justify-center text-[10px] text-gray-400 font-semibold">
+                              {photoUrl ? (
+                                <img
+                                  src={photoUrl}
+                                  alt={student.name}
+                                  className="w-full h-full object-cover object-top"
+                                />
+                              ) : (
+                                <span>3×4</span>
+                              )}
+                            </div>
+                            <div className="flex-1 min-w-0 text-[11px] space-y-1">
+                              <div>
+                                <span className="text-gray-500">Nama:</span>{' '}
+                                <strong className="text-black uppercase">{student.name}</strong>
+                              </div>
+                              <div>
+                                <span className="text-gray-500">Kelas:</span>{' '}
+                                <strong className="text-black">{student.className}</strong>
+                                {' • '}
+                                <span className="text-gray-500">Meja:</span>{' '}
+                                <strong className="text-black">#{String(seatNum).padStart(2, '0')}</strong>
+                              </div>
+                              <div>
+                                <span className="text-gray-500">Ruang:</span>{' '}
+                                <strong className="text-black">{room.name}</strong>
+                              </div>
+                              <div className="pt-1 mt-1 border-t border-dashed border-gray-300 grid grid-cols-2 gap-1.5">
+                                <div className="bg-slate-100 px-2 py-1 rounded border border-slate-300">
+                                  <div className="text-[8px] uppercase text-gray-500 font-bold">No. Peserta</div>
+                                  <div className="font-mono font-black text-xs text-black">
+                                    {cred?.participantNumber || 'BELUM TERBIT'}
+                                  </div>
+                                </div>
+                                <div className="bg-slate-100 px-2 py-1 rounded border border-slate-300">
+                                  <div className="text-[8px] uppercase text-gray-500 font-bold">Password CBT</div>
+                                  <div className="font-mono font-black text-xs text-blue-900">
+                                    {cred?.examPassword || '------'}
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
 
-                  <div className="mb-6 border border-black p-3 text-xs">
-                    <p className="font-bold mb-1">Catatan Pelaksanaan Ujian (Kejadian Penting):</p>
-                    <p className="text-gray-400 italic">.....................................................................................................................................................................................</p>
-                  </div>
-
-                  <div className="flex justify-between text-xs pt-4">
-                    <div className="text-center">
-                      <p className="mb-14">Panitia Pelaksana Ujian</p>
-                      <p className="font-bold underline">( _________________________ )</p>
-                    </div>
-                    <div className="text-center">
-                      <p className="mb-14">Pengawas Ruang</p>
-                      <p className="font-bold underline">{schedule.supervisorName}</p>
-                    </div>
+                          <div className="flex items-center justify-between text-[9px] text-gray-600 pt-1 border-t border-gray-200">
+                            <span>Portal Ujian: /ujian • Token diberikan Pengawas Ruang</span>
+                            <span className="font-bold text-black">Panitia Ujian</span>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               );
             })
           )
         )}
+
+        {/* 6. KARTU TUGAS PENGAWAS / PROKTOR RUANG */}
+        {docType === 'kartu_proktor' && (() => {
+          const bySupervisor = new Map<string, { name: string; rows: ExamSchedule[] }>();
+          for (const sc of filteredSchedules) {
+            const key = sc.supervisorId || sc.supervisorName || 'Pengawas';
+            if (!bySupervisor.has(key)) {
+              bySupervisor.set(key, { name: sc.supervisorName || 'Pengawas Ruang', rows: [] });
+            }
+            bySupervisor.get(key)!.rows.push(sc);
+          }
+          const supervisors = Array.from(bySupervisor.values());
+          if (supervisors.length === 0) {
+            return (
+              <p className="text-center text-gray-500 py-12">
+                Belum ada Jadwal &amp; Pengawas Ruang yang cocok dengan filter ruangan.
+              </p>
+            );
+          }
+          return (
+            <div className="print-page w-full max-w-4xl mx-auto bg-white p-6 border border-gray-300 rounded-xl shadow-xs print:border-none print:shadow-none print:p-0">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {supervisors.map((sup, idx) => (
+                  <div
+                    key={idx}
+                    className="border-2 border-black rounded-xl p-4 bg-white break-inside-avoid space-y-2.5"
+                  >
+                    <div className="flex items-center gap-2 border-b border-black pb-2">
+                      <img
+                        src={letterhead.logoUrl || '/logo.png'}
+                        alt="Logo"
+                        className="w-8 h-8 object-contain shrink-0"
+                      />
+                      <div className="leading-tight min-w-0">
+                        <div className="text-[11px] font-black uppercase text-black truncate">
+                          {letterhead.schoolName || schoolNameDisplay}
+                        </div>
+                        <div className="text-[10px] font-bold text-indigo-900 uppercase">
+                          KARTU TUGAS PENGAWAS / PROKTOR CBT
+                        </div>
+                        <div className="text-[9px] text-gray-600">{periodLabel}</div>
+                      </div>
+                    </div>
+
+                    <div className="text-xs">
+                      <span className="text-gray-500">Nama Pengawas:</span>{' '}
+                      <strong className="text-sm text-black uppercase">{sup.name}</strong>
+                    </div>
+
+                    <table className="w-full border-collapse border border-black text-[10px]">
+                      <thead>
+                        <tr className="bg-gray-100">
+                          <th className="border border-black p-1 text-left">Tanggal &amp; Jam</th>
+                          <th className="border border-black p-1 text-left">Ruang</th>
+                          <th className="border border-black p-1 text-left">Mapel</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {sup.rows.map((r, rIdx) => (
+                          <tr key={r.id || rIdx}>
+                            <td className="border border-black p-1">
+                              {r.date} ({r.startTime}–{r.endTime})
+                            </td>
+                            <td className="border border-black p-1 font-bold">{r.roomName}</td>
+                            <td className="border border-black p-1">{r.subject}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+
+                    <p className="text-[9px] text-gray-600 pt-1">
+                      Gunakan akun Guru EduOS Anda untuk membuka Ruang Proktor Live, memutar Token 6-karakter, dan
+                      mereset peserta terkunci pada jadwal tugas di atas.
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Global CSS for Clean Printing */}

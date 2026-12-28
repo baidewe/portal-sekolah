@@ -21,6 +21,15 @@ export function formatSemesterDisplayName(
   return raw;
 }
 
+export interface ProtaChapterTpRange {
+  id: string;
+  code: string;
+  description: string;
+  meetings: number;
+  startMeeting: number;
+  endMeeting: number;
+}
+
 export interface ProtaChapterOption {
   id: string;
   title: string;
@@ -32,6 +41,7 @@ export interface ProtaChapterOption {
   jpPerMeeting?: number;
   cpElement?: string;
   tpSummaries?: string[];
+  tps?: ProtaChapterTpRange[];
 }
 
 /**
@@ -76,6 +86,25 @@ export function extractProtaChapterOptions(
         seen.add(dedupKey);
 
         const tps = Array.isArray(ch?.tps) ? ch.tps : [];
+        let tpCursor = semMeetingCursor[sem];
+        const tpRanges: ProtaChapterTpRange[] = [];
+        for (let tIdx = 0; tIdx < tps.length; tIdx++) {
+          const tp = tps[tIdx];
+          const tpMeetings = Math.max(1, Number(tp?.meetings || 1));
+          const tpStart = tpCursor;
+          const tpEnd = tpStart + tpMeetings - 1;
+          tpCursor = tpEnd + 1;
+          const desc = String(tp?.description || tp?.tp || '').trim();
+          if (!desc) continue;
+          tpRanges.push({
+            id: String(tp?.id || `${ch?.id || title}_tp_${tIdx + 1}`),
+            code: String(tp?.code || '').trim(),
+            description: desc,
+            meetings: tpMeetings,
+            startMeeting: tpStart,
+            endMeeting: tpEnd,
+          });
+        }
         const meetings = Math.max(
           1,
           tps.reduce((sum: number, tp: any) => sum + Math.max(1, Number(tp?.meetings || 1)), 0)
@@ -101,9 +130,8 @@ export function extractProtaChapterOptions(
           endMeeting,
           jpPerMeeting,
           cpElement: ch?.cpElement ? String(ch.cpElement) : undefined,
-          tpSummaries: tps
-            .map((tp: any) => String(tp?.description || tp?.tp || '').trim())
-            .filter(Boolean),
+          tpSummaries: tpRanges.map((t) => (t.code ? `${t.code}: ${t.description}` : t.description)),
+          tps: tpRanges,
         });
       }
     } else if (legacyList.length > 0) {

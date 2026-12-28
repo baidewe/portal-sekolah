@@ -120,7 +120,17 @@ export default function PiketPanel({ profile, frozen }: any) {
   };
 
   const setStudentStatus = (id: string, newStatus: string) => {
-    setStudents(students.map(s => s.uid === id ? { ...s, status: newStatus } : s));
+    setStudents(
+      students.map((s) =>
+        s.uid === id
+          ? { ...s, status: newStatus, dispNote: newStatus === 'D' ? s.dispNote || 'Tugas OSIS / Sekolah' : '' }
+          : s
+      )
+    );
+  };
+
+  const setStudentDispNote = (id: string, dispNote: string) => {
+    setStudents((prev) => prev.map((s) => (s.uid === id ? { ...s, dispNote } : s)));
   };
 
   const handleSubmit = async () => {
@@ -133,27 +143,18 @@ export default function PiketPanel({ profile, frozen }: any) {
     setStatus('idle');
     try {
       const hadirCount = students.filter(s => s.status === 'H').length;
+      const dispensasiCount = students.filter(s => s.status === 'D').length;
       const terlambatCount = students.filter(s => s.status === 'T').length;
       const sakitCount = students.filter(s => s.status === 'S').length;
       const izinCount = students.filter(s => s.status === 'I').length;
       const alfaCount = students.filter(s => s.status === 'A').length;
-
-      const calculatePoints = (status: string) => {
-        switch (status) {
-          case 'H': return 4;
-          case 'T': return 3;
-          case 'S': return 2;
-          case 'I': return 1;
-          case 'A': return 0;
-          default: return 0;
-        }
-      };
 
       const todayStr = new Date().toISOString().split('T')[0];
       const perStudentRecords = students.map(s => ({
         uid: s.uid,
         name: s.name || 'Siswa',
         status: s.status || 'H',
+        ...(s.status === 'D' ? { dispNote: String(s.dispNote || 'Tugas Sekolah').trim().slice(0, 180) } : {}),
       }));
 
       const log = {
@@ -172,6 +173,7 @@ export default function PiketPanel({ profile, frozen }: any) {
         students: perStudentRecords,
         attendance: {
           hadir: hadirCount,
+          dispensasi: dispensasiCount,
           terlambat: terlambatCount,
           sakit: sakitCount,
           izin: izinCount,
@@ -179,14 +181,24 @@ export default function PiketPanel({ profile, frozen }: any) {
         }
       };
 
-      const studentsToUpdate = students.map(s => ({
-        uid: s.uid,
-        pointsToAdd: calculatePoints(s.status),
-        points: s.points || 0
-      })).filter(s => s.pointsToAdd > 0);
-
-      const res = await submitPiketAttendanceResult({ log, studentsToUpdate });
+      const res = await submitPiketAttendanceResult({ log, studentsToUpdate: [] });
       if (res.isFailure) throw new Error(res.getError());
+      const savedPiketLogId = String(res.getValue() || `piket_${Date.now()}`);
+
+      // Sync deterministic discipline points via server ledger (anti-dobel)
+      await fetch('/api/discipline-points/sync-attendance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          tenantId: activeTenant?.id,
+          logId: savedPiketLogId,
+          date: todayStr,
+          subject: subject || 'Kelas Pengganti Piket',
+          className: selectedClass,
+          records: perStudentRecords,
+        }),
+      }).catch(() => null);
 
       // Also mirror into attendance_logs (without double-adding points) so Wali Kelas Heatmap & Monthly WA see it
       await submitStudentAttendanceResult({
@@ -205,7 +217,7 @@ export default function PiketPanel({ profile, frozen }: any) {
           source: 'piket',
           rppCompliance: 'PIKET',
           students: perStudentRecords,
-          stats: { hadir: hadirCount, terlambat: terlambatCount, sakit: sakitCount, izin: izinCount, alfa: alfaCount },
+          stats: { hadir: hadirCount, dispensasi: dispensasiCount, terlambat: terlambatCount, sakit: sakitCount, izin: izinCount, alfa: alfaCount },
         },
         studentsToUpdate: [],
       }).catch(() => null);
@@ -629,24 +641,38 @@ Sistem Administrasi Sekolah 🚀`;
                     <td className="px-4 py-3 font-medium text-gray-900">{student.name}</td>
                     <td className="px-4 py-3 text-gray-500">{student.nis || '-'}</td>
                     <td className="px-4 py-3">
-                      <div className="flex space-x-1">
-                        {[
-                          { id: 'H', label: 'H', color: 'bg-green-100 text-green-700 hover:bg-green-200 border-green-200' },
-                          { id: 'T', label: 'T', color: 'bg-yellow-100 text-yellow-700 hover:bg-yellow-200 border-yellow-200' },
-                          { id: 'I', label: 'I', color: 'bg-blue-100 text-blue-700 hover:bg-blue-200 border-blue-200' },
-                          { id: 'S', label: 'S', color: 'bg-purple-100 text-purple-700 hover:bg-purple-200 border-purple-200' },
-                          { id: 'A', label: 'A', color: 'bg-red-100 text-red-700 hover:bg-red-200 border-red-200' },
-                        ].map((s) => (
-                          <button
-                            key={s.id}
-                            onClick={() => setStudentStatus(student.uid, s.id)}
-                            className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs border transition-all ${
-                              student.status === s.id ? s.color + ' ring-2 ring-offset-1 ring-opacity-50 ring-' + s.color.split('-')[1] : 'bg-gray-50 text-gray-400 border-gray-200 hover:bg-gray-100'
-                            }`}
-                          >
-                            {s.label}
-                          </button>
-                        ))}
+                      <div className="space-y-1.5">
+                        <div className="flex space-x-1">
+                          {[
+                            { id: 'H', label: 'H', title: 'Hadir (+4 Poin)', active: 'bg-green-100 text-green-700 border-green-300 ring-2 ring-green-400/60' },
+                            { id: 'D', label: 'D', title: 'Dispensasi / Tugas Sekolah (+4 Poin)', active: 'bg-teal-100 text-teal-800 border-teal-300 ring-2 ring-teal-400/60' },
+                            { id: 'T', label: 'T', title: 'Terlambat (+2 Poin)', active: 'bg-yellow-100 text-yellow-700 border-yellow-300 ring-2 ring-yellow-400/60' },
+                            { id: 'I', label: 'I', title: 'Izin Pribadi (+1 Poin)', active: 'bg-blue-100 text-blue-700 border-blue-300 ring-2 ring-blue-400/60' },
+                            { id: 'S', label: 'S', title: 'Sakit (+2 Poin)', active: 'bg-purple-100 text-purple-700 border-purple-300 ring-2 ring-purple-400/60' },
+                            { id: 'A', label: 'A', title: 'Alfa (0 Poin)', active: 'bg-red-100 text-red-700 border-red-300 ring-2 ring-red-400/60' },
+                          ].map((s) => (
+                            <button
+                              key={s.id}
+                              type="button"
+                              title={s.title}
+                              onClick={() => setStudentStatus(student.uid, s.id)}
+                              className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs border transition-all ${
+                                student.status === s.id ? s.active : 'bg-gray-50 text-gray-400 border-gray-200 hover:bg-gray-100'
+                              }`}
+                            >
+                              {s.label}
+                            </button>
+                          ))}
+                        </div>
+                        {student.status === 'D' && (
+                          <input
+                            type="text"
+                            value={student.dispNote || ''}
+                            onChange={(e) => setStudentDispNote(student.uid, e.target.value)}
+                            placeholder="Alasan dispensasi (OSIS / Lomba / Panitia)..."
+                            className="w-56 text-[11px] px-2 py-1 rounded border border-teal-300 bg-teal-50/70 text-teal-950 outline-none focus:border-teal-500"
+                          />
+                        )}
                       </div>
                     </td>
                   </tr>

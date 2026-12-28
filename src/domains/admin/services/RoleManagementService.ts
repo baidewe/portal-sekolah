@@ -6,11 +6,16 @@ import { UserRole } from '../../../contexts/AuthContext';
 import { admissionAuditService } from '../../admission/services/AdmissionAuditService';
 import { virtualDatabase } from '../../../foundation/sandbox/VirtualDatabase';
 import { PLATFORM_ROLE_KEYS } from '../../../foundation/security/platformRoles';
+import {
+  normalizeRoleList,
+  validatePrincipalRoleMutation,
+} from '../../../foundation/security/executiveRbac';
 
 export const ASSIGNABLE_SCHOOL_ROLES: Exclude<UserRole, null>[] = [
   'super_admin',
   'admin',
   'curriculum',
+  'exam_committee',
   'tu',
   'bendahara',
   'admission_staff',
@@ -26,6 +31,7 @@ const ROLE_LABELS_ID: Record<string, string> = {
   super_admin: 'Admin Sekolah',
   admin: 'Kepala Sekolah',
   curriculum: 'Waka Kurikulum',
+  exam_committee: 'Panitia / Operator Ujian',
   tu: 'Tata Usaha',
   bendahara: 'Bendahara',
   admission_staff: 'Panitia PPDB',
@@ -194,6 +200,31 @@ export class RoleManagementService {
     const finalAdditionalRoles = [...existingPlatformExtras, ...cleanSchoolExtras];
     const nextHasSuperAdmin = primaryRole === 'super_admin' || cleanSchoolExtras.includes('super_admin');
 
+    // Enterprise Separation of Duties: block pure Admin Sekolah from self-promoting to Kepala Sekolah
+    let actorDoc: any = null;
+    if (virtualDatabase.isActive()) {
+      actorDoc = await virtualDatabase.getDoc('users', actorId);
+    } else {
+      const actorSnap = await getDoc(doc(db, 'users', actorId));
+      actorDoc = actorSnap.exists() ? actorSnap.data() : null;
+    }
+    const actorRoles = normalizeRoleList(actorDoc?.role, actorDoc?.additionalRoles);
+    const prevTargetRoles = normalizeRoleList(userData.role, userData.additionalRoles);
+    const nextTargetRoles = normalizeRoleList(primaryRole, finalAdditionalRoles);
+    const ksCheck = validatePrincipalRoleMutation({
+      actorUid: actorId,
+      actorRoles,
+      targetUid: targetUserId,
+      prevTargetRoles,
+      nextTargetRoles,
+    });
+    if (!ksCheck.allowed) {
+      return fail(
+        ksCheck.error ||
+          'Akses ditolak (Pemisahan Wewenang): Admin Sekolah tidak dapat mengangkat diri sendiri menjadi Kepala Sekolah.'
+      );
+    }
+
     // Anti-self-lockout
     if (actorId === targetUserId) {
       if (!nextHasSuperAdmin) {
@@ -257,9 +288,15 @@ export class RoleManagementService {
       tenantId: tenantId || userData.tenantId,
       actorId,
       actorEmail,
-      action: status !== (userData.status || 'active') ? 'USER_ACCESS_AND_STATUS_UPDATED' : 'USER_ROLE_UPDATED',
+      action: ksCheck.principalGranted
+        ? 'PRINCIPAL_ROLE_ASSIGNED'
+        : ksCheck.principalRevoked
+          ? 'PRINCIPAL_ROLE_REVOKED'
+          : status !== (userData.status || 'active')
+            ? 'USER_ACCESS_AND_STATUS_UPDATED'
+            : 'USER_ROLE_UPDATED',
       detail: `${targetName}: Peran Utama ${prevPrimaryLabel} → ${nextPrimaryLabel} | Rangkap: ${extrasLabel} | Status: ${
-        status === 'suspended' ? 'Nonaktif' : 'Aktif'
+        status === 'suspended' ? 'Nonaktif' : status === 'graduated' ? 'Lulus (Alumni)' : 'Aktif'
       }`,
     });
 
@@ -298,6 +335,24 @@ export class RoleManagementService {
     let additionalRoles = Array.isArray(userData.additionalRoles) ? [...userData.additionalRoles] : [];
     if (userData.role === role || additionalRoles.includes(role)) {
       return ok(undefined);
+    }
+
+    let actorDoc: any = null;
+    if (virtualDatabase.isActive()) {
+      actorDoc = await virtualDatabase.getDoc('users', actorId);
+    } else {
+      const actorSnap = await getDoc(doc(db, 'users', actorId));
+      actorDoc = actorSnap.exists() ? actorSnap.data() : null;
+    }
+    const ksCheck = validatePrincipalRoleMutation({
+      actorUid: actorId,
+      actorRoles: normalizeRoleList(actorDoc?.role, actorDoc?.additionalRoles),
+      targetUid: targetUserId,
+      prevTargetRoles: normalizeRoleList(userData.role, additionalRoles),
+      nextTargetRoles: normalizeRoleList(userData.role, [...additionalRoles, role]),
+    });
+    if (!ksCheck.allowed) {
+      return fail(ksCheck.error || 'Akses ditolak (Pemisahan Wewenang).');
     }
 
     additionalRoles = [...additionalRoles, role];
