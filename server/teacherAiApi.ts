@@ -33,6 +33,7 @@ import {
   buildSyncedLkpdPrompt,
   validateAndNormalizeStructuredLkpd,
 } from './lkpdSkillEngine';
+import { validateRppInnovation } from '../src/domains/academic/rppInnovationUtils';
 import { buildPpa2025ProtaPromesRuleBlock } from './ppa2025RuleBase';
 import {
   sanitizeAndShuffleQualitativePool,
@@ -636,6 +637,7 @@ Gunakan Bahasa Indonesia baku sesuai EYD V yang rapi, terstruktur, akurat secara
       linkedPromesCpElement,
       teacherNotes,
       teacherNameOverride,
+      pedagogicalInnovation,
     } = body || {};
 
     if (!subject || !topic) {
@@ -643,6 +645,20 @@ Gunakan Bahasa Indonesia baku sesuai EYD V yang rapi, terstruktur, akurat secara
         ok: false as const,
         status: 400,
         error: 'Mata pelajaran dan topik/materi pokok wajib diisi.',
+      };
+    }
+
+    // Procedural Guardrail: when teacher chooses to innovate (inject or standalone),
+    // concrete learning steps / instructional design MUST be provided!
+    const innovationCheck = validateRppInnovation(pedagogicalInnovation);
+    if (!innovationCheck.valid) {
+      return {
+        ok: false as const,
+        status: 400,
+        code: 'INNOVATION_DESIGN_REQUIRED',
+        error:
+          innovationCheck.error ||
+          'Langkah / desain pembelajaran inovasi guru wajib diisi sebelum menyusun RPP.',
       };
     }
 
@@ -763,6 +779,7 @@ Gunakan Bahasa Indonesia baku sesuai EYD V yang rapi, terstruktur, akurat secara
       linkedPromesJP: linkedPromesJP ? Number(linkedPromesJP) : undefined,
       linkedPromesCpElement: linkedPromesCpElement ? String(linkedPromesCpElement).trim().slice(0, 120) : undefined,
       teacherNotes: teacherNotes ? String(teacherNotes).trim().slice(0, 500) : undefined,
+      pedagogicalInnovation: innovationCheck.normalized,
     };
 
     return {

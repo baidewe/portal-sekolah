@@ -16,8 +16,13 @@ import {
   buildStemFormattingV2Rule,
   resolveSubjectDiscipline,
 } from './ppa2025RuleBase';
+import {
+  buildRppInnovationPromptBlock,
+  formatRppModelWithInnovationLabel,
+  type RppPedagogicalInnovation,
+} from '../src/domains/academic/rppInnovationUtils';
 
-export type { PedagogicalModelId, SubjectDisciplineProfile };
+export type { PedagogicalModelId, SubjectDisciplineProfile, RppPedagogicalInnovation };
 export { PPA2025_PEDAGOGICAL_MODELS, resolveSubjectDiscipline };
 
 /**
@@ -442,6 +447,7 @@ export interface StructuredRppDocument {
   format: RppFormatMode;
   pedagogicalStyle?: PedagogicalStyleId;
   pedagogicalModelId?: PedagogicalModelId;
+  pedagogicalInnovation?: RppPedagogicalInnovation;
   phaseCalibration?: PhaseCalibrationProfile;
   identitas: {
     satuanPendidikan: string;
@@ -671,6 +677,7 @@ export interface BuildRppPromptInput {
   linkedPromesJP?: number;
   linkedPromesCpElement?: string;
   teacherNotes?: string;
+  pedagogicalInnovation?: RppPedagogicalInnovation;
 }
 
 /**
@@ -796,7 +803,16 @@ export function buildRppSkillPrompt(input: BuildRppPromptInput): string {
   const phaseCal = resolvePhaseCalibration(input.phase);
   const discipline = resolveSubjectDiscipline(input.subject);
   const modelMeta = PEDAGOGICAL_MODEL_SKILLS[input.pedagogicalModel] || PEDAGOGICAL_MODEL_SKILLS.pbl;
-  const modelStageMapping = buildModelStageMappingBlock(input.pedagogicalModel, 'rpp');
+  const activeInnovation =
+    input.pedagogicalInnovation && input.pedagogicalInnovation.mode !== 'none'
+      ? input.pedagogicalInnovation
+      : undefined;
+  const effectiveModelLabel = formatRppModelWithInnovationLabel(modelMeta.label, activeInnovation);
+  const modelStageMapping =
+    activeInnovation?.mode === 'standalone'
+      ? ''
+      : buildModelStageMappingBlock(input.pedagogicalModel, 'rpp');
+  const innovationPromptBlock = buildRppInnovationPromptBlock(activeInnovation, modelMeta.label, 'rpp');
   const facilityGuide = CLASSROOM_FACILITY_GUIDES[input.classroomMode] || CLASSROOM_FACILITY_GUIDES.proyektor_digital;
   const scienceRule = buildScienceNotationRule(input.subject);
 
@@ -948,7 +964,7 @@ ${input.teacherNotes ? `- Catatan Khusus Guru: "${input.teacherNotes}"` : ''}
 SKILL PEDAGOGIS YANG DIPILIH:
 - Gaya RPP: ${PEDAGOGICAL_STYLE_LABELS[style]}
 - ${formatGuide}
-- Model Pembelajaran: ${modelMeta.label}. ${modelMeta.syntaxGuide}
+- Model Pembelajaran: ${effectiveModelLabel}.${activeInnovation?.mode === 'standalone' ? ' (Ikuti rancangan langkah/desain inovasi mandiri guru di bawah sebagai sintaks utama!)' : ` ${modelMeta.syntaxGuide}`}
 - Kondisi Sarana Kelas: ${facilityGuide}
 - Diferensiasi: ${
     input.differentiationMode === 'heterogen_3_level'
@@ -957,7 +973,7 @@ SKILL PEDAGOGIS YANG DIPILIH:
   }
 - Prinsip Backward Design (PPA hal. 32–33): Pastikan Tujuan Pembelajaran, Bukti Asesmen (Rubrik KKTP 4 skala: ${KKTP_RUBRIC_CRITERIA.join(', ')}), dan Aktivitas Belajar saling selaras 100%.
 - Dimensi Profil Lulusan (pilih 2–4 paling relevan PERSIS dari daftar 8 resmi): ${EIGHT_GRADUATE_PROFILE_DIMENSIONS.join('; ')}.
-
+${innovationPromptBlock}
 ${PPA2025_OFFICIAL_CORE_RULES}
 ${gasingBblDlBlueprint}
 ${INDONESIAN_EYD_GRAMMAR_RULE}${scienceRule}
@@ -1234,6 +1250,11 @@ export function validateAndNormalizeStructuredRpp(
   const style: PedagogicalStyleId = meta.pedagogicalStyle || 'gasing_bbl_dl';
   const phaseCal = resolvePhaseCalibration(meta.phase);
   const modelMeta = PEDAGOGICAL_MODEL_SKILLS[meta.pedagogicalModel] || PEDAGOGICAL_MODEL_SKILLS.pbl;
+  const activeInnovation =
+    meta.pedagogicalInnovation && meta.pedagogicalInnovation.mode !== 'none'
+      ? meta.pedagogicalInnovation
+      : undefined;
+  const effectiveModelLabel = formatRppModelWithInnovationLabel(modelMeta.label, activeInnovation);
 
   // Enforce official 8 DPL subset
   const rawDpl = Array.isArray(sanitizedRaw?.identifikasi?.dimensiProfilLulusan)
@@ -1304,6 +1325,7 @@ export function validateAndNormalizeStructuredRpp(
     format: meta.format,
     pedagogicalStyle: style,
     pedagogicalModelId: meta.pedagogicalModel,
+    ...(activeInnovation ? { pedagogicalInnovation: activeInnovation } : {}),
     phaseCalibration: style === 'gasing_bbl_dl' ? phaseCal : undefined,
     identitas: {
       satuanPendidikan: meta.schoolName,
@@ -1331,7 +1353,7 @@ export function validateAndNormalizeStructuredRpp(
       jpCount: totalJp,
       namaGuru: meta.teacherName,
       kepalaSekolah: meta.principalName,
-      modelPembelajaranLabel: modelMeta.label,
+      modelPembelajaranLabel: effectiveModelLabel,
     },
     identifikasi: {
       kesiapanMurid: String(
@@ -1368,7 +1390,7 @@ export function validateAndNormalizeStructuredRpp(
         : [`Mengapa pemahaman tentang ${meta.topic} penting dalam kehidupan sehari-hari kita?`],
       praktikPedagogis: String(
         sanitizedRaw?.desainPembelajaran?.praktikPedagogis ||
-          `Penerapan model ${modelMeta.label} terintegrasi prinsip Pembelajaran Mendalam (berkesadaran, bermakna, dan menggembirakan).`
+          `Penerapan model ${effectiveModelLabel} terintegrasi prinsip Pembelajaran Mendalam (berkesadaran, bermakna, dan menggembirakan).`
       ),
       kemitraanPembelajaran: String(
         sanitizedRaw?.desainPembelajaran?.kemitraanPembelajaran ||
@@ -1481,6 +1503,14 @@ export function validateAndNormalizeStructuredRpp(
       passed: formulaIssues.length === 0,
       note: formulaIssues.length > 0 ? formulaIssues[0] : 'Bebas galat notasi',
     },
+    ...(activeInnovation
+      ? [
+          {
+            label: `Inovasi Pembelajaran Guru (${activeInnovation.mode === 'standalone' ? 'Mandiri' : 'Injeksi'}: ${activeInnovation.name}) terintegrasi sesuai langkah desain guru`,
+            passed: Boolean(activeInnovation.designSteps && activeInnovation.designSteps.trim().length >= 25),
+          },
+        ]
+      : []),
   ];
 
   return cleanDoc;

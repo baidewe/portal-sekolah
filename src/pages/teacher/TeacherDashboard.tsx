@@ -62,6 +62,15 @@ import {
   type TeacherDocRecord,
   type TeacherDocSourceType,
 } from '../../domains/academic/teacherDocArchiveUtils';
+import {
+  INNOVATION_INJECT_QUICK_NAMES,
+  INNOVATION_STANDALONE_QUICK_NAMES,
+  MIN_INNOVATION_DESIGN_STEPS_LENGTH,
+  RPP_INNOVATION_TARGET_STAGE_LABELS,
+  validateRppInnovation,
+  type RppInnovationMode,
+  type RppInnovationTargetStage,
+} from '../../domains/academic/rppInnovationUtils';
 import { usePeriod } from '../../contexts/PeriodContext';
 import { useVirtualMode } from '../../contexts/VirtualModeContext';
 import SchoolNotReadyBanner from '../../components/onboarding/SchoolNotReadyBanner';
@@ -1931,6 +1940,11 @@ function MateriPanel({ profile, frozen }: any) {
   const [rppJpCount, setRppJpCount] = useState<number>(2);
   const [rppSelectedTp, setRppSelectedTp] = useState<string>('');
   const [rppTeacherNotes, setRppTeacherNotes] = useState<string>('');
+  const [rppInnovationMode, setRppInnovationMode] = useState<RppInnovationMode>('none');
+  const [rppInnovationName, setRppInnovationName] = useState<string>('');
+  const [rppInnovationTargetStage, setRppInnovationTargetStage] = useState<RppInnovationTargetStage>('ALL');
+  const [rppInnovationDesignSteps, setRppInnovationDesignSteps] = useState<string>('');
+  const [rppInnovationMedia, setRppInnovationMedia] = useState<string>('');
   const [structuredRpp, setStructuredRpp] = useState<StructuredRppDocumentClient | null>(null);
   const [structuredRppModel, setStructuredRppModel] = useState<string>('');
   const [showRppModal, setShowRppModal] = useState(false);
@@ -1951,6 +1965,26 @@ function MateriPanel({ profile, frozen }: any) {
   const [hybridSourceDocId, setHybridSourceDocId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const rppInnovationValidation = useMemo(
+    () =>
+      validateRppInnovation({
+        mode: rppInnovationMode,
+        name: rppInnovationName,
+        targetStage: rppInnovationTargetStage,
+        designSteps: rppInnovationDesignSteps,
+        mediaOrOutput: rppInnovationMedia,
+      }),
+    [
+      rppInnovationMode,
+      rppInnovationName,
+      rppInnovationTargetStage,
+      rppInnovationDesignSteps,
+      rppInnovationMedia,
+    ]
+  );
+  const isRppInnovationBlocked =
+    rppInnovationMode !== 'none' && !rppInnovationValidation.valid;
 
   const buildCurrentRppPayload = () => {
     const tpLines = rppSelectedTp
@@ -1983,6 +2017,7 @@ function MateriPanel({ profile, frozen }: any) {
       linkedPromesJP: selectedPromesChapter?.targetJP,
       linkedPromesCpElement: selectedPromesChapter?.cpElement,
       teacherNotes: rppTeacherNotes.trim() || undefined,
+      pedagogicalInnovation: rppInnovationValidation.normalized,
       teacherNameOverride: profile?.name || profile?.displayName || undefined,
     };
   };
@@ -1990,6 +2025,13 @@ function MateriPanel({ profile, frozen }: any) {
   const handleOpenHybridRpp = async () => {
     if (!selectedClass || !selectedSubject || !judul.trim()) {
       setAiDraftError('Pilih Kelas, Mata Pelajaran penugasan Anda, dan isi Judul Topik terlebih dahulu.');
+      return;
+    }
+    if (isRppInnovationBlocked) {
+      setAiDraftError(
+        rppInnovationValidation.error ||
+          'Lengkapi nama inovasi dan langkah/desain pembelajaran terlebih dahulu.'
+      );
       return;
     }
     setAiDraftError('');
@@ -2127,6 +2169,13 @@ function MateriPanel({ profile, frozen }: any) {
       setAiDraftError('Pilih Kelas, Mata Pelajaran penugasan Anda, dan isi Judul Topik terlebih dahulu.');
       return;
     }
+    if (isRppInnovationBlocked) {
+      setAiDraftError(
+        rppInnovationValidation.error ||
+          'Lengkapi nama inovasi dan langkah/desain pembelajaran terlebih dahulu.'
+      );
+      return;
+    }
     setAiDraftLoading(true);
     setAiDraftError('');
     setAiDraftGrounding(null);
@@ -2227,6 +2276,7 @@ function MateriPanel({ profile, frozen }: any) {
         linkedPromesTitle: selectedPromesChapter?.title,
         linkedPromesJP: selectedPromesChapter?.targetJP,
         teacherNotes: rppTeacherNotes.trim() || undefined,
+        pedagogicalInnovation: rppInnovationValidation.normalized,
         modelUsed: structuredRppModel || undefined,
       };
 
@@ -2693,6 +2743,7 @@ function MateriPanel({ profile, frozen }: any) {
               linkedPromesTitle: selectedPromesChapter?.title,
               linkedPromesJP: selectedPromesChapter?.targetJP,
               teacherNotes: rppTeacherNotes.trim() || undefined,
+              pedagogicalInnovation: rppInnovationValidation.normalized,
               modelUsed: structuredRppModel || undefined,
             }
           : existingDoc?.aiSetup;
@@ -2771,6 +2822,11 @@ function MateriPanel({ profile, frozen }: any) {
     setSelectedPromesChapter(null);
     setRppSelectedTp('');
     setRppTpManualOverride(false);
+    setRppInnovationMode('none');
+    setRppInnovationName('');
+    setRppInnovationTargetStage('ALL');
+    setRppInnovationDesignSteps('');
+    setRppInnovationMedia('');
     setAiDraftGrounding(null);
     setReusingFromDoc(null);
     setPendingDocSourceType(null);
@@ -2800,6 +2856,20 @@ function MateriPanel({ profile, frozen }: any) {
       setRppJpCount(docItem.aiSetup.jpCount || 2);
       setRppSelectedTp(docItem.aiSetup.selectedTp || '');
       setRppTeacherNotes(docItem.aiSetup.teacherNotes || '');
+      const savedInnov = docItem.aiSetup.pedagogicalInnovation;
+      if (savedInnov && savedInnov.mode !== 'none') {
+        setRppInnovationMode(savedInnov.mode);
+        setRppInnovationName(savedInnov.name || '');
+        setRppInnovationTargetStage(savedInnov.targetStage || 'ALL');
+        setRppInnovationDesignSteps(savedInnov.designSteps || '');
+        setRppInnovationMedia(savedInnov.mediaOrOutput || '');
+      } else {
+        setRppInnovationMode('none');
+        setRppInnovationName('');
+        setRppInnovationTargetStage('ALL');
+        setRppInnovationDesignSteps('');
+        setRppInnovationMedia('');
+      }
     }
     if (docItem.structuredRpp) {
       setStructuredRpp(docItem.structuredRpp as StructuredRppDocumentClient);
@@ -2854,6 +2924,20 @@ function MateriPanel({ profile, frozen }: any) {
       setRppJpCount(docItem.aiSetup.jpCount || 2);
       setRppSelectedTp(docItem.aiSetup.selectedTp || '');
       setRppTeacherNotes(docItem.aiSetup.teacherNotes || '');
+      const savedInnov = docItem.aiSetup.pedagogicalInnovation;
+      if (savedInnov && savedInnov.mode !== 'none') {
+        setRppInnovationMode(savedInnov.mode);
+        setRppInnovationName(savedInnov.name || '');
+        setRppInnovationTargetStage(savedInnov.targetStage || 'ALL');
+        setRppInnovationDesignSteps(savedInnov.designSteps || '');
+        setRppInnovationMedia(savedInnov.mediaOrOutput || '');
+      } else {
+        setRppInnovationMode('none');
+        setRppInnovationName('');
+        setRppInnovationTargetStage('ALL');
+        setRppInnovationDesignSteps('');
+        setRppInnovationMedia('');
+      }
     }
 
     setShowForm(true);
@@ -3188,9 +3272,13 @@ function MateriPanel({ profile, frozen }: any) {
                     <button
                       type="button"
                       onClick={() => void handleOpenHybridRpp()}
-                      disabled={aiDraftLoading}
-                      title="Gunakan akun Gemini belajar.id Anda (salin prompt standar sekolah lalu tempel hasil JSON — Rp 0 kuota API sekolah)"
-                      className="inline-flex items-center gap-1.5 text-xs font-bold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-300 px-3 py-1.5 rounded-lg disabled:opacity-50"
+                      disabled={aiDraftLoading || isRppInnovationBlocked}
+                      title={
+                        isRppInnovationBlocked
+                          ? rppInnovationValidation.error || 'Lengkapi langkah desain inovasi pembelajaran terlebih dahulu.'
+                          : 'Gunakan akun Gemini belajar.id Anda (salin prompt standar sekolah lalu tempel hasil JSON — Rp 0 kuota API sekolah)'
+                      }
+                      className="inline-flex items-center gap-1.5 text-xs font-bold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-300 px-3 py-1.5 rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
                       Mode Gemini belajar.id
@@ -3198,8 +3286,13 @@ function MateriPanel({ profile, frozen }: any) {
                     <button
                       type="button"
                       onClick={handleGenerateStructuredRpp}
-                      disabled={aiDraftLoading}
-                      className="inline-flex items-center gap-1.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 px-3 py-1.5 rounded-lg disabled:opacity-50 shadow-2xs"
+                      disabled={aiDraftLoading || isRppInnovationBlocked}
+                      title={
+                        isRppInnovationBlocked
+                          ? rppInnovationValidation.error || 'Lengkapi langkah desain inovasi pembelajaran terlebih dahulu.'
+                          : undefined
+                      }
+                      className="inline-flex items-center gap-1.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 px-3 py-1.5 rounded-lg disabled:opacity-50 disabled:cursor-not-allowed shadow-2xs"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
                       {aiDraftLoading ? 'Menyusun RPP PPA 2025...' : 'Buat RPP Pembelajaran Mendalam (AI Skill)'}
@@ -3274,11 +3367,14 @@ function MateriPanel({ profile, frozen }: any) {
                     </select>
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-600 mb-1">Model Pembelajaran</label>
+                    <label className="block font-semibold text-slate-600 mb-1">
+                      Model Pembelajaran {rppInnovationMode === 'standalone' ? '(Diganti Inovasi)' : ''}
+                    </label>
                     <select
                       value={rppModel}
+                      disabled={rppInnovationMode === 'standalone'}
                       onChange={(e) => setRppModel(e.target.value as any)}
-                      className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
+                      className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white disabled:bg-slate-100 disabled:text-slate-400"
                     >
                       <option value="pbl">Problem-Based Learning (PBL)</option>
                       <option value="pjbl">Project-Based Learning (PjBL)</option>
@@ -3423,6 +3519,186 @@ function MateriPanel({ profile, frozen }: any) {
                       className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
                     />
                   </div>
+                </div>
+
+                {/* Panel Inovasi Pembelajaran Guru (Mode Injeksi atau Berdiri Sendiri — Wajib Desain Langkah) */}
+                <div className="pt-2.5 border-t border-slate-200/90 space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-800 flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                      Inovasi Model Pembelajaran Guru (Variasi Injeksi / Model Mandiri)
+                    </span>
+                    <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5">
+                      {(
+                        [
+                          { id: 'none', label: 'Standar PPA' },
+                          { id: 'inject', label: 'Injeksi ke Model Utama' },
+                          { id: 'standalone', label: 'Model Inovasi Mandiri' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setRppInnovationMode(opt.id)}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                            rppInnovationMode === opt.id
+                              ? 'bg-indigo-600 text-white'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {rppInnovationMode !== 'none' && (
+                    <div className="bg-white border border-indigo-200 rounded-xl p-3.5 space-y-3">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] font-medium text-slate-500">Inspirasi nama cepat:</span>
+                        {(rppInnovationMode === 'inject'
+                          ? INNOVATION_INJECT_QUICK_NAMES
+                          : INNOVATION_STANDALONE_QUICK_NAMES
+                        ).map((presetName) => (
+                          <button
+                            key={presetName}
+                            type="button"
+                            onClick={() => setRppInnovationName(presetName)}
+                            className={`px-2 py-0.5 rounded-md border text-[11px] transition-colors ${
+                              rppInnovationName === presetName
+                                ? 'bg-indigo-50 border-indigo-400 text-indigo-800 font-semibold'
+                                : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-indigo-300'
+                            }`}
+                          >
+                            {presetName}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">
+                            Nama {rppInnovationMode === 'inject' ? 'Teknik / Variasi Injeksi' : 'Model Inovasi Mandiri'} *
+                          </label>
+                          <input
+                            type="text"
+                            value={rppInnovationName}
+                            onChange={(e) => setRppInnovationName(e.target.value)}
+                            placeholder={
+                              rppInnovationMode === 'inject'
+                                ? 'Mis. Gallery Walk, Jigsaw, Simulasi Pasar...'
+                                : 'Mis. Design Thinking, Flipped Classroom, Model 4M Lokal...'
+                            }
+                            className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white focus:border-indigo-500 outline-none"
+                          />
+                        </div>
+
+                        {rppInnovationMode === 'inject' ? (
+                          <div>
+                            <label className="block font-semibold text-slate-700 mb-1">
+                              Sisipkan pada Tahap Pembelajaran
+                            </label>
+                            <select
+                              value={rppInnovationTargetStage}
+                              onChange={(e) =>
+                                setRppInnovationTargetStage(e.target.value as RppInnovationTargetStage)
+                              }
+                              className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
+                            >
+                              {(
+                                Object.entries(RPP_INNOVATION_TARGET_STAGE_LABELS) as Array<
+                                  [RppInnovationTargetStage, string]
+                                >
+                              ).map(([code, label]) => (
+                                <option key={code} value={code}>
+                                  {label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        ) : (
+                          <div>
+                            <label className="block font-semibold text-slate-700 mb-1">
+                              Media / Produk Utama Inovasi (Opsional)
+                            </label>
+                            <input
+                              type="text"
+                              value={rppInnovationMedia}
+                              onChange={(e) => setRppInnovationMedia(e.target.value)}
+                              placeholder="Mis. Video pra-kelas 5 menit, purwarupa karton, kartu misi..."
+                              className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      <div>
+                        <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
+                          <label className="block font-semibold text-slate-800">
+                            Langkah / Desain Pembelajaran Inovasi Guru *{' '}
+                            <span className="font-normal text-rose-700">(Wajib diisi)</span>
+                          </label>
+                          <span
+                            className={`text-[11px] font-mono ${
+                              rppInnovationDesignSteps.trim().replace(/\s+/g, ' ').length >=
+                              MIN_INNOVATION_DESIGN_STEPS_LENGTH
+                                ? 'text-emerald-700 font-semibold'
+                                : 'text-amber-700'
+                            }`}
+                          >
+                            {rppInnovationDesignSteps.trim().replace(/\s+/g, ' ').length} / min.{' '}
+                            {MIN_INNOVATION_DESIGN_STEPS_LENGTH} karakter
+                          </span>
+                        </div>
+                        <textarea
+                          rows={3}
+                          value={rppInnovationDesignSteps}
+                          onChange={(e) => setRppInnovationDesignSteps(e.target.value)}
+                          placeholder={
+                            rppInnovationMode === 'inject'
+                              ? 'Tuliskan alur konkret injeksi Anda, misal:\n1. Tiap kelompok menempel hasil penyelidikan di dinding kelas.\n2. 2 anggota berkunjung ke pos lain (5 menit/pos) memberi catatan kritik & pertanyaan.\n3. Kelompok merevisi solusi berdasarkan umpan balik kunjungan.'
+                              : 'Tuliskan urutan sintaks / desain pembelajaran model mandiri Anda, misal:\n1. Empathize: siswa mewawancarai masalah nyata di lingkungan sekitar.\n2. Define: merumuskan akar masalah dalam 1 kalimat.\n3. Ideate & Prototype: merancang solusi kreatif.\n4. Test: uji coba & refleksi umpan balik.'
+                          }
+                          className={`w-full border rounded-lg px-2.5 py-2 bg-white outline-none leading-relaxed ${
+                            isRppInnovationBlocked
+                              ? 'border-amber-400 focus:border-amber-500'
+                              : 'border-emerald-400 focus:border-indigo-500'
+                          }`}
+                        />
+                      </div>
+
+                      {rppInnovationMode === 'inject' && (
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">
+                            Media / Alat Bantu Khusus Inovasi (Opsional)
+                          </label>
+                          <input
+                            type="text"
+                            value={rppInnovationMedia}
+                            onChange={(e) => setRppInnovationMedia(e.target.value)}
+                            placeholder="Mis. Kertas plano, sticky notes 2 warna, kartu peran..."
+                            className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
+                          />
+                        </div>
+                      )}
+
+                      {isRppInnovationBlocked ? (
+                        <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-[11px] flex items-start gap-2">
+                          <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                          <span>{rppInnovationValidation.error}</span>
+                        </div>
+                      ) : (
+                        <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] flex items-start gap-2">
+                          <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                          <span>
+                            Desain inovasi siap! AI akan menerapkan langkah rancangan Anda secara konkret ke{' '}
+                            <strong>RPP</strong> sekaligus menyinkronkan ruang kerjanya ke <strong>LKPD</strong>{' '}
+                            tanpa melanggar aturan PPA 2025 &amp; TP Prota.
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             )}
