@@ -23,6 +23,10 @@ import { createNotificationsRouter } from './server/notificationsApi';
 import { createCbtRouter } from './server/cbtApi';
 import { callTenantAI, sendTenantWhatsApp } from './server/aiGateway';
 import { startMonthlyParentWaScheduler } from './server/parentMonthlyWaJob';
+import {
+  DOC_TYPE_INFIX_OPTIONS,
+  getPermendagri83Catalog,
+} from './src/domains/legal/permendagri83Numbering';
 
 async function startServer() {
   const app = express();
@@ -181,30 +185,59 @@ PENTING: Hanya kembalikan array JSON murni, jangan ada teks pembuka/penutup, jan
 
   app.post('/api/generate-template', async (req, res) => {
     try {
-      const { imageBase64, mimeType, textContent, tenantId } = req.body || {};
+      const { imageBase64, mimeType, textContent, tenantId, jenjang, schoolName } = req.body || {};
 
-      const prompt = `Anda adalah asisten administrasi sekolah ahli. Analisis dokumen surat berikut ini (baik dari teks maupun gambar). 
-Tugas Anda adalah mengubahnya menjadi sebuah template surat re-usable. 
-Ganti semua data spesifik (seperti nama orang, NISN, alamat, tanggal spesifik, nomor telepon, nomor surat, nama kegiatan) dengan variabel placeholder berformat {{nama_variabel}}. 
-Contoh variabel: {{nama_siswa}}, {{tanggal_surat}}, {{nomor_surat}}, dll. Jangan ubah struktur formal surat.
-Format output HARUS berupa JSON object dengan 3 field:
-1. "name": Judul singkat template (misal: "Surat Panggilan Orang Tua")
-2. "description": Deskripsi singkat (misal: "Untuk memanggil orang tua terkait kedisiplinan")
-3. "content": Isi surat lengkap dengan placeholder {{...}}`;
+      const catalog = getPermendagri83Catalog(jenjang, schoolName);
+      const catalogText = catalog
+        .map((c) => `- ${c.code} (${c.title}): ${c.example}`)
+        .join('\n');
+      const infixText = DOC_TYPE_INFIX_OPTIONS.map((o) => `${o.code} (${o.label})`).join(', ');
+
+      const prompt = `Anda adalah asisten Tata Usaha (TU) dan kearsipan sekolah Indonesia yang ahli Tata Naskah Dinas (Permendagri No. 83 Tahun 2022).
+Analisis contoh surat berikut (bisa berupa tangkapan layar, foto surat, PDF, atau teks Word) dan ubah menjadi template surat siap pakai (reusable) untuk EduOS.
+
+ATURAN WAJIB (PENTING AGAR HASIL CETAK PDF TIDAK DOBEL):
+1. EKSTRAK HANYA ISI BADAN SURAT:
+   - Mulai dari salam pembuka / "Dengan hormat," / "Yang bertanda tangan di bawah ini," hingga kalimat penutup dan salam penutup ("Wassalamu'alaikum..." / "Atas perhatiannya kami ucapkan terima kasih.").
+   - DILARANG menyertakan Kop Surat sekolah, baris Nomor/Lampiran/Perihal di bagian atas, baris Tanggal di pojok kanan atas, blok "Kepada Yth. ... Di Tempat", maupun blok tanda tangan "Kepala Sekolah / NIP" di bagian bawah — karena semuanya sudah dicetak OTOMATIS oleh sistem EduOS!
+2. Ganti semua data spesifik (nama siswa/guru, NISN/NIP, kelas, alamat, hari/tanggal kegiatan, pukul, tempat, nama lomba/acara, jumlah dana, alasan, dll.) dengan placeholder berformat {{nama_variabel}} (huruf kecil + underscore, mis. {{nama_siswa}}, {{kelas}}, {{hari_tanggal_kegiatan}}, {{waktu_kegiatan}}, {{tempat_kegiatan}}).
+   - JANGAN membuat placeholder {{nomor_surat}}, {{tanggal_surat}}, {{tujuan}}, atau {{kepala_sekolah}} karena sudah otomatis dari form Surat Keluar.
+3. Pertahankan bahasa formal baku bahasa Indonesia (EYD V) dan kerapian paragraf/daftar poin (misal baris Nama, Kelas, Hari/Tanggal, Tempat).
+4. Pilih 1 kode klasifikasi arsip Permendagri No. 83 Tahun 2022 yang PALING SESUAI dari daftar berikut:
+${catalogText}
+5. Pilih 1 sisipan jenis surat yang paling sesuai dari: ${infixText}.
+
+Format output HARUS berupa JSON object murni (tanpa markdown codefence) dengan 5 field:
+{
+  "name": "Judul singkat template (misal: Surat Panggilan Orang Tua / Surat Keterangan PIP)",
+  "description": "Deskripsi singkat kegunaan template",
+  "classificationCode": "Kode Permendagri 83 yang paling tepat dari daftar di atas (misal: 400.3.8.8)",
+  "docTypeInfix": "Salah satu kode sisipan: SK | SK-KBM | ST | SU | SKET | UND | SE | SP | MOU",
+  "content": "Isi badan surat bersih dengan placeholder {{...}} (tanpa kop surat, tanpa nomor surat, tanpa tanda tangan KS)"
+}`;
 
       const parts: any[] = [{ text: prompt }];
 
       if (imageBase64) {
+        const cleanMime = String(mimeType || 'image/jpeg').trim();
+        const allowedMimes = new Set([
+          'image/jpeg',
+          'image/jpg',
+          'image/png',
+          'image/webp',
+          'application/pdf',
+        ]);
+        const safeMime = allowedMimes.has(cleanMime) ? cleanMime : 'image/jpeg';
         parts.push({
           inlineData: {
             data: imageBase64,
-            mimeType: mimeType || 'image/jpeg',
+            mimeType: safeMime,
           },
         });
       } else if (textContent) {
-        parts.push({ text: `\n\nIsi Dokumen:\n${textContent}` });
+        parts.push({ text: `\n\nIsi Dokumen Contoh:\n${String(textContent).slice(0, 15000)}` });
       } else {
-        return res.status(400).json({ success: false, error: 'Teks atau Gambar harus disertakan.' });
+        return res.status(400).json({ success: false, error: 'Tangkapan layar, foto, PDF, Word, atau teks surat wajib disertakan.' });
       }
 
       const aiRes = await callTenantAI(req, {
@@ -230,11 +263,22 @@ Format output HARUS berupa JSON object dengan 3 field:
       textResult = textResult.replace(/```json/gi, '').replace(/```/g, '').trim();
 
       try {
-        const templateData = JSON.parse(textResult);
+        const raw = JSON.parse(textResult);
+        const validCodes = new Set(catalog.map((c) => c.code));
+        const validInfixes = new Set(DOC_TYPE_INFIX_OPTIONS.map((o) => o.code));
+        const rawCode = String(raw?.classificationCode || '').trim();
+        const rawInfix = String(raw?.docTypeInfix || '').trim().toUpperCase();
+        const templateData = {
+          name: String(raw?.name || '').trim(),
+          description: String(raw?.description || '').trim(),
+          classificationCode: validCodes.has(rawCode) ? rawCode : catalog[0]?.code || '400.3.8',
+          docTypeInfix: validInfixes.has(rawInfix) ? rawInfix : 'SU',
+          content: String(raw?.content || '').trim(),
+        };
         res.json({ success: true, data: templateData, model: aiRes.model });
       } catch {
         console.error('Failed to parse Gemini template output:', textResult);
-        return res.status(500).json({ success: false, error: 'Gagal membuat template' });
+        return res.status(500).json({ success: false, error: 'Gagal memproses hasil AI menjadi template surat.' });
       }
     } catch (error) {
       console.error('Error generating template:', error);

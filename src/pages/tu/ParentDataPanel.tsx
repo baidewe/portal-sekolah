@@ -3,8 +3,10 @@ import { collection, query, where, getDocs } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { Users, Link2, X } from 'lucide-react';
 import { ParentService } from '../../domains/parent/services/ParentService';
+import { useOnboarding } from '../../contexts/OnboardingContext';
 
 export default function ParentDataPanel() {
+  const { syncReadiness } = useOnboarding();
   const [parents, setParents] = useState<any[]>([]);
   const [students, setStudents] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -47,6 +49,7 @@ export default function ParentDataPanel() {
       
       if (res.isSuccess) {
         setLinkMessage({ type: 'success', text: 'Berhasil menghubungkan akun!' });
+        void syncReadiness();
         setTimeout(() => setLinkingParentId(null), 1500);
       } else {
         setLinkMessage({ type: 'error', text: (res as any).getError() || 'Gagal menghubungkan akun.' });
