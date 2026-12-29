@@ -3,7 +3,8 @@ import express from 'express';
 import cookieParser from 'cookie-parser';
 import fs from 'fs';
 import path from 'path';
-import { initDatabase } from './server/db';
+import { initDatabase, getDbPool } from './server/db';
+import type { RowDataPacket } from 'mysql2';
 import { createAuthRouter } from './server/auth';
 import { createFirestoreRouter } from './server/firestoreApi';
 import { createStorageRouter, getUploadsRootDir } from './server/storageApi';
@@ -27,6 +28,7 @@ import {
   DOC_TYPE_INFIX_OPTIONS,
   getPermendagri83Catalog,
 } from './src/domains/legal/permendagri83Numbering';
+import { buildPublicStaffDirectory } from './src/domains/website/publicStaffDirectoryUtils';
 
 async function startServer() {
   const app = express();
@@ -63,6 +65,76 @@ async function startServer() {
   // Health check endpoint
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', database: 'mysql', timestamp: Date.now() });
+  });
+
+  // Public Zero-PII School Staff Directory (double-consent: teacher permission + school CMS curation)
+  app.get('/api/public/school-staff-directory', async (req, res) => {
+    try {
+      const tenantId = String(req.query.tenantId || '').trim();
+      if (!tenantId) {
+        return res.status(400).json({ success: false, error: 'tenantId wajib disertakan.' });
+      }
+      const pool = getDbPool();
+      const [[profileRows], [userRows]] = await Promise.all([
+        pool.query<RowDataPacket[]>(
+          `SELECT data FROM app_documents WHERE collection_path = 'tenant_public_profiles' AND doc_id = ? LIMIT 1`,
+          [tenantId]
+        ),
+        pool.query<RowDataPacket[]>(
+          `SELECT doc_id, data FROM app_documents WHERE collection_path = 'users'`
+        ),
+      ]);
+
+      let sectionEnabled = true;
+      let hiddenStaffUids: string[] = [];
+      let title = 'Pendidik & Tenaga Kependidikan';
+      let subtitle = 'Mengenal jajaran pimpinan, dewan guru, dan staf yang berdedikasi mendampingi peserta didik.';
+
+      if (profileRows.length > 0) {
+        try {
+          const tp = JSON.parse(profileRows[0].data);
+          if (tp?.sectionConfig?.showTeachers === false) {
+            sectionEnabled = false;
+          }
+          if (Array.isArray(tp?.hiddenStaffUids)) {
+            hiddenStaffUids = tp.hiddenStaffUids.map((id: any) => String(id));
+          }
+          if (tp?.staffDirectoryTitle) title = String(tp.staffDirectoryTitle);
+          if (tp?.staffDirectorySubtitle) subtitle = String(tp.staffDirectorySubtitle);
+        } catch {
+          // ignore malformed json
+        }
+      }
+
+      const rawUsers: Array<Record<string, any>> = [];
+      for (const row of userRows) {
+        try {
+          const parsed = JSON.parse(row.data);
+          rawUsers.push({ ...parsed, uid: parsed?.uid || row.doc_id, id: row.doc_id });
+        } catch {
+          // ignore malformed row
+        }
+      }
+
+      const staff = buildPublicStaffDirectory({
+        rawUsers,
+        tenantId,
+        hiddenStaffUids,
+        sectionEnabled,
+      });
+
+      res.setHeader('Cache-Control', 'public, max-age=60');
+      res.json({
+        success: true,
+        enabled: sectionEnabled,
+        title,
+        subtitle,
+        staff,
+      });
+    } catch (error) {
+      console.error('[public/school-staff-directory] Error:', error);
+      res.status(500).json({ success: false, error: 'Gagal memuat direktori pendidik.' });
+    }
   });
 
   // Serve locally uploaded files (persisted in uploads/ on local disk or cPanel)

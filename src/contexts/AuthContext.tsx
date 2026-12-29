@@ -29,6 +29,19 @@ export interface UserProfile {
   waNumber?: string;
   waParentNumber?: string;
   nisn?: string;
+  nip?: string;
+  nuptk?: string;
+  academicTitle?: string;
+  employmentStatus?: string;
+  education?: string;
+  specialization?: string;
+  bio?: string;
+  address?: string;
+  birthPlace?: string;
+  birthDate?: string;
+  gender?: 'L' | 'P' | string;
+  signatureUrl?: string;
+  showOnPublicWebsite?: boolean;
   photoUrl?: string;
   className?: string; // assigned class for students
   status?: string;

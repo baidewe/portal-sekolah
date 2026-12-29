@@ -13,6 +13,7 @@ export interface WebsiteSectionConfig {
   showWelcome?: boolean;
   showPrograms?: boolean;
   showFacilities?: boolean;
+  showTeachers?: boolean;
   showNewsAndEvents?: boolean;
   showAdmissionsCta?: boolean;
 }
@@ -35,6 +36,9 @@ export interface TenantPublicProfile {
   heroSubtitle: string;
   heroImage?: string;
   principalWelcome?: string;
+  staffDirectoryTitle?: string;
+  staffDirectorySubtitle?: string;
+  hiddenStaffUids?: string[];
   address: string;
   phone: string;
   email: string;

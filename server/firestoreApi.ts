@@ -1385,6 +1385,8 @@ export function createFirestoreRouter(): Router {
       if (collectionPath === 'teacher_legal_docs' && user) {
         const eff = await getUserEffectiveRoles(pool, user);
         const isOwnDoc =
+          String(finalData?.recipientUid || '') === user.uid ||
+          String(finalData?.createdByUid || '') === user.uid ||
           String(finalData?.teacherId || '') === user.uid ||
           String(finalData?.userId || '') === user.uid ||
           String(finalData?.createdBy || '') === user.uid;
@@ -1503,12 +1505,14 @@ export function createFirestoreRouter(): Router {
         docs = filtered;
       }
 
-      // Apply confidentiality scoping on teacher_legal_docs (KS / TU / own teacher only)
+      // Apply confidentiality scoping on teacher_legal_docs (KS / TU / own PTK recipient only)
       if (collectionPath === 'teacher_legal_docs' && user) {
         const eff = await getUserEffectiveRoles(pool, user);
         if (!eff.isPrincipalOrPlatform && !eff.roles.has('tu')) {
           docs = docs.filter(
             (d) =>
+              String(d.data?.recipientUid || '') === user.uid ||
+              String(d.data?.createdByUid || '') === user.uid ||
               String(d.data?.teacherId || '') === user.uid ||
               String(d.data?.userId || '') === user.uid ||
               String(d.data?.createdBy || '') === user.uid

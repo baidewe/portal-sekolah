@@ -8,7 +8,7 @@ import {
 import { collection, query, where, getDocs, addDoc, deleteDoc, doc, setDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import Papa from 'papaparse';
-import { Users, FileText, CheckSquare, Award, MessageSquare, AlertCircle, X, Edit2, Eye, Clock, FileDown, RefreshCw, Trash2, Key, Calendar, BookOpen, CheckCircle, Search, Upload, Link as LinkIcon, Sparkles, Copy, Printer, StickyNote, ShieldCheck, LayoutGrid, List, ExternalLink } from 'lucide-react';
+import { Users, User, FileText, CheckSquare, Award, MessageSquare, AlertCircle, X, Edit2, Eye, Clock, FileDown, RefreshCw, Trash2, Key, Calendar, BookOpen, CheckCircle, Search, Upload, Link as LinkIcon, Sparkles, Copy, Printer, StickyNote, ShieldCheck, LayoutGrid, List, ExternalLink } from 'lucide-react';
 import KetersediaanPanel from './KetersediaanPanel';
 import TeacherToolsView from './TeacherToolsView';
 import PiketPanel from './PiketPanel';
@@ -86,6 +86,7 @@ import { loadSchoolLetterhead } from '../../domains/legal/legalDocumentService';
 import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
 
 const CbtQuestionBankStudio = React.lazy(() => import('../../components/cbt/CbtQuestionBankStudio'));
+const StaffProfilePanel = React.lazy(() => import('../../components/shared/StaffProfilePanel'));
 
 export default function TeacherDashboard() {
   const { profile } = useAuth();
@@ -133,6 +134,7 @@ export default function TeacherDashboard() {
     { id: 'nilai', label: 'Input Nilai', icon: <Award className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
     { id: 'supervisi', label: 'Supervisi Admin', icon: <CheckCircle className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
     { id: 'legal', label: 'Berkas Legal', icon: <ShieldCheck className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'profil', label: 'Profil & Rekam Jejak', icon: <User className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
     { id: 'catatan', label: 'Catatan Khusus', icon: <MessageSquare className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
     { id: 'ketersediaan', label: 'Ketersediaan Waktu', icon: <Clock className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
     { id: 'tools', label: 'Alat Guru', icon: <Key className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
@@ -202,6 +204,17 @@ export default function TeacherDashboard() {
           {activeTab === 'nilai' && <NilaiPanel profile={profile} frozen={frozen} />}
           {activeTab === 'supervisi' && <SupervisiAdministrasiPanel />}
           {activeTab === 'legal' && <TeacherLegalDocsPanel profile={profile} />}
+          {activeTab === 'profil' && (
+            <React.Suspense
+              fallback={
+                <div className="py-12 text-center text-sm text-gray-500">
+                  Memuat Profil &amp; Rekam Jejak Penugasan...
+                </div>
+              }
+            >
+              <StaffProfilePanel />
+            </React.Suspense>
+          )}
           {activeTab === 'catatan' && <CatatanPanel profile={profile} frozen={frozen} />}
           {activeTab === 'ketersediaan' && <KetersediaanPanel />}
           {activeTab === 'tools' && <TeacherToolsView />}

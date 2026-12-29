@@ -14,6 +14,9 @@ import UpdatePrompt from './UpdatePrompt';
 import SponsoredAdSlot from './ads/SponsoredAdSlot';
 import NotificationBellMenu, { unregisterCurrentDeviceToken } from './notifications/NotificationBellMenu';
 import { canSwitchToRole, normalizeRoleList } from '../foundation/security/executiveRbac';
+import { isPtkStaffRole } from '../domains/teacher/staffProfileUtils';
+
+const StaffProfilePanel = React.lazy(() => import('./shared/StaffProfilePanel'));
 
 export default function Layout({ children }: { children: React.ReactNode }) {
   const { profile, realProfile, isImpersonating, isPublicDemo, impersonateUser, activeRole, switchRole, cbtCapabilities } = useAuth();
@@ -22,6 +25,9 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const { readiness } = useOnboarding();
   const [isRoleDropdownOpen, setIsRoleDropdownOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [isStaffProfileOpen, setIsStaffProfileOpen] = useState(false);
+  const canOpenStaffProfile =
+    !isPublicDemo && (isPtkStaffRole(activeRole) || isPtkStaffRole(profile?.role));
 
   const displaySchoolName = isPublicDemo
     ? DEMO_SCHOOL_NAME
@@ -188,28 +194,62 @@ export default function Layout({ children }: { children: React.ReactNode }) {
               )}
               <NotificationBellMenu />
               <div className="h-5 w-px bg-neutral-900/[0.08]" aria-hidden="true" />
-              <div className="text-right">
-                <div className="text-sm font-medium text-neutral-900 flex items-center justify-end gap-1.5">
-                  {isImpersonating && (
-                    <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300 text-xs font-medium">
-                      Akun uji
-                    </span>
-                  )}
-                  <span>{profile?.name}</span>
-                </div>
-                <div className="text-xs text-neutral-500">
-                  {isImpersonating
-                    ? `${profile?.email || profile?.uid} · Operator: ${realProfile?.name}`
-                    : profile?.email}
-                </div>
-              </div>
-              <div className="h-9 w-9 rounded-full overflow-hidden bg-neutral-100 flex items-center justify-center text-neutral-700 font-medium text-sm border border-neutral-900/[0.08] flex-shrink-0">
-                {profile?.photoUrl ? (
-                  <img src={profile.photoUrl} alt={profile.name} className="h-full w-full object-cover" />
-                ) : (
-                  profile?.name?.charAt(0)?.toUpperCase() || 'U'
-                )}
-              </div>
+              {canOpenStaffProfile ? (
+                <button
+                  type="button"
+                  onClick={() => setIsStaffProfileOpen(true)}
+                  className="flex items-center gap-2.5 px-2 py-1 rounded-xl hover:bg-neutral-100/90 transition-colors duration-150 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600/30"
+                  title="Buka Profil PTK & Rekam Jejak Penugasan"
+                >
+                  <div className="text-right">
+                    <div className="text-sm font-medium text-neutral-900 flex items-center justify-end gap-1.5">
+                      {isImpersonating && (
+                        <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300 text-xs font-medium">
+                          Akun uji
+                        </span>
+                      )}
+                      <span>{profile?.name}</span>
+                    </div>
+                    <div className="text-xs text-neutral-500">
+                      {isImpersonating
+                        ? `${profile?.email || profile?.uid} · Operator: ${realProfile?.name}`
+                        : `${profile?.email} · Profil & SK`}
+                    </div>
+                  </div>
+                  <div className="h-9 w-9 rounded-full overflow-hidden bg-neutral-100 flex items-center justify-center text-neutral-700 font-medium text-sm border border-neutral-900/[0.12] flex-shrink-0">
+                    {profile?.photoUrl ? (
+                      <img src={profile.photoUrl} alt={profile.name} className="h-full w-full object-cover" />
+                    ) : (
+                      profile?.name?.charAt(0)?.toUpperCase() || 'U'
+                    )}
+                  </div>
+                </button>
+              ) : (
+                <>
+                  <div className="text-right">
+                    <div className="text-sm font-medium text-neutral-900 flex items-center justify-end gap-1.5">
+                      {isImpersonating && (
+                        <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300 text-xs font-medium">
+                          Akun uji
+                        </span>
+                      )}
+                      <span>{profile?.name}</span>
+                    </div>
+                    <div className="text-xs text-neutral-500">
+                      {isImpersonating
+                        ? `${profile?.email || profile?.uid} · Operator: ${realProfile?.name}`
+                        : profile?.email}
+                    </div>
+                  </div>
+                  <div className="h-9 w-9 rounded-full overflow-hidden bg-neutral-100 flex items-center justify-center text-neutral-700 font-medium text-sm border border-neutral-900/[0.08] flex-shrink-0">
+                    {profile?.photoUrl ? (
+                      <img src={profile.photoUrl} alt={profile.name} className="h-full w-full object-cover" />
+                    ) : (
+                      profile?.name?.charAt(0)?.toUpperCase() || 'U'
+                    )}
+                  </div>
+                </>
+              )}
               {!isPublicDemo && (
               <button
                 onClick={handleLogout}
@@ -242,20 +282,34 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         {/* Mobile menu */}
         {isMobileMenuOpen && (
           <div className="sm:hidden border-t border-neutral-900/[0.08] bg-white">
-            <div className="py-3 px-4 flex items-center gap-3">
-              <div className="flex-shrink-0">
-                <div className="h-10 w-10 rounded-full overflow-hidden bg-neutral-100 flex items-center justify-center text-neutral-700 font-medium text-base border border-neutral-900/[0.08]">
-                  {profile?.photoUrl ? (
-                    <img src={profile.photoUrl} alt={profile.name} className="h-full w-full object-cover" />
-                  ) : (
-                    profile?.name?.charAt(0)?.toUpperCase() || 'U'
-                  )}
+            <div className="py-3 px-4 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex-shrink-0">
+                  <div className="h-10 w-10 rounded-full overflow-hidden bg-neutral-100 flex items-center justify-center text-neutral-700 font-medium text-base border border-neutral-900/[0.08]">
+                    {profile?.photoUrl ? (
+                      <img src={profile.photoUrl} alt={profile.name} className="h-full w-full object-cover" />
+                    ) : (
+                      profile?.name?.charAt(0)?.toUpperCase() || 'U'
+                    )}
+                  </div>
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-neutral-900 truncate">{profile?.name}</div>
+                  <div className="text-xs text-neutral-500 truncate">{profile?.email}</div>
                 </div>
               </div>
-              <div className="min-w-0">
-                <div className="text-sm font-medium text-neutral-900 truncate">{profile?.name}</div>
-                <div className="text-xs text-neutral-500 truncate">{profile?.email}</div>
-              </div>
+              {canOpenStaffProfile && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMobileMenuOpen(false);
+                    setIsStaffProfileOpen(true);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 text-xs font-semibold shrink-0"
+                >
+                  Profil &amp; SK
+                </button>
+              )}
             </div>
             
               {isRoleSwitchAllowed && (
@@ -336,6 +390,46 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         />
       </main>
       <UpdatePrompt />
+
+      {/* Universal PTK Self-Service Profile & SK Career Timeline Modal */}
+      {isStaffProfileOpen && canOpenStaffProfile && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-6">
+          <div className="bg-neutral-50 rounded-2xl shadow-2xl border border-neutral-200 w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="bg-white px-5 py-3.5 border-b border-neutral-200 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <UserSquare2 className="w-5 h-5 text-blue-600" />
+                <div>
+                  <h3 className="text-sm sm:text-base font-bold text-neutral-900">
+                    Profil Mandiri PTK &amp; Rekam Jejak Penugasan
+                  </h3>
+                  <p className="text-xs text-neutral-500">
+                    Kelola identitas, pasfoto, tanda tangan, serta riwayat SK resmi Kepala Sekolah.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsStaffProfileOpen(false)}
+                className="p-2 rounded-lg text-neutral-500 hover:text-neutral-900 hover:bg-neutral-100"
+                aria-label="Tutup profil"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+              <React.Suspense
+                fallback={
+                  <div className="py-12 text-center text-sm text-neutral-500">
+                    Memuat Profil PTK &amp; Rekam Jejak SK...
+                  </div>
+                }
+              >
+                <StaffProfilePanel compact />
+              </React.Suspense>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

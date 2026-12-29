@@ -528,3 +528,256 @@ export async function downloadBatchOfficialLettersPdf(
     .slice(0, 42);
   pdf.save(`Surat_Massal_${safeTitle}_${letters.length}_Penerima.pdf`);
 }
+
+/**
+ * Generates an official A4 PDF Career & SK Assignment Portfolio (Rekam Jejak & CV PTK)
+ * combining PTK profile biodata + pasfoto + chronological SK/Surat Tugas history.
+ */
+export async function downloadStaffPortfolioPdf(params: {
+  staff: {
+    name: string;
+    email?: string;
+    roleLabel: string;
+    nip?: string;
+    nuptk?: string;
+    employmentStatusLabel?: string;
+    education?: string;
+    specialization?: string;
+    waNumber?: string;
+    birthPlace?: string;
+    birthDate?: string;
+    address?: string;
+    photoUrl?: string;
+  };
+  summary: {
+    officialAssignmentsCount: number;
+    teachingSkCount: number;
+    dutyLettersCount: number;
+    verifiedCertificatesCount: number;
+    totalTrainingHours: number;
+    yearSpanLabel: string;
+  };
+  records: Array<{
+    issuedDate?: string;
+    academicYear?: string;
+    docNumber?: string;
+    kindLabel: string;
+    title: string;
+    issuerLabel?: string;
+    statusLabel: string;
+    detailNote?: string;
+  }>;
+  letterhead: SchoolLetterheadInfo;
+}): Promise<void> {
+  const { staff, summary, records, letterhead } = params;
+  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = pdf.internal.pageSize.getWidth();
+  const marginX = 18;
+  const usableWidth = pageWidth - marginX * 2;
+
+  let y = await drawOfficialPdfLetterhead(pdf, letterhead, { marginX, startY: 12 });
+
+  // Document Title
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(12);
+  pdf.setTextColor(15, 23, 42);
+  pdf.text('REKAM JEJAK IDENTITAS & PENUGASAN PTK', pageWidth / 2, y, { align: 'center' });
+  y += 5;
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(9);
+  pdf.setTextColor(71, 85, 105);
+  pdf.text(
+    `Dicetak otomatis dari Sistem EduOS • Tanggal ${new Date().toLocaleDateString('id-ID', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+    })}`,
+    pageWidth / 2,
+    y,
+    { align: 'center' }
+  );
+  y += 7;
+
+  // Identity Card + Pasfoto
+  const photoData = staff.photoUrl ? await fetchImageAsDataUrl(staff.photoUrl) : null;
+  const photoW = 24;
+  const photoH = 32;
+  const infoStartX = photoData ? marginX + photoW + 6 : marginX;
+  const infoColonX = infoStartX + 36;
+  const infoValX = infoColonX + 3.5;
+  const infoValMaxW = pageWidth - marginX - infoValX;
+
+  const infoStartY = y;
+  if (photoData) {
+    try {
+      pdf.setDrawColor(203, 213, 225);
+      pdf.setLineWidth(0.3);
+      pdf.rect(marginX, infoStartY - 1, photoW, photoH);
+      pdf.addImage(photoData, detectJsPdfImageFormat(photoData), marginX, infoStartY - 1, photoW, photoH);
+    } catch {
+      // ignore invalid image
+    }
+  }
+
+  const bioRows: Array<[string, string]> = [
+    ['Nama Lengkap', staff.name || '-'],
+    ['Peran / Jabatan', staff.roleLabel || '-'],
+    ['NIP / NIY', staff.nip || '-'],
+    ['NUPTK', staff.nuptk || '-'],
+    ['Status Kepegawaian', staff.employmentStatusLabel || '-'],
+    ['Pendidikan / Bidang', [staff.education, staff.specialization].filter(Boolean).join(' • ') || '-'],
+    ['Kontak / Email', [staff.waNumber, staff.email].filter(Boolean).join(' • ') || '-'],
+    ['Alamat', staff.address || '-'],
+  ];
+
+  pdf.setFontSize(9.5);
+  pdf.setTextColor(15, 23, 42);
+  let bioY = infoStartY + 2;
+  for (const [label, val] of bioRows) {
+    pdf.setFont('helvetica', 'normal');
+    pdf.text(label, infoStartX, bioY);
+    pdf.text(':', infoColonX, bioY);
+    pdf.setFont('helvetica', label === 'Nama Lengkap' ? 'bold' : 'normal');
+    const wrapped = pdf.splitTextToSize(val, infoValMaxW);
+    pdf.text(wrapped, infoValX, bioY);
+    bioY += Math.max(1, wrapped.length) * 4.6;
+  }
+
+  y = Math.max(bioY + 4, infoStartY + photoH + 5);
+
+  // Career Summary Strip
+  pdf.setFillColor(248, 250, 252);
+  pdf.setDrawColor(226, 232, 240);
+  pdf.roundedRect(marginX, y, usableWidth, 12, 2, 2, 'FD');
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(8.5);
+  pdf.setTextColor(30, 41, 59);
+  pdf.text(
+    `Total Penugasan Resmi: ${summary.officialAssignmentsCount}   |   SK Mengajar/Wali: ${summary.teachingSkCount}   |   Surat Tugas: ${summary.dutyLettersCount}   |   Sertifikat: ${summary.verifiedCertificatesCount} (${summary.totalTrainingHours} JP)   |   Rentang: ${summary.yearSpanLabel}`,
+    pageWidth / 2,
+    y + 7.2,
+    { align: 'center' }
+  );
+  y += 18;
+
+  // Section Header
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(10.5);
+  pdf.setTextColor(15, 23, 42);
+  pdf.text('RIWAYAT PENUGASAN, SK RESMI & SERTIFIKASI (KRONOLOGIS)', marginX, y);
+  y += 5;
+
+  // Table Header
+  const colNoW = 8;
+  const colDateW = 24;
+  const colDocW = 46;
+  const colTitleW = usableWidth - colNoW - colDateW - colDocW - 22;
+  const colStatusW = 22;
+
+  const drawTableHeader = (currY: number) => {
+    pdf.setFillColor(30, 41, 59);
+    pdf.rect(marginX, currY, usableWidth, 7, 'F');
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(8);
+    pdf.setTextColor(255, 255, 255);
+    let cx = marginX + 1.5;
+    pdf.text('No', cx, currY + 4.8);
+    cx += colNoW;
+    pdf.text('Tgl / TA', cx, currY + 4.8);
+    cx += colDateW;
+    pdf.text('Nomor & Jenis SK', cx, currY + 4.8);
+    cx += colDocW;
+    pdf.text('Uraian Penugasan / Rincian', cx, currY + 4.8);
+    cx += colTitleW;
+    pdf.text('Status', cx, currY + 4.8);
+    return currY + 7;
+  };
+
+  y = drawTableHeader(y);
+
+  if (records.length === 0) {
+    pdf.setFont('helvetica', 'italic');
+    pdf.setFontSize(9);
+    pdf.setTextColor(100, 116, 139);
+    pdf.text('Belum ada riwayat SK atau penugasan resmi yang tercatat.', marginX + 2, y + 6);
+    y += 12;
+  } else {
+    records.forEach((rec, idx) => {
+      pdf.setFont('helvetica', 'normal');
+      pdf.setFontSize(8);
+      const dateLines = pdf.splitTextToSize(`${rec.issuedDate || '-'}\n${rec.academicYear || ''}`, colDateW - 2);
+      const docLines = pdf.splitTextToSize(`${rec.docNumber || '-'}\n(${rec.kindLabel})`, colDocW - 2);
+      const titleText = rec.detailNote ? `${rec.title}\n${rec.detailNote}` : rec.title;
+      const titleLines = pdf.splitTextToSize(titleText, colTitleW - 2);
+      const statusLines = pdf.splitTextToSize(rec.statusLabel, colStatusW - 2);
+
+      const maxLines = Math.max(dateLines.length, docLines.length, titleLines.length, statusLines.length, 1);
+      const rowH = Math.max(7.5, maxLines * 3.8 + 3);
+
+      if (y + rowH > 268) {
+        pdf.addPage();
+        y = 18;
+        y = drawTableHeader(y);
+      }
+
+      if (idx % 2 === 1) {
+        pdf.setFillColor(248, 250, 252);
+        pdf.rect(marginX, y, usableWidth, rowH, 'F');
+      }
+      pdf.setDrawColor(226, 232, 240);
+      pdf.setLineWidth(0.2);
+      pdf.line(marginX, y + rowH, marginX + usableWidth, y + rowH);
+
+      pdf.setTextColor(15, 23, 42);
+      let cx = marginX + 1.5;
+      pdf.text(String(idx + 1), cx, y + 4.5);
+      cx += colNoW;
+      pdf.text(dateLines, cx, y + 4.5);
+      cx += colDateW;
+      pdf.text(docLines, cx, y + 4.5);
+      cx += colDocW;
+      pdf.text(titleLines, cx, y + 4.5);
+      cx += colTitleW;
+      pdf.text(statusLines, cx, y + 4.5);
+
+      y += rowH;
+    });
+  }
+
+  // Principal Verification Signature Footer
+  if (y > 235) {
+    pdf.addPage();
+    y = 25;
+  }
+  y += 12;
+  const sigX = pageWidth - marginX - 64;
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(9.5);
+  pdf.setTextColor(15, 23, 42);
+  pdf.text('Mengetahui,', sigX, y);
+  y += 4.5;
+  pdf.text('Kepala Sekolah,', sigX, y);
+  y += 20;
+
+  if (letterhead.principalSignatureUrl) {
+    const sigImg = await fetchImageAsDataUrl(letterhead.principalSignatureUrl);
+    if (sigImg) {
+      try {
+        pdf.addImage(sigImg, detectJsPdfImageFormat(sigImg), sigX, y - 18, 36, 16);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  pdf.setFont('helvetica', 'bold');
+  pdf.text(letterhead.principalName || '( ________________________ )', sigX, y);
+  if (letterhead.principalNip) {
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(8.5);
+    pdf.text(`NIP. ${letterhead.principalNip}`, sigX, y + 4.5);
+  }
+
+  const safeName = (staff.name || 'PTK').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 36);
+  pdf.save(`Rekam_Jejak_PTK_${safeName}.pdf`);
+}

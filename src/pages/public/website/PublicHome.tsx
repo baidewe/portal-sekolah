@@ -13,6 +13,7 @@ import PrestigeAcademyHome from './templates/PrestigeAcademyHome';
 import ClassicAcademicHome from './templates/ClassicAcademicHome';
 import MadrasahEmeraldHome from './templates/MadrasahEmeraldHome';
 import BrightElementaryHome from './templates/BrightElementaryHome';
+import PublicStaffDirectorySection from './components/PublicStaffDirectorySection';
 import { HomeTemplateProps } from './templates/types';
 
 export default function PublicHome() {
@@ -70,16 +71,44 @@ export default function PublicHome() {
   };
 
   if (templateId === 'prestige-academy') {
-    return <PrestigeAcademyHome {...sharedProps} />;
+    return (
+      <>
+        <PrestigeAcademyHome {...sharedProps} />
+        {sections.showTeachers && (
+          <PublicStaffDirectorySection profile={profile} headingFontClass={headingFontClass} />
+        )}
+      </>
+    );
   }
   if (templateId === 'classic-academic') {
-    return <ClassicAcademicHome {...sharedProps} />;
+    return (
+      <>
+        <ClassicAcademicHome {...sharedProps} />
+        {sections.showTeachers && (
+          <PublicStaffDirectorySection profile={profile} headingFontClass={headingFontClass} />
+        )}
+      </>
+    );
   }
   if (templateId === 'madrasah-emerald') {
-    return <MadrasahEmeraldHome {...sharedProps} />;
+    return (
+      <>
+        <MadrasahEmeraldHome {...sharedProps} />
+        {sections.showTeachers && (
+          <PublicStaffDirectorySection profile={profile} headingFontClass={headingFontClass} />
+        )}
+      </>
+    );
   }
   if (templateId === 'bright-elementary') {
-    return <BrightElementaryHome {...sharedProps} />;
+    return (
+      <>
+        <BrightElementaryHome {...sharedProps} />
+        {sections.showTeachers && (
+          <PublicStaffDirectorySection profile={profile} headingFontClass={headingFontClass} />
+        )}
+      </>
+    );
   }
 
   // Default fallback: 'modern-dark' (original sleek dark hero template)
@@ -256,6 +285,11 @@ export default function PublicHome() {
             )}
           </div>
         </section>
+      )}
+
+      {/* Public PTK Staff Directory Section */}
+      {sections.showTeachers && (
+        <PublicStaffDirectorySection profile={profile} headingFontClass={headingFontClass} />
       )}
     </div>
   );
