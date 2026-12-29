@@ -29,6 +29,7 @@ import {
   type SchoolLetterNumberingConfig,
 } from '../../domains/legal/permendagri83Numbering';
 import { downloadOfficialLetterPdf, downloadBatchOfficialLettersPdf } from '../../domains/legal/schoolLetterheadPdf';
+import { parseOfficialLetterBody } from '../../domains/legal/letterBodyLayout';
 import {
   buildMailMergeBatchItems,
   formatRecipientTujuanLine,
@@ -2391,9 +2392,36 @@ function LettersPanel() {
                 <div className="text-gray-500">
                   Kepada Yth. <strong className="text-gray-900">{liveBatchPreview.items[0].tujuan}</strong>
                 </div>
-                <pre className="whitespace-pre-wrap font-sans text-gray-700 leading-relaxed max-h-36 overflow-y-auto pt-1 border-t border-gray-100">
-                  {liveBatchPreview.items[0].content}
-                </pre>
+                <div className="font-sans text-gray-700 leading-relaxed max-h-44 overflow-y-auto pt-1.5 border-t border-gray-100 space-y-1">
+                  {parseOfficialLetterBody(liveBatchPreview.items[0].content).map((block, bIdx) => {
+                    if (block.type === 'blank') {
+                      return <div key={bIdx} className="h-1.5" />;
+                    }
+                    if (block.type === 'kv_block') {
+                      return (
+                        <div key={bIdx} className="pl-3 py-1 space-y-0.5">
+                          {block.rows.map((row, rIdx) => (
+                            <div
+                              key={rIdx}
+                              className="grid grid-cols-[minmax(115px,max-content)_12px_1fr] gap-x-1 items-baseline"
+                            >
+                              <span className="text-gray-700">{row.label}</span>
+                              <span className="text-gray-700 text-center">:</span>
+                              <span className={row.boldValue ? 'font-bold text-gray-900' : 'text-gray-800'}>
+                                {row.value}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    }
+                    return (
+                      <p key={bIdx} className={block.bold ? 'font-bold text-gray-900' : 'text-gray-700'}>
+                        {block.text}
+                      </p>
+                    );
+                  })}
+                </div>
               </div>
             </div>
           )}

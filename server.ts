@@ -202,7 +202,10 @@ ATURAN WAJIB (PENTING AGAR HASIL CETAK PDF TIDAK DOBEL):
    - DILARANG menyertakan Kop Surat sekolah, baris Nomor/Lampiran/Perihal di bagian atas, baris Tanggal di pojok kanan atas, blok "Kepada Yth. ... Di Tempat", maupun blok tanda tangan "Kepala Sekolah / NIP" di bagian bawah — karena semuanya sudah dicetak OTOMATIS oleh sistem EduOS!
 2. Ganti semua data spesifik (nama siswa/guru, NISN/NIP, kelas, alamat, hari/tanggal kegiatan, pukul, tempat, nama lomba/acara, jumlah dana, alasan, dll.) dengan placeholder berformat {{nama_variabel}} (huruf kecil + underscore, mis. {{nama_siswa}}, {{kelas}}, {{hari_tanggal_kegiatan}}, {{waktu_kegiatan}}, {{tempat_kegiatan}}).
    - JANGAN membuat placeholder {{nomor_surat}}, {{tanggal_surat}}, {{tujuan}}, atau {{kepala_sekolah}} karena sudah otomatis dari form Surat Keluar.
-3. Pertahankan bahasa formal baku bahasa Indonesia (EYD V) dan kerapian paragraf/daftar poin (misal baris Nama, Kelas, Hari/Tanggal, Tempat).
+3. Pertahankan bahasa formal baku bahasa Indonesia (EYD V) dan WAJIB normalkan setiap blok rincian kegiatan/jadwal/biodata (seperti Hari, tanggal / Pukul / Tempat / Acara / Nama / Kelas / NISN / NIP / Jabatan / Alamat) menjadi baris berurutan yang bersih dengan format:
+   Label : {{nama_variabel}}
+   - Tulis 1 rincian per baris, TANPA spasi tambahan/tab manual sebelum tanda titik dua (sistem cetak PDF EduOS otomatis meratakan seluruh tanda ":" secara vertikal rata dari atas ke bawah seperti Tata Naskah Dinas).
+   - Jika pada surat contoh terdapat nilai yang dicetak tebal (misal nama Acara / inti kegiatan seperti "Bertemu dengan Wali Kelas dan Kepala Sekolah"), bungkus nilai/variabel tersebut dengan tanda **...** (contoh: Acara : **{{acara}}**).
 4. Pilih 1 kode klasifikasi arsip Permendagri No. 83 Tahun 2022 yang PALING SESUAI dari daftar berikut:
 ${catalogText}
 5. Pilih 1 sisipan jenis surat yang paling sesuai dari: ${infixText}.

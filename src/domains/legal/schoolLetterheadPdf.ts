@@ -1,5 +1,6 @@
 import jsPDF from 'jspdf';
 import { SchoolLetterheadInfo, formatLetterheadLines } from './legalDocumentTypes';
+import { parseOfficialLetterBody } from './letterBodyLayout';
 
 export async function fetchImageAsDataUrl(url?: string): Promise<string | null> {
   if (!url) return null;
@@ -345,17 +346,86 @@ async function renderLetterPagesOnPdf(
     y += 9;
   }
 
-  // Content body
+  // Content body (with automatic Indonesian Tata Naskah Dinas vertical colon alignment)
   pdf.setFont('helvetica', 'normal');
   pdf.setFontSize(10.5);
-  const bodyLines = pdf.splitTextToSize(letter.content || '', pageWidth - marginX * 2);
-  for (const line of bodyLines) {
-    if (y > 265) {
-      pdf.addPage();
-      y = 22;
+  pdf.setTextColor(15, 23, 42);
+  const bodyUsableWidth = pageWidth - marginX * 2;
+  const bodyBlocks = parseOfficialLetterBody(letter.content || '');
+
+  for (let bIdx = 0; bIdx < bodyBlocks.length; bIdx++) {
+    const block = bodyBlocks[bIdx];
+
+    if (block.type === 'blank') {
+      y += 3.2;
+      continue;
     }
-    pdf.text(line, marginX, y);
-    y += 5.2;
+
+    if (block.type === 'kv_block') {
+      // Standard Indonesian official letter tab-stop alignment (all ":" vertically aligned)
+      const labelX = marginX + 8;
+      pdf.setFont('helvetica', 'normal');
+      pdf.setFontSize(10.5);
+
+      let maxLabelWidth = 0;
+      for (const row of block.rows) {
+        const w = pdf.getTextWidth(row.label);
+        if (w > maxLabelWidth) maxLabelWidth = w;
+      }
+
+      const colonX = labelX + Math.min(58, Math.max(36, maxLabelWidth + 10));
+      const valueX = colonX + 4.5;
+      const valueMaxW = Math.max(60, pageWidth - marginX - valueX);
+
+      // Subtle breathing room before block if previous block wasn't blank
+      if (bIdx > 0 && bodyBlocks[bIdx - 1].type !== 'blank') {
+        y += 1.8;
+      }
+
+      for (const row of block.rows) {
+        pdf.setFont('helvetica', row.boldValue ? 'bold' : 'normal');
+        const valueLines: string[] = row.value
+          ? pdf.splitTextToSize(row.value, valueMaxW)
+          : [''];
+
+        const neededHeight = Math.max(1, valueLines.length) * 5.8;
+        if (y + neededHeight > 268) {
+          pdf.addPage();
+          y = 22;
+        }
+
+        pdf.setFont('helvetica', 'normal');
+        pdf.text(row.label, labelX, y);
+        pdf.text(':', colonX, y);
+
+        pdf.setFont('helvetica', row.boldValue ? 'bold' : 'normal');
+        valueLines.forEach((vLine, vIdx) => {
+          pdf.text(vLine, valueX, y + vIdx * 5.6);
+        });
+        y += Math.max(1, valueLines.length) * 5.8;
+      }
+
+      pdf.setFont('helvetica', 'normal');
+      // Subtle breathing room after block if next block isn't blank
+      if (bIdx < bodyBlocks.length - 1 && bodyBlocks[bIdx + 1].type !== 'blank') {
+        y += 1.8;
+      }
+      continue;
+    }
+
+    // Normal narrative paragraph
+    pdf.setFont('helvetica', block.bold ? 'bold' : 'normal');
+    pdf.setFontSize(10.5);
+    const paraLines: string[] = pdf.splitTextToSize(block.text, bodyUsableWidth);
+    for (const line of paraLines) {
+      if (y > 265) {
+        pdf.addPage();
+        y = 22;
+      }
+      pdf.text(line, marginX, y);
+      y += 5.4;
+    }
+    pdf.setFont('helvetica', 'normal');
   }
 
   // Signature block
