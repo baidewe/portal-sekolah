@@ -34,6 +34,8 @@ const ANALYTICS_COLLECTIONS = [
   'schedules',
   'curriculum_data',
   'curriculum_kb',
+  'academic_years',
+  'academic_semesters',
   'school_profiles',
   'tenants',
   'attendance_logs',
@@ -114,22 +116,28 @@ async function canAccessPrincipalAnalytics(
 }
 
 function extractCalendarEvents(curriculumDocs: any[], tenantId: string): any[] {
+  const getEventsArr = (doc: any): any[] | null => {
+    if (!doc) return null;
+    if (Array.isArray(doc.academic_calendar)) return doc.academic_calendar;
+    if (Array.isArray(doc.events)) return doc.events;
+    return null;
+  };
   const exactDoc = curriculumDocs.find(
     (d) =>
       d &&
       (d.id === `academic_calendar_${tenantId}` ||
         (String(d.id || '').startsWith('academic_calendar') && d.tenantId === tenantId))
   );
-  if (exactDoc && Array.isArray(exactDoc.events)) {
-    return exactDoc.events;
-  }
+  const exactEvents = getEventsArr(exactDoc);
+  if (exactEvents) return exactEvents;
+
   const fallbackDoc = curriculumDocs.find(
     (d) =>
       d &&
       String(d.id || '').startsWith('academic_calendar') &&
       (!d.tenantId || d.tenantId === tenantId || tenantId === 'default')
   );
-  return fallbackDoc && Array.isArray(fallbackDoc.events) ? fallbackDoc.events : [];
+  return getEventsArr(fallbackDoc) || [];
 }
 
 function extractClassesCount(classesDocs: any[], curriculumDocs: any[], tenantId: string): number {
@@ -384,6 +392,8 @@ async function computeTenantTeacherPerformance(
     users: byCollection.users,
     schedules: byCollection.schedules,
     calendarEvents,
+    academicYears: byCollection.academic_years,
+    academicSemesters: byCollection.academic_semesters,
     attendanceLogs: byCollection.attendance_logs,
     teacherDocs: byCollection.teacher_documents,
     teacherAbsences: byCollection.teacher_absences,
@@ -883,6 +893,9 @@ export function createPrincipalAnalyticsRouter(): Router {
           baseScore: mine.baseScore,
           bookInnovationBonus: mine.bookInnovationBonus,
           finalScore: mine.finalScore,
+          activeMaxPoints: mine.activeMaxPoints,
+          activeAchievementPercent: mine.activeAchievementPercent,
+          pendingExternalPillars: mine.pendingExternalPillars,
           grade: mine.grade,
           pillars: mine.pillars,
           bookStats: mine.bookStats,

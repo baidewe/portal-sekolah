@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import {
   TEACHER_PERFORMANCE_GRADE_META,
+  type PendingExternalPillar,
   type TeacherBookInnovationStats,
   type TeacherPerformanceGrade,
   type TeacherPillarScore,
@@ -22,6 +23,9 @@ interface SelfPerformanceReport {
   baseScore: number | null;
   bookInnovationBonus: number;
   finalScore: number | null;
+  activeMaxPoints?: number;
+  activeAchievementPercent?: number | null;
+  pendingExternalPillars?: PendingExternalPillar[];
   grade: TeacherPerformanceGrade;
   pillars: TeacherPillarScore[];
   bookStats: TeacherBookInnovationStats;
@@ -114,10 +118,18 @@ export default function TeacherSelfPerformanceCard({
           <div className="text-right">
             <div className="font-mono tabular-nums text-xl font-medium text-neutral-900 leading-none">
               {report.finalScore !== null ? report.finalScore : '-'}
-              <span className="text-xs font-normal text-neutral-400 ml-0.5">/100</span>
+              <span className="text-xs font-normal text-neutral-400 ml-0.5">
+                /{report.activeMaxPoints ?? 100}
+              </span>
             </div>
             <div className="text-xs text-neutral-500 mt-1">
-              {scope === 'month' ? 'Bulan ini' : 'Semester aktif'}
+              {report.activeAchievementPercent !== null &&
+              report.activeAchievementPercent !== undefined &&
+              (report.activeMaxPoints ?? 100) < 100
+                ? `${report.activeAchievementPercent}% pilar aktif · ${scope === 'month' ? 'Bulan ini' : 'Semester aktif'}`
+                : scope === 'month'
+                  ? 'Bulan ini'
+                  : 'Semester aktif'}
             </div>
           </div>
 
@@ -172,10 +184,14 @@ export default function TeacherSelfPerformanceCard({
               <div key={p.key} className="rounded-xl border border-neutral-900/[0.08] bg-white p-3.5 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-medium text-neutral-700">
-                    {p.shortLabel} <span className="font-mono tabular-nums text-neutral-400">({p.weight}%)</span>
+                    {p.shortLabel} <span className="font-mono tabular-nums text-neutral-400">({p.weight} poin)</span>
                   </span>
                   <span className="font-mono tabular-nums text-xs font-semibold text-neutral-900">
-                    {p.score !== null ? `${p.score}%` : 'Belum dihitung'}
+                    {p.score !== null
+                      ? `${p.weightedPoints ?? 0}/${p.weight} (${p.score}%)`
+                      : p.control === 'external'
+                        ? 'Menunggu'
+                        : 'Belum ada data'}
                   </span>
                 </div>
                 <div className="w-full h-1.5 rounded-full bg-neutral-200/80 overflow-hidden">
@@ -196,6 +212,14 @@ export default function TeacherSelfPerformanceCard({
               </div>
             ))}
           </div>
+
+          {report.pendingExternalPillars && report.pendingExternalPillars.length > 0 && (
+            <div className="rounded-xl bg-white border border-neutral-900/[0.08] px-3.5 py-2.5 text-xs text-neutral-600">
+              <strong className="font-medium text-neutral-900">Plafon aktif saat ini: {report.activeMaxPoints ?? 75} poin.</strong>{' '}
+              Pilar belum terbuka:{' '}
+              {report.pendingExternalPillars.map((x) => `${x.label} (${x.weight} poin)`).join(' · ')} — tidak mengurangi predikat Anda sampai jadwal supervisi / sampel refleksi siswa masuk.
+            </div>
+          )}
 
           {/* Nilai Plus Inovasi Buku Interaktif + Saran Peningkatan */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">

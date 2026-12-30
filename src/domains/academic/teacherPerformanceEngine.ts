@@ -3,21 +3,33 @@ import {
   computeSingleReflectionSatisfactionPercent,
   PRINCIPAL_MIN_SAMPLE_RESPONSES,
 } from '../student/reflectionTypesAndUtils';
+import {
+  normalizeCalendarEvent,
+  doesEventAffectClass,
+  parseIsoDateRange,
+  expandIsoDateRange,
+} from '../../lib/academicCalendarUtils';
 
 /**
- * Pure Deterministic 6-Pillar Teacher Performance & Book Innovation Engine (IPKG)
+ * Pure Deterministic 6-Pillar Teacher Performance & Book Innovation Engine (IPKG v2)
  *
- * 6 Base Pillars (Weighted 100% with automatic weight normalization for N/A pillars):
- *   1. Disiplin SOP Absensi & Jurnal KBM (25%)
- *   2. Kesiapan Perangkat Ajar: Prota/Promes & Kepatuhan RPP (20%)
- *   3. Aktivitas LMS, Evaluasi & Ketepatan Koreksi (20%)
- *   4. Kepuasan & Pemahaman Siswa — Refleksi Anonim, min >= 3 sampel (15%)
- *   5. Hasil Supervisi Akademik & Tindak Lanjut (10%)
- *   6. Respon Konsultasi & Pembinaan Siswa (10%)
+ * Option B — Cumulative Fair Scoring (Anti-Inflation) + Calendar-Scheduled TP RPP Coverage:
+ *   4 Teacher-Controlled Mandatory Pillars (75 pts cumulative — NEVER inflated when empty):
+ *     1. Disiplin SOP Absensi & Jurnal KBM (25 pts)
+ *     2. Kesiapan Perangkat Ajar: Prota/Promes (25%) & Keterpenuhan RPP vs TP Terjadwal (75%) (20 pts)
+ *     3. Aktivitas LMS, Evaluasi & Ketepatan Koreksi (20 pts)
+ *     4. Respon Konsultasi & Pembinaan Siswa (10 pts)
  *
- * Plus Value — Nilai Plus Inovasi Konten Buku Interaktif (+0 s.d. +5 poin bonus):
- *   Rewards productive authors of published interactive LMS books (`lms_books`)
- *   without penalizing colleagues who have not yet published books.
+ *   2 Externally-Triggered Pillars (25 pts — 0 pts until data arrives, excluded from active ceiling so teachers are never punished if Principal hasn't supervised yet or students haven't submitted >=3 reflections):
+ *     5. Kepuasan & Pemahaman Siswa — Refleksi Anonim, min >= 3 sampel (15 pts)
+ *     6. Hasil Supervisi Akademik & Tindak Lanjut (10 pts)
+ *
+ *   Plus Value — Nilai Plus Inovasi Konten Buku Interaktif (+0 s.d. +5 poin bonus)
+ *
+ *   - `baseScore` (0..100): Pure cumulative weighted sum across all 6 pillars (empty = 0 pts).
+ *   - `finalScore` (0..100): min(100, round(baseScore + bookInnovationBonus)).
+ *   - `activeMaxPoints` (75 | 85 | 90 | 100): 75 mandatory teacher pts + open external pillars.
+ *   - `activeAchievementPercent` (0..100): fair achievement ratio against `activeMaxPoints` used for grade & podium eligibility.
  *
  * Zero Firebase / DOM / Node-only imports so it runs identically in server, browser, and tests.
  */
@@ -34,8 +46,17 @@ export interface TeacherPillarScore {
   label: string;
   shortLabel: string;
   weight: number; // Base weight (25, 20, 20, 15, 10, 10)
-  score: number | null; // 0..100 or null when not applicable / insufficient sample
+  control: 'teacher' | 'external';
+  score: number | null; // 0..100 or null when external pillar not yet triggered
+  weightedPoints: number; // Actual cumulative contribution (0..weight, 1 decimal)
+  isActiveInCeiling: boolean; // True for all teacher pillars; true for external pillars once score !== null
   detail: string;
+}
+
+export interface PendingExternalPillar {
+  key: 'refleksiSiswa' | 'supervisi';
+  label: string;
+  weight: number;
 }
 
 export interface TeacherBookInnovationStats {
@@ -55,9 +76,12 @@ export interface TeacherPerformanceRow {
   photoUrl: string;
   subjects: string[];
   classesCount: number;
-  baseScore: number | null; // 0..100 weighted across available pillars
+  baseScore: number | null; // 0..100 pure cumulative sum of weightedPoints across 6 pillars
   bookInnovationBonus: number; // 0..5
-  finalScore: number | null; // min(100, baseScore + bookInnovationBonus)
+  finalScore: number | null; // min(100, round(baseScore + bookInnovationBonus))
+  activeMaxPoints: number; // 75 | 85 | 90 | 100
+  activeAchievementPercent: number | null; // 0..100 fair achievement against activeMaxPoints
+  pendingExternalPillars: PendingExternalPillar[];
   grade: TeacherPerformanceGrade;
   pillars: TeacherPillarScore[];
   bookStats: TeacherBookInnovationStats;
@@ -68,6 +92,12 @@ export interface TeacherPerformanceRow {
     rppComplianceRate: number | null;
     protaTotal: number;
     protaApproved: number;
+    assignedSubjectClassPairs: number;
+    protaCoveredPairs: number;
+    scheduledDueTpCount: number;
+    coveredDueTpCount: number;
+    tpRppCoverageRate: number | null;
+    semesterKey: 'ganjil' | 'genap';
     rppArchiveCount: number;
     lkpdArchiveCount: number;
     lmsMaterialsCount: number;
@@ -95,6 +125,8 @@ export interface TeacherPerformanceDatasetInput {
   users: any[];
   schedules: any[];
   calendarEvents: any[];
+  academicYears?: any[];
+  academicSemesters?: any[];
   attendanceLogs: any[];
   teacherDocs: any[];
   teacherAbsences: any[];
@@ -149,14 +181,55 @@ const PILLAR_WEIGHTS = {
   pembinaan: 10,
 } as const;
 
+const TEACHER_CONTROLLED_BASE_POINTS =
+  PILLAR_WEIGHTS.sopKbm +
+  PILLAR_WEIGHTS.perangkat +
+  PILLAR_WEIGHTS.lmsEvaluasi +
+  PILLAR_WEIGHTS.pembinaan; // 75
+
+const JS_TO_EDUOS_DAY = [6, 0, 1, 2, 3, 4, 5]; // JS 0=Sun->6, 1=Mon->0..6=Sat->5
+
 function norm(v: unknown): string {
   return String(v || '').trim().toLowerCase();
+}
+
+function normCompact(v: unknown): string {
+  return norm(v).replace(/\s+/g, ' ');
+}
+
+function escapeRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function round1(v: number): number {
+  return Math.round(v * 10) / 10;
 }
 
 function resolveMonthYm(monthYm?: string): string {
   if (monthYm && /^\d{4}-\d{2}$/.test(monthYm.trim())) return monthYm.trim();
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function getMonthEndIso(monthYm: string): string {
+  const [y, m] = monthYm.split('-').map(Number);
+  const lastDay = new Date(y, m, 0).getDate();
+  return `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+}
+
+function toIsoDate(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function parseSafeDate(raw: unknown): Date | null {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) {
+    return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  }
+  const d = new Date(s);
+  return Number.isNaN(d.getTime()) ? null : d;
 }
 
 function matchesPeriodDate(rawDate: unknown, monthYm: string, scope: 'month' | 'semester'): boolean {
@@ -191,12 +264,347 @@ function clamp100(v: number): number {
   return Math.max(0, Math.min(100, Math.round(v)));
 }
 
-export function resolvePerformanceGrade(finalScore: number | null): TeacherPerformanceGrade {
-  if (finalScore === null) return 'BELUM_ADA_DATA';
-  if (finalScore >= 90) return 'ISTIMEWA';
-  if (finalScore >= 80) return 'SANGAT_BAIK';
-  if (finalScore >= 70) return 'BAIK';
+export function resolvePerformanceGrade(achievementPercent: number | null): TeacherPerformanceGrade {
+  if (achievementPercent === null) return 'BELUM_ADA_DATA';
+  if (achievementPercent >= 90) return 'ISTIMEWA';
+  if (achievementPercent >= 80) return 'SANGAT_BAIK';
+  if (achievementPercent >= 70) return 'BAIK';
   return 'PERLU_PEMBINAAN';
+}
+
+interface SemesterWindow {
+  semesterKey: 'ganjil' | 'genap';
+  startIso: string;
+  endIso: string;
+  cutoffEndIso: string;
+  monthIndexInSemester: number; // 1..6
+}
+
+/**
+ * Resolves exact semester date window from Curriculum `academic_semesters` & `academic_years`,
+ * falling back cleanly to standard Indonesian academic calendar bounds.
+ */
+function resolveSemesterWindow(params: {
+  scope: 'month' | 'semester';
+  monthYm: string;
+  academicYears?: any[];
+  academicSemesters?: any[];
+}): SemesterWindow {
+  const { scope, monthYm, academicYears = [], academicSemesters = [] } = params;
+  const [yr, mo] = monthYm.split('-').map(Number);
+  const monthSemKey: 'ganjil' | 'genap' = mo >= 7 ? 'ganjil' : 'genap';
+  const monthEndIso = getMonthEndIso(monthYm);
+
+  const activeSem =
+    academicSemesters.find((s) => s && (s.isActive || norm(s.status) === 'active')) || null;
+  const activeSemKey: 'ganjil' | 'genap' = activeSem
+    ? norm(activeSem.type || activeSem.name).includes('genap')
+      ? 'genap'
+      : 'ganjil'
+    : monthSemKey;
+
+  const targetSemKey: 'ganjil' | 'genap' = scope === 'month' ? monthSemKey : activeSemKey;
+
+  // Try matching an exact academic_semesters document covering this month/semester
+  let matchedSemDoc: any = null;
+  if (scope === 'month') {
+    matchedSemDoc =
+      academicSemesters.find((s) => {
+        if (!s?.startDate || !s?.endDate) return false;
+        const sStart = String(s.startDate).slice(0, 10);
+        const sEnd = String(s.endDate).slice(0, 10);
+        const monthStartIso = `${monthYm}-01`;
+        return sStart <= monthEndIso && sEnd >= monthStartIso;
+      }) ||
+      academicSemesters.find(
+        (s) =>
+          s &&
+          norm(s.type || s.name).includes(targetSemKey) &&
+          String(s.startDate || '').startsWith(String(yr))
+      ) ||
+      null;
+  } else {
+    matchedSemDoc = activeSem;
+  }
+
+  let baseStartYear = targetSemKey === 'ganjil' ? yr : yr - 1;
+  if (scope === 'semester') {
+    const activeYear = academicYears.find((y) => y && (y.isActive || norm(y.status) === 'active')) || academicYears[0];
+    const ymMatch = String(activeYear?.name || '').match(/(20\d{2})/);
+    if (ymMatch) {
+      baseStartYear = Number(ymMatch[1]);
+    }
+  }
+
+  const fallbackStartIso =
+    targetSemKey === 'ganjil' ? `${baseStartYear}-07-15` : `${baseStartYear + 1}-01-05`;
+  const fallbackEndIso =
+    targetSemKey === 'ganjil' ? `${baseStartYear}-12-15` : `${baseStartYear + 1}-06-15`;
+
+  const parsedStart = parseSafeDate(matchedSemDoc?.startDate);
+  const parsedEnd = parseSafeDate(matchedSemDoc?.endDate);
+  const startIso = parsedStart ? toIsoDate(parsedStart) : fallbackStartIso;
+  const endIso = parsedEnd ? toIsoDate(parsedEnd) : fallbackEndIso;
+
+  const monthIndexInSemester =
+    targetSemKey === 'ganjil'
+      ? Math.max(1, Math.min(6, mo - 6))
+      : Math.max(1, Math.min(6, mo));
+
+  return {
+    semesterKey: targetSemKey,
+    startIso,
+    endIso,
+    cutoffEndIso: scope === 'month' ? monthEndIso : endIso,
+    monthIndexInSemester,
+  };
+}
+
+/**
+ * Builds ordered effective meeting ISO dates across the semester for a (teacher, subject, className),
+ * honoring Kurikulum Academic Calendar non-KBM events (`HOLIDAY`, `EXAM`, `suspendKbm`, `affectedGrades`).
+ */
+function buildEffectiveMeetingDatesForPair(params: {
+  teacherSchedules: any[];
+  subject: string;
+  className: string;
+  startIso: string;
+  endIso: string;
+  normalizedCalEvents: ReturnType<typeof normalizeCalendarEvent>[];
+}): string[] {
+  const { teacherSchedules, subject, className, startIso, endIso, normalizedCalEvents } = params;
+  const subjNorm = normCompact(subject);
+  const clsNorm = normCompact(className);
+
+  const teachingDays = new Set<number>();
+  for (const s of teacherSchedules) {
+    if (normCompact(s.subject) === subjNorm && normCompact(s.className) === clsNorm) {
+      const dIdx = Number(s.dayIndex);
+      if (Number.isFinite(dIdx) && dIdx >= 0 && dIdx <= 5) {
+        teachingDays.add(dIdx);
+      }
+    }
+  }
+  if (teachingDays.size === 0) return [];
+
+  const nonEffectiveDates = new Set<string>();
+  for (const ev of normalizedCalEvents) {
+    if (!ev.suspendKbm) continue;
+    if (!doesEventAffectClass(ev, className)) continue;
+    const range = parseIsoDateRange(ev.date);
+    if (!range) continue;
+    for (const dIso of expandIsoDateRange(range.start, range.end, 120)) {
+      nonEffectiveDates.add(dIso);
+    }
+  }
+
+  const startDate = parseSafeDate(startIso);
+  const endDate = parseSafeDate(endIso);
+  if (!startDate || !endDate || startDate > endDate) return [];
+
+  const dates: string[] = [];
+  const cursor = new Date(startDate.getTime());
+  let guard = 0;
+  while (cursor <= endDate && guard < 220) {
+    const dIdx = JS_TO_EDUOS_DAY[cursor.getDay()];
+    if (teachingDays.has(dIdx)) {
+      const iso = toIsoDate(cursor);
+      if (!nonEffectiveDates.has(iso)) {
+        dates.push(iso);
+      }
+    }
+    cursor.setDate(cursor.getDate() + 1);
+    guard++;
+  }
+  return dates;
+}
+
+interface ScheduledTpSlot {
+  chapterTitle: string;
+  chapterTpCount: number;
+  tpCode: string;
+  tpDescription: string;
+  meetings: number;
+  startMeeting: number;
+  endMeeting: number;
+  startDate: string;
+  endDate: string;
+}
+
+function extractScheduledTpsFromProta(params: {
+  protaDoc: any;
+  semesterKey: 'ganjil' | 'genap';
+  meetingDates: string[];
+}): ScheduledTpSlot[] {
+  const { protaDoc, semesterKey, meetingDates } = params;
+  const slots: ScheduledTpSlot[] = [];
+  let cursor = 0;
+
+  if (Array.isArray(protaDoc?.chapters) && protaDoc.chapters.length > 0) {
+    const semChapters = protaDoc.chapters.filter((ch: any) => {
+      const chSem = norm(ch?.semester);
+      return !chSem || chSem === semesterKey;
+    });
+
+    for (const ch of semChapters) {
+      const chapterTitle = String(ch?.title || '').trim();
+      const tps = Array.isArray(ch?.tps) ? ch.tps : [];
+      if (tps.length === 0 && chapterTitle) {
+        const mCount = Math.max(1, Math.round(Number(ch?.meetings || 1)));
+        const startMeeting = cursor + 1;
+        const endMeeting = cursor + mCount;
+        const startDate = meetingDates[cursor] || '';
+        const endDate =
+          meetingDates[Math.min(meetingDates.length - 1, cursor + mCount - 1)] || startDate;
+        slots.push({
+          chapterTitle,
+          chapterTpCount: 1,
+          tpCode: '',
+          tpDescription: chapterTitle,
+          meetings: mCount,
+          startMeeting,
+          endMeeting,
+          startDate,
+          endDate,
+        });
+        cursor += mCount;
+        continue;
+      }
+
+      for (const tp of tps) {
+        const mCount = Math.max(1, Math.round(Number(tp?.meetings || 1)));
+        const startMeeting = cursor + 1;
+        const endMeeting = cursor + mCount;
+        const startDate = meetingDates[cursor] || '';
+        const endDate =
+          meetingDates[Math.min(meetingDates.length - 1, cursor + mCount - 1)] || startDate;
+        slots.push({
+          chapterTitle,
+          chapterTpCount: tps.length,
+          tpCode: String(tp?.code || '').trim(),
+          tpDescription: String(tp?.description || tp?.tp || chapterTitle).trim(),
+          meetings: mCount,
+          startMeeting,
+          endMeeting,
+          startDate,
+          endDate,
+        });
+        cursor += mCount;
+      }
+    }
+    return slots;
+  }
+
+  // Fallback for legacy flat `materials[]` Prota documents
+  const materials = Array.isArray(protaDoc?.materials) ? protaDoc.materials : [];
+  if (materials.length === 0) return [];
+
+  const docSemRaw = norm(protaDoc?.semesterName || protaDoc?.semesterId);
+  if (docSemRaw && ((semesterKey === 'ganjil' && docSemRaw.includes('genap')) || (semesterKey === 'genap' && docSemRaw.includes('ganjil')))) {
+    return [];
+  }
+
+  for (const m of materials) {
+    const title = String(m?.title || '').trim();
+    if (!title) continue;
+    const mCount = Math.max(1, Math.round(Number(m?.meetings || 1)));
+    const startMeeting = cursor + 1;
+    const endMeeting = cursor + mCount;
+    const startDate = meetingDates[cursor] || '';
+    const endDate =
+      meetingDates[Math.min(meetingDates.length - 1, cursor + mCount - 1)] || startDate;
+    slots.push({
+      chapterTitle: title,
+      chapterTpCount: 1,
+      tpCode: '',
+      tpDescription: String(m?.tp || title).trim(),
+      meetings: mCount,
+      startMeeting,
+      endMeeting,
+      startDate,
+      endDate,
+    });
+    cursor += mCount;
+  }
+
+  return slots;
+}
+
+function isRppDocument(doc: any): boolean {
+  if (!doc) return false;
+  const kind = norm(doc.jenis || doc.type || 'rpp');
+  return kind.includes('rpp') || kind.includes('modul');
+}
+
+function getRppSearchableTpText(doc: any): string {
+  const parts: string[] = [];
+  if (doc?.judul) parts.push(String(doc.judul));
+  if (doc?.aiSetup?.selectedTp) parts.push(String(doc.aiSetup.selectedTp));
+  if (doc?.aiSetup?.linkedPromesTitle) parts.push(String(doc.aiSetup.linkedPromesTitle));
+  const structTps = doc?.structuredRpp?.desainPembelajaran?.tujuanPembelajaran;
+  if (Array.isArray(structTps)) {
+    for (const t of structTps) parts.push(String(t || ''));
+  } else if (typeof structTps === 'string') {
+    parts.push(structTps);
+  }
+  return parts.join(' \n ');
+}
+
+function doesRppCoverTp(
+  doc: any,
+  tp: ScheduledTpSlot,
+  consumedByChapterFallback: Set<string>
+): boolean {
+  const text = getRppSearchableTpText(doc);
+  const textNorm = normCompact(text);
+
+  // 1. Explicit TP Code match (e.g. "TP 1.1" or "1.1")
+  if (tp.tpCode) {
+    const codePattern = new RegExp(`(^|[^a-z0-9])${escapeRegex(tp.tpCode.toLowerCase())}([^a-z0-9]|$)`, 'i');
+    if (codePattern.test(textNorm)) return true;
+  }
+
+  // 2. Explicit TP Description snippet match (strong semantic match >= 16 chars)
+  const descNorm = normCompact(tp.tpDescription);
+  if (descNorm.length >= 16) {
+    const snippet = descNorm.slice(0, Math.min(36, descNorm.length));
+    if (textNorm.includes(snippet)) return true;
+  }
+
+  // 3. Meeting range overlap (supports both manual PDF RPP uploads & AI RPPs with `pertemuan`/`pertemuanAkhir`)
+  const pStart = Number(doc?.pertemuan);
+  if (Number.isFinite(pStart) && pStart >= 1) {
+    const rawEnd = Number(doc?.pertemuanAkhir);
+    const pEnd = Number.isFinite(rawEnd) && rawEnd >= pStart ? rawEnd : pStart;
+    const span = pEnd - pStart + 1;
+    // Anti-gaming guard: ignore absurdly wide single-RPP ranges (e.g. pertemuan 1..20) unless explicit TP matched above
+    const maxAllowedSpan = Math.max(6, tp.meetings + 3);
+    if (span <= maxAllowedSpan && pStart <= tp.endMeeting && pEnd >= tp.startMeeting) {
+      return true;
+    }
+  }
+
+  // 4. Chapter-title fallback (consumes 1 RPP per matched TP in that chapter to prevent 1 file covering 5 TPs)
+  const chapNorm = normCompact(tp.chapterTitle);
+  const docId = String(doc?.id || doc?.judul || Math.random());
+  if (
+    chapNorm.length >= 5 &&
+    !consumedByChapterFallback.has(docId) &&
+    (normCompact(doc?.aiSetup?.linkedPromesTitle) === chapNorm || textNorm.includes(chapNorm))
+  ) {
+    consumedByChapterFallback.add(docId);
+    return true;
+  }
+
+  return false;
+}
+
+function protaDocStatusScore(protaDoc: any): number {
+  const st = String(protaDoc?.status || '').toUpperCase();
+  if (st === 'APPROVED') return 100;
+  if (st === 'CURRICULUM_VERIFIED' || st === 'VERIFIED') return 90;
+  if (st === 'SUBMITTED') return 70;
+  return 35;
 }
 
 /**
@@ -237,7 +645,6 @@ export function computeBookInnovationBonus(params: {
     bonusPoints = isTopProductive ? 5 : objs >= 6 || pub > avg ? 4 : 3;
     reason = `2 buku interaktif terbit (${objs} objek interaktif)`;
   } else {
-    // >= 3 published books = maximum +5 innovation reward
     bonusPoints = 5;
     reason = `Sangat produktif: ${pub} buku interaktif terbit (${objs} objek)`;
   }
@@ -253,7 +660,7 @@ export function computeBookInnovationBonus(params: {
 }
 
 /**
- * Main deterministic evaluator: computes ranked 6-pillar + Book Innovation
+ * Main deterministic evaluator: computes ranked 6-pillar (Option B Cumulative Fair) + Book Innovation
  * performance report for every active teacher in the tenant.
  */
 export function computeTeacherPerformanceRankings(
@@ -261,6 +668,7 @@ export function computeTeacherPerformanceRankings(
 ): {
   monthYm: string;
   scope: 'month' | 'semester';
+  semesterKey: 'ganjil' | 'genap';
   schoolSummary: {
     totalTeachers: number;
     evaluatedTeachers: number;
@@ -278,7 +686,8 @@ export function computeTeacherPerformanceRankings(
   const tenantId = input.tenantId;
   const scope: 'month' | 'semester' = input.scope === 'semester' ? 'semester' : 'month';
   const monthYm = resolveMonthYm(input.monthYm);
-  const matchTenant = (d: any) => !tenantId || tenantId === 'default' || !d?.tenantId || d.tenantId === tenantId;
+  const matchTenant = (d: any) =>
+    !tenantId || tenantId === 'default' || !d?.tenantId || d.tenantId === tenantId;
 
   const teachersRaw = (input.users || []).filter((u) => matchTenant(u) && isTeacherUser(u));
   const schedules = (input.schedules || []).filter(matchTenant);
@@ -297,8 +706,18 @@ export function computeTeacherPerformanceRankings(
   const supervisionFollowUps = (input.supervisionFollowUps || []).filter(matchTenant);
   const studentConsultations = (input.studentConsultations || []).filter(matchTenant);
   const studentCases = (input.studentCases || []).filter(matchTenant);
+  const academicYears = (input.academicYears || []).filter(matchTenant);
+  const academicSemesters = (input.academicSemesters || []).filter(matchTenant);
 
-  // Reuse existing SOP attendance + RPP compliance engine for Pillar 1 & 2
+  const normalizedCalEvents = (input.calendarEvents || []).map((ev) => normalizeCalendarEvent(ev));
+  const semWindow = resolveSemesterWindow({
+    scope,
+    monthYm,
+    academicYears,
+    academicSemesters,
+  });
+
+  // Reuse existing SOP attendance + RPP compliance engine for Pillar 1 & KBM RPP attachment rate
   const complianceRows = computeTeacherComplianceRows({
     teachers: teachersRaw,
     attendanceLogs,
@@ -368,11 +787,22 @@ export function computeTeacherPerformanceRankings(
       mySchedules.map((s) => String(s.className || '').trim()).filter(Boolean)
     ).size;
 
-    // --- PILAR 1: Disiplin SOP Absensi & Jurnal KBM (25%) ---
+    // Distinct assigned (className, subject) teaching pairs
+    const assignedPairsMap = new Map<string, { className: string; subject: string }>();
+    for (const s of mySchedules) {
+      const cls = String(s.className || '').trim();
+      const subj = String(s.subject || '').trim();
+      if (!cls || !subj) continue;
+      const key = `${normCompact(cls)}::${normCompact(subj)}`;
+      if (!assignedPairsMap.has(key)) assignedPairsMap.set(key, { className: cls, subject: subj });
+    }
+    const assignedPairs = Array.from(assignedPairsMap.values());
+
+    // --- PILAR 1: Disiplin SOP Absensi & Jurnal KBM (25%, Kendali Guru) ---
     const scheduledSop = comp?.scheduledSopSessions ?? 0;
     const loggedKbm = comp?.attendanceCount ?? 0;
     const missedSop = comp?.missedSopSessions ?? 0;
-    let sopScore: number | null = null;
+    let sopScore = 0;
     if (scheduledSop > 0 && comp?.sopAttendanceRate !== null && comp?.sopAttendanceRate !== undefined) {
       sopScore = clamp100(comp.sopAttendanceRate);
     } else if (loggedKbm > 0) {
@@ -383,47 +813,176 @@ export function computeTeacherPerformanceRankings(
         ? `${loggedKbm}/${scheduledSop} sesi terisi (${missedSop} terlewat)`
         : loggedKbm > 0
           ? `${loggedKbm} sesi KBM tercatat`
-          : 'Belum ada jadwal efektif pada periode ini';
+          : 'Belum ada absensi & jurnal KBM tercatat (0/25 poin)';
 
-    // --- PILAR 2: Kesiapan Perangkat Ajar: Prota/Promes & Kepatuhan RPP (20%) ---
+    // --- PILAR 2: Kesiapan Perangkat Ajar: Prota/Promes (25%) & RPP vs TP Terjadwal (75%) (20%, Kendali Guru) ---
     const myProta = protaPromes.filter((p) => String(p.teacherId || '') === uid);
+    const myDocs = teacherDocs.filter((d) => String(d.teacherId || '') === uid);
+    const myRppDocs = myDocs.filter(isRppDocument);
     const protaApproved = myProta.filter((p) => {
       const st = String(p.status || '').toUpperCase();
       return st === 'APPROVED' || st === 'CURRICULUM_VERIFIED' || st === 'VERIFIED';
     }).length;
-    let protaScore: number | null = null;
-    if (myProta.length > 0) {
-      const sumProta = myProta.reduce((acc, p) => {
-        const st = String(p.status || '').toUpperCase();
-        if (st === 'APPROVED') return acc + 100;
-        if (st === 'CURRICULUM_VERIFIED' || st === 'VERIFIED') return acc + 90;
-        if (st === 'SUBMITTED') return acc + 75;
-        return acc + 45;
-      }, 0);
-      protaScore = clamp100(sumProta / myProta.length);
-    } else if (subjects.length > 0 && scheduledSop > 0) {
-      protaScore = 0;
-    }
-
-    const rppArchiveCount = comp?.rppCount ?? 0;
+    const rppArchiveCount = comp?.rppCount ?? myRppDocs.length;
     const lkpdArchiveCount = comp?.lkpdCount ?? 0;
     const rppComplianceRate = comp?.rppComplianceRate ?? null;
-    let rppPartScore: number | null = rppComplianceRate;
-    if (rppPartScore === null && (rppArchiveCount > 0 || lkpdArchiveCount > 0)) {
-      rppPartScore = rppArchiveCount > 0 && lkpdArchiveCount > 0 ? 95 : 80;
+
+    // Pair-level evaluation so a teacher teaching 4 classes cannot score 100% with just 1 Prota
+    const targetPairs: Array<{ className: string; subject: string }> =
+      assignedPairs.length > 0
+        ? assignedPairs
+        : myProta.map((p) => ({
+            className: String(p.className || '').trim(),
+            subject: String(p.subject || '').trim(),
+          }));
+
+    const findBestProtaForPair = (cls: string, subj: string) => {
+      const matches = myProta.filter((p) => {
+        const clsOk = !cls || !p.className || normCompact(p.className) === normCompact(cls);
+        const subjOk = !subj || !p.subject || normCompact(p.subject) === normCompact(subj);
+        return clsOk && subjOk;
+      });
+      if (matches.length === 0) return null;
+      return matches.sort((a, b) => protaDocStatusScore(b) - protaDocStatusScore(a))[0];
+    };
+
+    let protaScoreSum = 0;
+    let protaCoveredPairs = 0;
+    let scheduledDueTpCount = 0;
+    let coveredDueTpCount = 0;
+    let pairsWithDueTps = 0;
+    let pairsWithoutProtaRppFallbackSum = 0;
+    let pairsWithoutProtaCount = 0;
+
+    for (const pair of targetPairs) {
+      const protaDoc = findBestProtaForPair(pair.className, pair.subject);
+      if (!protaDoc) {
+        pairsWithoutProtaCount += 1;
+        // Count RPPs uploaded for this pair even without Prota (strictly capped at 20% for this pair)
+        const pairRpps = myRppDocs.filter((d) => {
+          const clsOk = !d.className || !pair.className || normCompact(d.className) === normCompact(pair.className);
+          const subjOk = !d.subject || !pair.subject || normCompact(d.subject) === normCompact(pair.subject);
+          return clsOk && subjOk;
+        });
+        pairsWithoutProtaRppFallbackSum += Math.min(20, pairRpps.length * 10);
+        continue;
+      }
+
+      protaCoveredPairs += 1;
+      protaScoreSum += protaDocStatusScore(protaDoc);
+
+      const meetingDates = buildEffectiveMeetingDatesForPair({
+        teacherSchedules: mySchedules,
+        subject: pair.subject || String(protaDoc.subject || ''),
+        className: pair.className || String(protaDoc.className || ''),
+        startIso: semWindow.startIso,
+        endIso: semWindow.endIso,
+        normalizedCalEvents,
+      });
+
+      const allSemTps = extractScheduledTpsFromProta({
+        protaDoc,
+        semesterKey: semWindow.semesterKey,
+        meetingDates,
+      });
+
+      if (allSemTps.length === 0) continue;
+
+      // Filter TPs that are scheduled/due up to the evaluated period
+      const dueTps = allSemTps.filter((tp, idx) => {
+        if (scope === 'semester') return true;
+        if (tp.startDate) {
+          return tp.startDate <= semWindow.cutoffEndIso;
+        }
+        // Fallback when schedule dates are absent: proportional slice by semester month (1..6)
+        const dueCountApprox = Math.max(
+          1,
+          Math.ceil((allSemTps.length * semWindow.monthIndexInSemester) / 6)
+        );
+        return idx < dueCountApprox;
+      });
+
+      if (dueTps.length === 0) continue;
+
+      pairsWithDueTps += 1;
+      scheduledDueTpCount += dueTps.length;
+
+      // Match teacher's RPPs for this pair & semester
+      const pairRppDocs = myRppDocs.filter((d) => {
+        const clsOk = !d.className || !pair.className || normCompact(d.className) === normCompact(pair.className);
+        const subjOk = !d.subject || !pair.subject || normCompact(d.subject) === normCompact(pair.subject);
+        const semOk = !d.semesterKey || norm(d.semesterKey) === semWindow.semesterKey;
+        return clsOk && subjOk && semOk;
+      });
+
+      const consumedFallback = new Set<string>();
+      for (const tp of dueTps) {
+        if (pairRppDocs.some((doc) => doesRppCoverTp(doc, tp, consumedFallback))) {
+          coveredDueTpCount += 1;
+        }
+      }
     }
 
-    const perangkatParts = [protaScore, rppPartScore].filter((v): v is number => v !== null);
-    const perangkatScore =
-      perangkatParts.length > 0
-        ? clamp100(perangkatParts.reduce((a, b) => a + b, 0) / perangkatParts.length)
-        : null;
-    const perangkatDetail =
-      perangkatParts.length > 0
-        ? `Prota sah ${protaApproved}/${myProta.length} • RPP ${rppComplianceRate !== null ? `${rppComplianceRate}%` : `${rppArchiveCount} arsip`}`
-        : 'Belum ada perangkat ajar tercatat';
+    const totalTargetPairs = targetPairs.length;
+    const protaPartScore =
+      totalTargetPairs > 0
+        ? clamp100(protaScoreSum / totalTargetPairs)
+        : myProta.length > 0
+          ? clamp100(
+              myProta.reduce((acc, p) => acc + protaDocStatusScore(p), 0) / myProta.length
+            )
+          : 0;
 
-    // --- PILAR 3: Aktivitas LMS, Evaluasi & Ketepatan Koreksi (20%) ---
+    let tpRppCoverageRate: number | null = null;
+    let rppPartScore = 0;
+
+    if (scheduledDueTpCount > 0) {
+      const rawCoverage = (coveredDueTpCount / scheduledDueTpCount) * 100;
+      tpRppCoverageRate = clamp100(rawCoverage);
+
+      // Weight across all assigned teaching pairs (pairs without Prota drag proportional RPP readiness down)
+      const pairCoverageFactor =
+        totalTargetPairs > 0 ? protaCoveredPairs / totalTargetPairs : 1;
+      const fallbackUnprotaContribution =
+        totalTargetPairs > 0 ? pairsWithoutProtaRppFallbackSum / totalTargetPairs : 0;
+      const pairWeightedTpScore = rawCoverage * pairCoverageFactor + fallbackUnprotaContribution;
+
+      // Blend with real KBM RPP attachment compliance when KBM logs exist
+      rppPartScore =
+        rppComplianceRate !== null
+          ? clamp100(pairWeightedTpScore * 0.75 + rppComplianceRate * 0.25)
+          : clamp100(pairWeightedTpScore);
+    } else if (myProta.length > 0) {
+      // Teacher has Prota (e.g. legacy Prota without chapters/TPs or holiday month with 0 TPs due yet)
+      if (rppComplianceRate !== null) {
+        rppPartScore = clamp100(rppComplianceRate);
+      } else if (rppArchiveCount > 0) {
+        // Progressive fallback (never 1 RPP = 80!): target at least 4 RPPs/semester or 2/month when TP list absent
+        const fallbackTarget = scope === 'month' ? 2 : 6;
+        rppPartScore = clamp100((rppArchiveCount / fallbackTarget) * 100);
+      } else {
+        rppPartScore = 0;
+      }
+    } else if (rppArchiveCount > 0) {
+      // Uploaded RPP without creating Prota/Promes first -> strictly capped low (max 20% of RPP part => max 3 pts of 20!)
+      rppPartScore = Math.min(20, rppArchiveCount * 10);
+    }
+
+    const perangkatScore =
+      protaPartScore === 0 && rppPartScore === 0
+        ? 0
+        : clamp100(protaPartScore * 0.25 + rppPartScore * 0.75);
+
+    const perangkatDetail =
+      scheduledDueTpCount > 0
+        ? `Prota ${protaCoveredPairs}/${Math.max(1, totalTargetPairs)} mapel (${protaApproved} sah) • RPP ${coveredDueTpCount}/${scheduledDueTpCount} TP terjadwal (${tpRppCoverageRate}%)`
+        : myProta.length > 0
+          ? `Prota ${protaApproved}/${myProta.length} sah • ${rppArchiveCount} arsip RPP${pairsWithDueTps === 0 ? ' (belum ada rincian TP terjadwal di bulan ini)' : ''}`
+          : rppArchiveCount > 0
+            ? `Belum susun Prota/Promes (${rppArchiveCount} RPP belum terikat jadwal TP — maks 3/20 poin)`
+            : 'Belum ada Prota/Promes maupun arsip RPP (0/20 poin)';
+
+    // --- PILAR 3: Aktivitas LMS, Evaluasi & Ketepatan Koreksi (20%, Kendali Guru) ---
     const myMaterials = lmsMaterials.filter(
       (m) =>
         (String(m.teacherId || m.teacher_id || '') === uid ||
@@ -455,26 +1014,33 @@ export function computeTeacherPerformanceRankings(
     );
 
     const bookStatRaw = booksByTeacher.get(uid) || { pub: 0, draft: 0, objs: 0 };
-    const totalLmsOutputs = myMaterials.length + myAssignments.length + bookStatRaw.pub + myAssessments.length;
+    const totalLmsOutputs =
+      myMaterials.length + myAssignments.length + bookStatRaw.pub + myAssessments.length;
 
-    let lmsEvalScore: number | null = null;
+    // Progressive target (eliminates "1 upload = 75%" inflation)
+    const targetLmsOutputs =
+      scope === 'month'
+        ? Math.min(8, Math.max(3, classesCount || 3))
+        : Math.min(20, Math.max(8, (classesCount || 2) * 3));
+    const outputProgressScore =
+      totalLmsOutputs > 0 ? clamp100((totalLmsOutputs / targetLmsOutputs) * 100) : 0;
+
+    let lmsEvalScore = 0;
     if (mySubRows.length > 0) {
       const reviewRate = (myReviewedSubs.length / mySubRows.length) * 100;
-      const outputScore = Math.min(100, 60 + totalLmsOutputs * 10);
-      lmsEvalScore = clamp100(reviewRate * 0.6 + outputScore * 0.4);
-    } else if (totalLmsOutputs > 0) {
-      lmsEvalScore = clamp100(Math.min(100, 65 + totalLmsOutputs * 10));
-    } else if (loggedKbm >= 3) {
-      lmsEvalScore = 40; // Taught >= 3 meetings without any LMS material/task/assessment yet
+      lmsEvalScore = clamp100(reviewRate * 0.6 + outputProgressScore * 0.4);
+    } else {
+      lmsEvalScore = outputProgressScore;
     }
+
     const lmsDetail =
       mySubRows.length > 0
-        ? `Koreksi ${myReviewedSubs.length}/${mySubRows.length} tugas • ${myMaterials.length} materi • ${myAssessments.length} penilaian`
+        ? `Koreksi ${myReviewedSubs.length}/${mySubRows.length} tugas • ${totalLmsOutputs}/${targetLmsOutputs} target materi/evaluasi`
         : totalLmsOutputs > 0
-          ? `${myMaterials.length} materi • ${myAssignments.length} tugas • ${myAssessments.length} penilaian`
-          : 'Belum ada aktivitas LMS/penilaian';
+          ? `${totalLmsOutputs}/${targetLmsOutputs} target output (${myMaterials.length} materi • ${myAssignments.length} tugas • ${myAssessments.length} nilai)`
+          : `Belum ada aktivitas LMS/evaluasi (0/${targetLmsOutputs} target)`;
 
-    // --- PILAR 4: Kepuasan & Pemahaman Siswa — Refleksi Anonim (15%, min >= 3) ---
+    // --- PILAR 4: Kepuasan & Pemahaman Siswa — Refleksi Anonim (15%, Eksternal, min >= 3) ---
     const myReflections = lessonReflections.filter(
       (r) =>
         (String(r.teacherId || '') === uid || norm(r.teacherName) === norm(name)) &&
@@ -492,17 +1058,20 @@ export function computeTeacherPerformanceRankings(
       reflectionSatisfactionPercent !== null
         ? `${reflectionSatisfactionPercent}% kepuasan (${myReflections.length} respons anonim)`
         : myReflections.length > 0
-          ? `Sampel ${myReflections.length}/${PRINCIPAL_MIN_SAMPLE_RESPONSES} (belum masuk bobot)`
-          : 'Belum ada refleksi siswa pada periode ini';
+          ? `Menunggu sampel siswa ${myReflections.length}/${PRINCIPAL_MIN_SAMPLE_RESPONSES} (belum masuk plafon aktif)`
+          : 'Menunggu refleksi siswa (belum masuk plafon aktif)';
 
-    // --- PILAR 5: Hasil Supervisi Akademik (10%) ---
+    // --- PILAR 5: Hasil Supervisi Akademik (10%, Eksternal — Menunggu Jadwal KS) ---
     const mySupervisions = supervisions.filter((sup) => {
       const tid = String(sup.teacherId || sup.teacherUid || '').trim();
       const matched = tid ? tid === uid : norm(sup.teacherName) === norm(name);
       if (!matched) return false;
       const st = norm(sup.status);
       const hasScore = Number.isFinite(Number(sup.finalScore ?? sup.totalScore ?? sup.score));
-      return (st === 'completed' || st === 'selesai' || hasScore) && matchesPeriodDate(sup.date || sup.completedAt || sup.createdAt, monthYm, scope);
+      return (
+        (st === 'completed' || st === 'selesai' || hasScore) &&
+        matchesPeriodDate(sup.date || sup.completedAt || sup.createdAt, monthYm, scope)
+      );
     });
     const myOpenFollowUps = supervisionFollowUps.filter((fu) => {
       const tid = String(fu.teacherId || fu.teacherUid || '').trim();
@@ -525,9 +1094,9 @@ export function computeTeacherPerformanceRankings(
     const supervisiDetail =
       supervisionScore !== null
         ? `Rata-rata ${supervisionAvgScore} (${mySupervisions.length} supervisi${myOpenFollowUps.length > 0 ? `, ${myOpenFollowUps.length} RTL terbuka` : ''})`
-        : 'Belum ada jadwal supervisi selesai (bobot dinormalisasi)';
+        : 'Menunggu supervisi Kepala Sekolah (belum masuk plafon aktif)';
 
-    // --- PILAR 6: Respon Konsultasi & Pembinaan Siswa (10%) ---
+    // --- PILAR 6: Respon Konsultasi & Pembinaan Siswa (10%, Kendali Guru) ---
     const myConsults = studentConsultations.filter(
       (c) =>
         (String(c.teacherId || '') === uid || norm(c.teacherName) === norm(name)) &&
@@ -537,88 +1106,149 @@ export function computeTeacherPerformanceRankings(
       (c) => Boolean(String(c.teacherReply || c.reply || '').trim()) || norm(c.status) === 'answered'
     );
     const myNotes = studentCases.filter(
-      (c) =>
-        String(c.teacherId || '') === uid &&
-        matchesPeriodDate(c.createdAt, monthYm, scope)
+      (c) => String(c.teacherId || '') === uid && matchesPeriodDate(c.createdAt, monthYm, scope)
     );
 
-    let pembinaanScore: number | null = null;
+    const targetNotes = scope === 'month' ? 3 : 8;
+    const noteProgress = clamp100((myNotes.length / targetNotes) * 100);
+    let pembinaanScore = 0;
     if (myConsults.length > 0) {
       const replyRate = (answeredConsults.length / myConsults.length) * 100;
-      const noteBonus = Math.min(10, myNotes.length * 5);
-      pembinaanScore = clamp100(replyRate * 0.9 + noteBonus);
-    } else if (myNotes.length > 0) {
-      pembinaanScore = clamp100(Math.min(100, 75 + myNotes.length * 10));
+      pembinaanScore = clamp100(replyRate * 0.75 + noteProgress * 0.25);
+    } else {
+      pembinaanScore = noteProgress;
     }
     const pembinaanDetail =
       myConsults.length > 0
-        ? `${answeredConsults.length}/${myConsults.length} konsultasi dijawab • ${myNotes.length} catatan siswa`
+        ? `${answeredConsults.length}/${myConsults.length} konsultasi dijawab • ${myNotes.length}/${targetNotes} catatan pembinaan`
         : myNotes.length > 0
-          ? `${myNotes.length} catatan perkembangan/apresiasi siswa`
-          : 'Belum ada konsultasi/catatan pada periode ini';
+          ? `${myNotes.length}/${targetNotes} target catatan perkembangan/apresiasi siswa`
+          : `Belum ada konsultasi/catatan pembinaan (0/${targetNotes} target)`;
+
+    // Check whether this teacher has ANY real recorded activity in the period (otherwise BELUM_ADA_DATA)
+    const hasAnyActivity =
+      scheduledSop > 0 ||
+      loggedKbm > 0 ||
+      myProta.length > 0 ||
+      rppArchiveCount > 0 ||
+      lkpdArchiveCount > 0 ||
+      totalLmsOutputs > 0 ||
+      mySubRows.length > 0 ||
+      reflectionSatisfactionPercent !== null ||
+      supervisionScore !== null ||
+      myConsults.length > 0 ||
+      myNotes.length > 0;
+
+    const makePillar = (
+      key: TeacherPillarScore['key'],
+      label: string,
+      shortLabel: string,
+      weight: number,
+      control: 'teacher' | 'external',
+      score: number | null,
+      detail: string
+    ): TeacherPillarScore => {
+      const effectiveScore = control === 'teacher' && !hasAnyActivity ? null : score;
+      const weightedPoints =
+        effectiveScore !== null ? round1((effectiveScore * weight) / 100) : 0;
+      const isActiveInCeiling =
+        control === 'teacher' ? true : effectiveScore !== null;
+      return {
+        key,
+        label,
+        shortLabel,
+        weight,
+        control,
+        score: effectiveScore,
+        weightedPoints,
+        isActiveInCeiling,
+        detail,
+      };
+    };
 
     const pillars: TeacherPillarScore[] = [
-      {
-        key: 'sopKbm',
-        label: 'Disiplin SOP Absensi & Jurnal KBM',
-        shortLabel: 'SOP KBM',
-        weight: PILLAR_WEIGHTS.sopKbm,
-        score: sopScore,
-        detail: sopDetail,
-      },
-      {
-        key: 'perangkat',
-        label: 'Kesiapan Perangkat Ajar (Prota & RPP)',
-        shortLabel: 'Perangkat',
-        weight: PILLAR_WEIGHTS.perangkat,
-        score: perangkatScore,
-        detail: perangkatDetail,
-      },
-      {
-        key: 'lmsEvaluasi',
-        label: 'Aktivitas LMS, Penilaian & Koreksi',
-        shortLabel: 'LMS & Nilai',
-        weight: PILLAR_WEIGHTS.lmsEvaluasi,
-        score: lmsEvalScore,
-        detail: lmsDetail,
-      },
-      {
-        key: 'refleksiSiswa',
-        label: 'Kepuasan & Pemahaman Siswa (Anonim)',
-        shortLabel: 'Refleksi',
-        weight: PILLAR_WEIGHTS.refleksiSiswa,
-        score: reflectionSatisfactionPercent,
-        detail: refleksiDetail,
-      },
-      {
-        key: 'supervisi',
-        label: 'Hasil Supervisi Akademik',
-        shortLabel: 'Supervisi',
-        weight: PILLAR_WEIGHTS.supervisi,
-        score: supervisionScore,
-        detail: supervisiDetail,
-      },
-      {
-        key: 'pembinaan',
-        label: 'Respon Konsultasi & Pembinaan Siswa',
-        shortLabel: 'Pembinaan',
-        weight: PILLAR_WEIGHTS.pembinaan,
-        score: pembinaanScore,
-        detail: pembinaanDetail,
-      },
+      makePillar(
+        'sopKbm',
+        'Disiplin SOP Absensi & Jurnal KBM',
+        'SOP KBM',
+        PILLAR_WEIGHTS.sopKbm,
+        'teacher',
+        sopScore,
+        sopDetail
+      ),
+      makePillar(
+        'perangkat',
+        'Kesiapan Perangkat Ajar (Prota & RPP Terjadwal)',
+        'Perangkat',
+        PILLAR_WEIGHTS.perangkat,
+        'teacher',
+        perangkatScore,
+        perangkatDetail
+      ),
+      makePillar(
+        'lmsEvaluasi',
+        'Aktivitas LMS, Penilaian & Koreksi',
+        'LMS & Nilai',
+        PILLAR_WEIGHTS.lmsEvaluasi,
+        'teacher',
+        lmsEvalScore,
+        lmsDetail
+      ),
+      makePillar(
+        'refleksiSiswa',
+        'Kepuasan & Pemahaman Siswa (Anonim)',
+        'Refleksi',
+        PILLAR_WEIGHTS.refleksiSiswa,
+        'external',
+        reflectionSatisfactionPercent,
+        refleksiDetail
+      ),
+      makePillar(
+        'supervisi',
+        'Hasil Supervisi Akademik',
+        'Supervisi',
+        PILLAR_WEIGHTS.supervisi,
+        'external',
+        supervisionScore,
+        supervisiDetail
+      ),
+      makePillar(
+        'pembinaan',
+        'Respon Konsultasi & Pembinaan Siswa',
+        'Pembinaan',
+        PILLAR_WEIGHTS.pembinaan,
+        'teacher',
+        pembinaanScore,
+        pembinaanDetail
+      ),
     ];
 
-    // Auto-normalized weighted average across pillars that have real data
-    const activePillars = pillars.filter((p) => p.score !== null);
-    const activeWeightSum = activePillars.reduce((acc, p) => acc + p.weight, 0);
-    const baseScore =
-      activeWeightSum > 0
-        ? Math.round(
-            (activePillars.reduce((acc, p) => acc + (p.score as number) * p.weight, 0) /
-              activeWeightSum) *
-              10
-          ) / 10
-        : null;
+    // --- OPTION B: Pure Cumulative Weighted Points + Transparent Active Ceiling ---
+    const pendingExternalPillars: PendingExternalPillar[] = [];
+    let activeMaxPoints = TEACHER_CONTROLLED_BASE_POINTS; // Always 75 for the 4 teacher-controlled pillars
+    if (reflectionSatisfactionPercent !== null) {
+      activeMaxPoints += PILLAR_WEIGHTS.refleksiSiswa;
+    } else {
+      pendingExternalPillars.push({
+        key: 'refleksiSiswa',
+        label: 'Refleksi Siswa',
+        weight: PILLAR_WEIGHTS.refleksiSiswa,
+      });
+    }
+    if (supervisionScore !== null) {
+      activeMaxPoints += PILLAR_WEIGHTS.supervisi;
+    } else {
+      pendingExternalPillars.push({
+        key: 'supervisi',
+        label: 'Supervisi KS',
+        weight: PILLAR_WEIGHTS.supervisi,
+      });
+    }
+
+    const rawCumulativeSum = round1(
+      pillars.reduce((acc, p) => acc + p.weightedPoints, 0)
+    );
+    const baseScore = hasAnyActivity ? rawCumulativeSum : null;
 
     // --- NILAI PLUS: INOVASI PRODUKSI BUKU INTERAKTIF (+0..+5) ---
     const bookStats = computeBookInnovationBonus({
@@ -632,13 +1262,16 @@ export function computeTeacherPerformanceRankings(
     const finalScore =
       baseScore !== null
         ? Math.min(100, Math.round(baseScore + bookStats.bonusPoints))
-        : bookStats.bonusPoints > 0
-          ? Math.min(100, 75 + bookStats.bonusPoints)
-          : null;
+        : null;
 
-    const grade = resolvePerformanceGrade(finalScore);
+    const activeAchievementPercent =
+      baseScore !== null && activeMaxPoints > 0
+        ? Math.min(100, Math.round(((baseScore + bookStats.bonusPoints) / activeMaxPoints) * 100))
+        : null;
 
-    // Recognition badges
+    const grade = resolvePerformanceGrade(activeAchievementPercent);
+
+    // Recognition badges (only awarded on genuine substantive achievement)
     const badges: string[] = [];
     if (bookStats.bonusPoints >= 3 || bookStats.publishedBooksCount >= 2) {
       badges.push('Inovator Buku Digital');
@@ -649,7 +1282,7 @@ export function computeTeacherPerformanceRankings(
     if (reflectionSatisfactionPercent !== null && reflectionSatisfactionPercent >= 90) {
       badges.push('Favorit Siswa');
     }
-    if (perangkatScore !== null && perangkatScore >= 90) {
+    if (perangkatScore >= 90 && protaApproved > 0 && (scheduledDueTpCount === 0 || coveredDueTpCount >= scheduledDueTpCount)) {
       badges.push('Perangkat Lengkap');
     }
 
@@ -659,24 +1292,43 @@ export function computeTeacherPerformanceRankings(
       improvementHints.push(
         `Lengkapi ${missedSop} sesi absensi & jurnal KBM yang masih terlewat sesuai jadwal kalender.`
       );
+    } else if (hasAnyActivity && loggedKbm === 0) {
+      improvementHints.push(
+        'Catat absensi & jurnal KBM secara rutin untuk membuka bobot terbesar (25 poin).'
+      );
     }
-    if (rppComplianceRate !== null && rppComplianceRate < 85) {
+    if (myProta.length === 0 && (subjects.length > 0 || rppArchiveCount > 0)) {
+      improvementHints.push(
+        'Susun & ajukan Prota/Promes ke Waka Kurikulum terlebih dahulu agar pemenuhan RPP per TP terjadwal terhitung penuh (20 poin).'
+      );
+    } else if (scheduledDueTpCount > 0 && coveredDueTpCount < scheduledDueTpCount) {
+      const remainingTp = scheduledDueTpCount - coveredDueTpCount;
+      improvementHints.push(
+        `Lengkapi ${remainingTp} RPP lagi untuk memenuhi seluruh ${scheduledDueTpCount} TP yang terjadwal pada periode ini (${coveredDueTpCount}/${scheduledDueTpCount} TP terpenuhi).`
+      );
+    } else if (rppComplianceRate !== null && rppComplianceRate < 85) {
       improvementHints.push(
         `Tautkan arsip RPP pada setiap sesi absensi KBM (saat ini kepatuhan RPP ${rppComplianceRate}%).`
       );
-    } else if (myProta.length === 0 && subjects.length > 0) {
-      improvementHints.push('Susun & ajukan Prota/Promes ke Waka Kurikulum agar perangkat ajar lengkap.');
     }
     const unreviewedSubs = mySubRows.length - myReviewedSubs.length;
     if (unreviewedSubs > 0) {
       improvementHints.push(
         `Periksa/konfirmasi ${unreviewedSubs} pengumpulan tugas atau LKS fisik siswa di Kelas Digital (LMS).`
       );
+    } else if (hasAnyActivity && totalLmsOutputs < targetLmsOutputs) {
+      improvementHints.push(
+        `Tambahkan materi, tugas, atau asesmen di LMS/Nilai (${totalLmsOutputs}/${targetLmsOutputs} target periode ini).`
+      );
     }
     const unansweredConsults = myConsults.length - answeredConsults.length;
     if (unansweredConsults > 0) {
       improvementHints.push(
         `Balas ${unansweredConsults} pertanyaan konsultasi siswa di tab Siswa & Ekskul.`
+      );
+    } else if (hasAnyActivity && myNotes.length < targetNotes) {
+      improvementHints.push(
+        `Catat pembinaan/apresiasi perkembangan siswa (${myNotes.length}/${targetNotes} target periode ini).`
       );
     }
     if (bookStats.publishedBooksCount === 0) {
@@ -700,6 +1352,9 @@ export function computeTeacherPerformanceRankings(
       baseScore,
       bookInnovationBonus: bookStats.bonusPoints,
       finalScore,
+      activeMaxPoints,
+      activeAchievementPercent,
+      pendingExternalPillars,
       grade,
       pillars,
       bookStats,
@@ -710,6 +1365,12 @@ export function computeTeacherPerformanceRankings(
         rppComplianceRate,
         protaTotal: myProta.length,
         protaApproved,
+        assignedSubjectClassPairs: totalTargetPairs,
+        protaCoveredPairs,
+        scheduledDueTpCount,
+        coveredDueTpCount,
+        tpRppCoverageRate,
+        semesterKey: semWindow.semesterKey,
         rppArchiveCount,
         lkpdArchiveCount,
         lmsMaterialsCount: myMaterials.length,
@@ -731,7 +1392,7 @@ export function computeTeacherPerformanceRankings(
     };
   });
 
-  // Sort: highest finalScore -> highest bookInnovationBonus -> publishedBooksCount -> baseScore -> name
+  // Sort: evaluated first -> highest finalScore (real cumulative pts) -> highest activeAchievementPercent -> bookBonus -> name
   const rankedTeachers = computedRows
     .sort((a, b) => {
       const aHas = a.finalScore !== null ? 1 : 0;
@@ -739,6 +1400,8 @@ export function computeTeacherPerformanceRankings(
       if (aHas !== bHas) return bHas - aHas;
       const scoreDiff = (b.finalScore ?? -1) - (a.finalScore ?? -1);
       if (scoreDiff !== 0) return scoreDiff;
+      const achDiff = (b.activeAchievementPercent ?? -1) - (a.activeAchievementPercent ?? -1);
+      if (achDiff !== 0) return achDiff;
       if (b.bookInnovationBonus !== a.bookInnovationBonus) {
         return b.bookInnovationBonus - a.bookInnovationBonus;
       }
@@ -759,9 +1422,15 @@ export function computeTeacherPerformanceRankings(
         ) / 10
       : null;
 
+  // Podium Top 3 strictly requires at least `BAIK` (>= 70% achievement on active pillars) — no false golden medals!
+  const podiumQualified = evaluated.filter(
+    (t) => (t.activeAchievementPercent ?? 0) >= 70
+  );
+
   return {
     monthYm,
     scope,
+    semesterKey: semWindow.semesterKey,
     schoolSummary: {
       totalTeachers: rankedTeachers.length,
       evaluatedTeachers: evaluated.length,
@@ -773,7 +1442,7 @@ export function computeTeacherPerformanceRankings(
       totalPublishedBooks,
       bookInnovatorsCount: rankedTeachers.filter((t) => t.bookInnovationBonus > 0).length,
     },
-    top3: evaluated.slice(0, 3),
+    top3: podiumQualified.slice(0, 3),
     teachers: rankedTeachers,
   };
 }
