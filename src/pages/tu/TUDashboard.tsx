@@ -7,6 +7,7 @@ import { useRef } from 'react';
 import { collection, query, getDocs, orderBy, doc, addDoc, updateDoc, serverTimestamp, deleteDoc, where } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { ExamPrintCenter } from '../curriculum/ExamManagementPanel';
+import TuLjkPrintQueuePanel from '../../components/academic/TuLjkPrintQueuePanel';
 import LegalDocumentsConsole from '../../components/legal/LegalDocumentsConsole';
 import SetupChecklistWidget from '../../components/onboarding/SetupChecklistWidget';
 import { useOnboarding } from '../../contexts/OnboardingContext';
@@ -50,6 +51,7 @@ export default function TUDashboard() {
   const { profile } = useAuth();
   const isSuperAdmin = profile?.role === 'super_admin';
   const [activeTab, setActiveTab] = useState<'overview' | 'letters' | 'legal' | 'templates' | 'students' | 'student_cards' | 'parents' | 'exam_print'>('overview');
+  const [examPrintSubTab, setExamPrintSubTab] = useState<'exam_docs' | 'ljk_queue'>('exam_docs');
 
   return (
     <div className="max-w-7xl mx-auto space-y-5 sm:space-y-6 pb-20">
@@ -145,17 +147,43 @@ export default function TUDashboard() {
       {activeTab === 'students' && <StudentDataPanel />}
       {activeTab === 'student_cards' && <StudentCardStudioPanel />}
       {activeTab === 'exam_print' && (
-        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
-          <div className="mb-6">
-            <h2 className="text-xl font-bold text-gray-900 flex items-center gap-2">
-              <Printer className="w-6 h-6 text-orange-600" />
-              Pusat Cetak Dokumen Ujian
-            </h2>
-            <p className="text-gray-500 text-sm mt-1">
-              Cetak kelengkapan ujian (Berita Acara, Denah, Jadwal Ruang, Label Meja) berdasarkan data jadwal yang telah disusun oleh Kurikulum.
-            </p>
+        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6 space-y-6">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-gray-100 pb-4">
+            <div>
+              <h2 className="text-xl font-bold text-gray-900 flex items-center gap-2">
+                <Printer className="w-6 h-6 text-orange-600" />
+                Pusat Cetak Dokumen Ujian &amp; LJK Guru
+              </h2>
+              <p className="text-gray-500 text-sm mt-1">
+                Cetak kelengkapan ujian dari Kurikulum maupun antrean cetak LJK berkode warna guru beserta pasfoto siswa.
+              </p>
+            </div>
+            <div className="inline-flex bg-gray-100 p-1 rounded-xl border border-gray-200 self-start">
+              <button
+                type="button"
+                onClick={() => setExamPrintSubTab('exam_docs')}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors ${
+                  examPrintSubTab === 'exam_docs'
+                    ? 'bg-white text-gray-900 shadow-sm'
+                    : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                Dokumen Ruang Ujian
+              </button>
+              <button
+                type="button"
+                onClick={() => setExamPrintSubTab('ljk_queue')}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors ${
+                  examPrintSubTab === 'ljk_queue'
+                    ? 'bg-orange-600 text-white shadow-sm'
+                    : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                Antrean Cetak LJK Guru
+              </button>
+            </div>
           </div>
-          <ExamPrintCenter />
+          {examPrintSubTab === 'exam_docs' ? <ExamPrintCenter /> : <TuLjkPrintQueuePanel />}
         </div>
       )}
       {activeTab === 'legal' && <LegalDocumentsConsole mode="tu" />}
