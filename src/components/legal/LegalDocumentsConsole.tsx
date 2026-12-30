@@ -24,6 +24,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useTenant } from '../../foundation/tenant/TenantContext';
 import { usePeriod } from '../../contexts/PeriodContext';
 import { getCurriculumMasterResult } from '../../domains/teacher/services';
+import { isPlatformStaffUser } from '../../foundation/security/platformRoles';
 import {
   TeacherLegalDocument,
   SchoolLetterheadInfo,
@@ -224,15 +225,26 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
           if (tenantId && tenantId !== 'default' && u.tenantId && String(u.tenantId) !== tenantId) {
             return false;
           }
-          const primaryRole = String(u.role || '').trim();
-          const extraRoles = Array.isArray(u.additionalRoles) ? u.additionalRoles.map(String) : [];
-          // Always include if referenced in curriculum teaching loads (fixes raw UID bug!)
-          if (activeCurriculumUids.has(uid)) return true;
-          // Exclude pure platform SaaS accounts & students/parents/applicants
-          if (u.isPlatformAdmin === true || primaryRole === 'platform_admin' || primaryRole === 'platform_support') {
+          // STRICT Zero-Trust Platform Isolation: NEVER leak SaaS platform accounts (primary or additionalRoles)
+          if (isPlatformStaffUser(u)) {
             return false;
           }
-          if (primaryRole === 'student' || primaryRole === 'parent' || primaryRole === 'applicant') {
+          const status = String(u.status || 'active').trim().toLowerCase();
+          if (status === 'suspended' || status === 'disabled' || status === 'graduated') {
+            return activeCurriculumUids.has(uid);
+          }
+          const primaryRole = String(u.role || '').trim();
+          const extraRoles = Array.isArray(u.additionalRoles) ? u.additionalRoles.map(String) : [];
+          // Always include genuine school accounts referenced in curriculum teaching loads (fixes raw UID bug!)
+          if (activeCurriculumUids.has(uid)) return true;
+          // Exclude pure technical school operator accounts (`super_admin`/`school_admin`) & students/parents/applicants
+          if (
+            primaryRole === 'super_admin' ||
+            primaryRole === 'school_admin' ||
+            primaryRole === 'student' ||
+            primaryRole === 'parent' ||
+            primaryRole === 'applicant'
+          ) {
             return false;
           }
           // Include all school PTK roles (Kepala Sekolah, Waka Kurikulum, Guru, TU, Bendahara, Panitia PPDB)

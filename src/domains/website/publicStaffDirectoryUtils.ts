@@ -24,10 +24,15 @@ const PUBLIC_STAFF_ROLE_CONFIG: Record<
   admission_staff: { label: 'Panitia PPDB', category: 'staf', rank: 6 },
 };
 
-const PLATFORM_ROLES = new Set<string>(['platform_admin', 'platform_support']);
+const PLATFORM_ROLES = new Set<string>([
+  'platform_admin',
+  'platform_engineer',
+  'platform_support',
+]);
 
 const SYSTEM_OR_NON_STAFF_PRIMARY_ROLES = new Set<string>([
   'platform_admin',
+  'platform_engineer',
   'platform_support',
   'super_admin',
   'school_admin',

@@ -15,6 +15,7 @@ export const PLATFORM_ROLE_LABELS: Record<PlatformRoleKey, string> = {
 export interface RoleBearingProfile {
   role?: string | null;
   additionalRoles?: string[] | null;
+  isPlatformAdmin?: boolean;
 }
 
 export function getAllProfileRoles(profile?: RoleBearingProfile | null): string[] {
@@ -34,6 +35,9 @@ export function resolvePlatformRole(
   profile?: RoleBearingProfile | null,
   activeRole?: string | null,
 ): PlatformRoleKey | null {
+  if (profile?.isPlatformAdmin === true && (!activeRole || activeRole === 'platform_admin')) {
+    return 'platform_admin';
+  }
   const allRoles = getAllProfileRoles(profile);
 
   if (
@@ -51,9 +55,9 @@ export function resolvePlatformRole(
 }
 
 export function isPlatformAdminUser(profile?: RoleBearingProfile | null): boolean {
-  return resolvePlatformRole(profile) === 'platform_admin';
+  return Boolean(profile?.isPlatformAdmin === true) || resolvePlatformRole(profile) === 'platform_admin';
 }
 
 export function isPlatformStaffUser(profile?: RoleBearingProfile | null): boolean {
-  return resolvePlatformRole(profile) !== null;
+  return Boolean(profile?.isPlatformAdmin === true) || resolvePlatformRole(profile) !== null;
 }

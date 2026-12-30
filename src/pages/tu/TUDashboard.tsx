@@ -12,6 +12,7 @@ import LegalDocumentsConsole from '../../components/legal/LegalDocumentsConsole'
 import SetupChecklistWidget from '../../components/onboarding/SetupChecklistWidget';
 import { useOnboarding } from '../../contexts/OnboardingContext';
 import { useTenant } from '../../foundation/tenant/TenantContext';
+import { isPlatformStaffUser } from '../../foundation/security/platformRoles';
 import {
   loadSchoolLetterhead,
   loadSchoolNumberingConfig,
@@ -917,7 +918,14 @@ function LettersPanel() {
         });
 
       const teachers = rawUsers
-        .filter((u) => staffRoles.has(String(u.role || '')))
+        .filter((u) => {
+          if (isPlatformStaffUser(u)) return false;
+          const status = String(u.status || 'active').trim().toLowerCase();
+          if (status === 'suspended' || status === 'disabled' || status === 'graduated') return false;
+          const primaryRole = String(u.role || '').trim();
+          if (primaryRole === 'super_admin' || primaryRole === 'school_admin') return false;
+          return staffRoles.has(primaryRole);
+        })
         .map((u) => normalizeUserDocToMailMergeRecipient(u, 'teacher'))
         .sort((a, b) => a.name.localeCompare(b.name, 'id'));
 

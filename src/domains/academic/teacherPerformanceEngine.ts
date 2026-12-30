@@ -251,12 +251,24 @@ function matchesPeriodDate(rawDate: unknown, monthYm: string, scope: 'month' | '
 
 function isTeacherUser(u: any): boolean {
   if (!u) return false;
+  if (u.isPlatformAdmin === true) return false;
   const st = norm(u.status || 'active');
   if (st === 'suspended' || st === 'disabled' || st === 'graduated') return false;
+  const primaryRole = norm(u.role);
   const roles = [
-    norm(u.role),
+    primaryRole,
     ...(Array.isArray(u.additionalRoles) ? u.additionalRoles.map(norm) : []),
   ];
+  if (
+    roles.includes('platform_admin') ||
+    roles.includes('platform_engineer') ||
+    roles.includes('platform_support')
+  ) {
+    return false;
+  }
+  if (primaryRole === 'super_admin' || primaryRole === 'school_admin') {
+    return false;
+  }
   return roles.includes('teacher');
 }
 
