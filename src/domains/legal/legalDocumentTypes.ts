@@ -41,6 +41,12 @@ export interface TeachingAssignmentRow {
   hours: number;
 }
 
+export interface ExtraTaskEquivalencyRow {
+  taskName: string;
+  detail?: string;
+  hours: number;
+}
+
 export interface TeacherLegalDocument {
   id: string;
   tenantId: string;
@@ -72,6 +78,7 @@ export interface TeacherLegalDocument {
   contentText?: string;
   legalBasis?: string;
   teachingAssignments?: TeachingAssignmentRow[];
+  extraTaskEquivalencies?: ExtraTaskEquivalencyRow[];
   homeroomClass?: string;
   piketDays?: string[];
   totalJp?: number;

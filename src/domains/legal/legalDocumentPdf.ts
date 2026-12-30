@@ -312,30 +312,78 @@ export async function downloadLegalDocumentPdf(
     y += 3;
   }
 
-  // 6. Teaching Assignments Table (if SK Pembagian Tugas Mengajar)
-  if (Array.isArray(docItem.teachingAssignments) && docItem.teachingAssignments.length > 0) {
+  // 6. Teaching Assignments & Extra Task Equivalency Table (unified for Generate Massal & Custom SK)
+  const teachRows = Array.isArray(docItem.teachingAssignments) ? docItem.teachingAssignments : [];
+  const extraRows = Array.isArray(docItem.extraTaskEquivalencies) ? docItem.extraTaskEquivalencies : [];
+  if (teachRows.length > 0 || extraRows.length > 0) {
+    const teachJp = teachRows.reduce((s, r) => s + Number(r.hours || 0), 0);
+    const extraJp = extraRows.reduce((s, r) => s + Number(r.hours || 0), 0);
+    const grandTotalJp = docItem.totalJp ?? teachJp + extraJp;
+    const hasBoth = teachRows.length > 0 && extraRows.length > 0;
+
+    const tableBody: any[] = [];
+    const subHeaderRowIndices = new Set<number>();
+
+    if (hasBoth) {
+      subHeaderRowIndices.add(tableBody.length);
+      tableBody.push([{ content: 'A. Beban Mengajar Tatap Muka', colSpan: 4 }]);
+    }
+    teachRows.forEach((row, idx) => {
+      tableBody.push([String(idx + 1), row.subject, row.className, `${row.hours} JP`]);
+    });
+
+    if (hasBoth) {
+      subHeaderRowIndices.add(tableBody.length);
+      tableBody.push([{ content: 'B. Tugas Tambahan (Ekuivalensi Beban Kerja)', colSpan: 4 }]);
+    }
+    extraRows.forEach((row, idx) => {
+      tableBody.push([
+        String(hasBoth ? idx + 1 : teachRows.length + idx + 1),
+        row.taskName,
+        row.detail || 'Tugas Tambahan',
+        `${row.hours} JP`,
+      ]);
+    });
+
+    const totalRowIndex = tableBody.length;
+    tableBody.push([
+      '',
+      extraRows.length > 0 ? 'TOTAL BEBAN KERJA' : 'TOTAL BEBAN MENGAJAR',
+      hasBoth
+        ? `Tatap Muka ${teachJp} JP + Tugas Tambahan ${extraJp} JP`
+        : docItem.homeroomClass && extraRows.length === 0
+          ? `Tugas Tambahan: Wali Kelas ${docItem.homeroomClass}`
+          : extraRows.length > 0
+            ? 'Ekuivalensi Tugas Tambahan'
+            : '',
+      `${grandTotalJp} JP`,
+    ]);
+
     autoTable(pdf, {
       startY: y,
       margin: { left: marginX, right: marginX },
-      head: [['No', 'Mata Pelajaran', 'Kelas / Rombel', 'Beban (JP/Minggu)']],
-      body: [
-        ...docItem.teachingAssignments.map((row, idx) => [
-          String(idx + 1),
-          row.subject,
-          row.className,
-          `${row.hours} JP`,
-        ]),
+      head: [
         [
-          '',
-          'TOTAL BEBAN MENGAJAR',
-          docItem.homeroomClass ? `Tugas Tambahan: Wali Kelas ${docItem.homeroomClass}` : '',
-          `${docItem.totalJp ?? docItem.teachingAssignments.reduce((s, r) => s + r.hours, 0)} JP`,
+          'No',
+          extraRows.length > 0 ? 'Mata Pelajaran / Tugas Tambahan' : 'Mata Pelajaran',
+          extraRows.length > 0 ? 'Kelas / Keterangan Tugas' : 'Kelas / Rombel',
+          'Beban (JP/Minggu)',
         ],
       ],
+      body: tableBody,
       styles: { fontSize: 9, cellPadding: 2.5 },
       headStyles: { fillColor: [30, 58, 138], textColor: 255, fontStyle: 'bold' },
+      columnStyles: {
+        0: { cellWidth: 11, halign: 'center' },
+        3: { cellWidth: 30, halign: 'right' },
+      },
       didParseCell: (data) => {
-        if (data.row.index === docItem.teachingAssignments!.length) {
+        if (data.section === 'body' && subHeaderRowIndices.has(data.row.index)) {
+          data.cell.styles.fontStyle = 'bold';
+          data.cell.styles.fillColor = [248, 250, 252];
+          data.cell.styles.textColor = [51, 65, 85];
+        }
+        if (data.section === 'body' && data.row.index === totalRowIndex) {
           data.cell.styles.fontStyle = 'bold';
           data.cell.styles.fillColor = [241, 245, 249];
         }

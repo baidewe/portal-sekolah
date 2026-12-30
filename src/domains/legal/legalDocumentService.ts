@@ -6,6 +6,7 @@ import {
   LegalIssuerInstitution,
   SchoolLetterheadInfo,
   TeachingAssignmentRow,
+  ExtraTaskEquivalencyRow,
   toRomanMonth,
 } from './legalDocumentTypes';
 import {
@@ -390,6 +391,7 @@ export async function createAppGeneratedLegalDoc(params: {
   contentText: string;
   legalBasis?: string;
   teachingAssignments?: TeachingAssignmentRow[];
+  extraTaskEquivalencies?: ExtraTaskEquivalencyRow[];
   homeroomClass?: string;
   piketDays?: string[];
   totalJp?: number;
@@ -430,9 +432,14 @@ export async function createAppGeneratedLegalDoc(params: {
     contentText: params.contentText.trim(),
     legalBasis: params.legalBasis?.trim() || '',
     teachingAssignments: params.teachingAssignments || [],
+    extraTaskEquivalencies: params.extraTaskEquivalencies || [],
     homeroomClass: params.homeroomClass || '',
     piketDays: params.piketDays || [],
-    totalJp: params.totalJp,
+    totalJp:
+      params.totalJp ??
+      ((params.teachingAssignments || []).reduce((s, r) => s + Number(r.hours || 0), 0) +
+        (params.extraTaskEquivalencies || []).reduce((s, r) => s + Number(r.hours || 0), 0) ||
+        undefined),
     taskPeriod: params.taskPeriod || '',
     taskLocation: params.taskLocation || '',
     signatureProvider: 'INTERNAL_QR_SHA256',

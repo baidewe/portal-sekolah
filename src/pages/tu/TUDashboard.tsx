@@ -9,6 +9,7 @@ import { db } from '../../lib/firebase';
 import { ExamPrintCenter } from '../curriculum/ExamManagementPanel';
 import TuLjkPrintQueuePanel from '../../components/academic/TuLjkPrintQueuePanel';
 import LegalDocumentsConsole from '../../components/legal/LegalDocumentsConsole';
+import OfficialSchoolLetterhead from '../../components/common/OfficialSchoolLetterhead';
 import SetupChecklistWidget from '../../components/onboarding/SetupChecklistWidget';
 import { useOnboarding } from '../../contexts/OnboardingContext';
 import { useTenant } from '../../foundation/tenant/TenantContext';
@@ -793,6 +794,11 @@ function LettersPanel() {
   const [inspectBatchLetter, setInspectBatchLetter] = useState<any | null>(null);
   const [inspectBatchQuery, setInspectBatchQuery] = useState('');
   const [inspectBatchClass, setInspectBatchClass] = useState('ALL');
+  const [draftLetterPreview, setDraftLetterPreview] = useState<{
+    items: Array<{ nomor: string; title: string; tujuan: string; content: string; issuedDate: string }>;
+    pendingAutoDownload: boolean | null;
+    activeIndex: number;
+  } | null>(null);
 
   // Unified Permendagri 83/2022 Numbering State
   const [numberingConfig, setNumberingConfig] = useState<SchoolLetterNumberingConfig | null>(null);
@@ -1277,6 +1283,51 @@ function LettersPanel() {
     return `Guru & Staf Terpilih (${count} Penerima)`;
   };
 
+  const openLetterDraftPreview = (pendingAutoDownload: boolean | null) => {
+    if (!selectedTemplate) return;
+    if (recipientMode === 'single_manual') {
+      if (!letterData.tujuan.trim()) {
+        alert('Mohon isi Tujuan Surat terlebih dahulu.');
+        return;
+      }
+      let generatedContent = selectedTemplate.content;
+      Object.entries(letterData.variables).forEach(([key, val]) => {
+        const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        generatedContent = generatedContent.replace(new RegExp(`\\{\\{${escapedKey}\\}\\}`, 'g'), val);
+      });
+      setDraftLetterPreview({
+        items: [
+          {
+            nomor: letterData.nomor.trim() || '-',
+            title: selectedTemplate.name,
+            tujuan: letterData.tujuan.trim(),
+            content: generatedContent,
+            issuedDate: letterData.issuedDate,
+          },
+        ],
+        pendingAutoDownload,
+        activeIndex: 0,
+      });
+      return;
+    }
+
+    if (!liveBatchPreview || liveBatchPreview.items.length === 0) {
+      alert('Pilih minimal 1 penerima surat massal terlebih dahulu.');
+      return;
+    }
+    setDraftLetterPreview({
+      items: liveBatchPreview.items.map((item) => ({
+        nomor: item.nomor,
+        title: selectedTemplate.name,
+        tujuan: item.tujuan,
+        content: item.content,
+        issuedDate: letterData.issuedDate,
+      })),
+      pendingAutoDownload,
+      activeIndex: 0,
+    });
+  };
+
   const generateLetter = async (autoDownloadPdf = false) => {
     if (!selectedTemplate) return;
     setIsSubmittingLetter(true);
@@ -1330,6 +1381,7 @@ function LettersPanel() {
           );
         }
 
+        setDraftLetterPreview(null);
         setShowForm(false);
         setSelectedTemplate(null);
         setSingleQuickPickUid('');
@@ -1396,6 +1448,7 @@ function LettersPanel() {
       );
       window.setTimeout(() => setNumberingNotice(''), 6000);
 
+      setDraftLetterPreview(null);
       setShowForm(false);
       setSelectedTemplate(null);
       setSelectedClasses([]);
@@ -2462,19 +2515,28 @@ function LettersPanel() {
             </div>
           )}
 
-          {/* Action Buttons */}
+          {/* Action Buttons — Mandatory A4 Draft Preview SOP before committing official number */}
           <div className="flex flex-wrap justify-end gap-2.5 pt-3 border-t border-gray-100">
             <button
               type="button"
-              onClick={() => void generateLetter(false)}
+              onClick={() => openLetterDraftPreview(null)}
               disabled={!canSubmit}
-              className="px-5 py-2.5 rounded-lg border border-orange-300 text-orange-700 bg-orange-50 hover:bg-orange-100 text-sm font-semibold transition-colors disabled:opacity-50"
+              className="px-4 py-2.5 rounded-lg border border-gray-300 text-gray-800 bg-white hover:bg-gray-50 text-sm font-semibold transition-colors disabled:opacity-50 inline-flex items-center gap-1.5"
             >
-              {isSubmittingLetter ? 'Menyimpan...' : 'Simpan ke Arsip Saja'}
+              <Eye className="w-4 h-4 text-orange-600" />
+              Pratinjau Draf A4
             </button>
             <button
               type="button"
-              onClick={() => void generateLetter(true)}
+              onClick={() => openLetterDraftPreview(false)}
+              disabled={!canSubmit}
+              className="px-5 py-2.5 rounded-lg border border-orange-300 text-orange-700 bg-orange-50 hover:bg-orange-100 text-sm font-semibold transition-colors disabled:opacity-50"
+            >
+              {isSubmittingLetter ? 'Menyimpan...' : 'Tinjau & Simpan ke Arsip'}
+            </button>
+            <button
+              type="button"
+              onClick={() => openLetterDraftPreview(true)}
               disabled={!canSubmit}
               className="bg-orange-600 text-white px-6 py-2.5 rounded-lg text-sm font-bold hover:bg-orange-700 transition-colors disabled:opacity-50 inline-flex items-center gap-2"
             >
@@ -2482,8 +2544,8 @@ function LettersPanel() {
               {isSubmittingLetter
                 ? 'Menyimpan & Menyusun PDF...'
                 : recipientMode === 'single_manual'
-                  ? 'Simpan & Cetak PDF (A4)'
-                  : `Simpan & Cetak PDF Massal (${resolvedBatchRecipients.length} Hal A4)`}
+                  ? 'Tinjau, Simpan & Cetak PDF (A4)'
+                  : `Tinjau, Simpan & Cetak Massal (${resolvedBatchRecipients.length} Hal A4)`}
             </button>
           </div>
         </div>
@@ -2579,6 +2641,208 @@ function LettersPanel() {
           </tbody>
         </table>
       </div>
+
+      {/* Modal Pratinjau Draf A4 Resmi Sebelum Terbit (SOP Anti-Gegabah Surat Keluar TU) */}
+      {draftLetterPreview && draftLetterPreview.items.length > 0 && (() => {
+        const curItem =
+          draftLetterPreview.items[draftLetterPreview.activeIndex] || draftLetterPreview.items[0];
+        const totalItems = draftLetterPreview.items.length;
+        const formattedDate = curItem.issuedDate
+          ? new Date(`${curItem.issuedDate}T00:00:00`).toLocaleDateString('id-ID', {
+              day: 'numeric',
+              month: 'long',
+              year: 'numeric',
+            })
+          : '-';
+        return (
+          <div className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4">
+            <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden">
+              <div className="px-6 py-4 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <FileText className="w-4 h-4 text-orange-600 shrink-0" />
+                    <h3 className="font-bold text-slate-900 text-sm sm:text-base truncate">
+                      Pratinjau Draf Surat Resmi — {curItem.title}
+                    </h3>
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                      Draf Belum Diterbitkan
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-0.5 font-mono">
+                    {curItem.nomor} {totalItems > 1 ? `• Penerima #${draftLetterPreview.activeIndex + 1} dari ${totalItems}` : ''}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {totalItems > 1 && (
+                    <div className="inline-flex items-center gap-1 bg-white border border-slate-300 rounded-lg px-2 py-1 text-xs">
+                      <button
+                        type="button"
+                        disabled={draftLetterPreview.activeIndex <= 0}
+                        onClick={() =>
+                          setDraftLetterPreview((p) =>
+                            p ? { ...p, activeIndex: Math.max(0, p.activeIndex - 1) } : null
+                          )
+                        }
+                        className="px-1.5 py-0.5 rounded hover:bg-slate-100 disabled:opacity-40 font-bold"
+                      >
+                        ‹
+                      </button>
+                      <span className="font-mono text-[11px] text-slate-700 px-1">
+                        {draftLetterPreview.activeIndex + 1}/{totalItems}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={draftLetterPreview.activeIndex >= totalItems - 1}
+                        onClick={() =>
+                          setDraftLetterPreview((p) =>
+                            p ? { ...p, activeIndex: Math.min(totalItems - 1, p.activeIndex + 1) } : null
+                          )
+                        }
+                        className="px-1.5 py-0.5 rounded hover:bg-slate-100 disabled:opacity-40 font-bold"
+                      >
+                        ›
+                      </button>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={isSubmittingLetter}
+                    onClick={() => setDraftLetterPreview(null)}
+                    className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold"
+                  >
+                    Kembali Edit
+                  </button>
+
+                  {draftLetterPreview.pendingAutoDownload !== null && (
+                    <button
+                      type="button"
+                      disabled={isSubmittingLetter}
+                      onClick={() => void generateLetter(Boolean(draftLetterPreview.pendingAutoDownload))}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold shadow-2xs"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {isSubmittingLetter
+                        ? 'Memproses...'
+                        : draftLetterPreview.pendingAutoDownload
+                          ? totalItems > 1
+                            ? `Yakin Benar • Simpan & Cetak ${totalItems} Hal A4`
+                            : 'Yakin Benar • Simpan & Cetak PDF (A4)'
+                          : 'Yakin Benar • Simpan ke Arsip'}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setDraftLetterPreview(null)}
+                    className="p-2 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="px-6 py-2.5 bg-amber-50 border-b border-amber-200 text-amber-950 text-xs font-semibold">
+                SOP PRATINJAU DRAF — Periksa Kop Surat, Nomor Permendagri 83, Tujuan, dan kerataan isi surat sebelum nomor surat resmi dicatat ke buku agenda.
+              </div>
+
+              <div className="flex-1 overflow-y-auto bg-slate-100 p-4 sm:p-8">
+                <div className="max-w-[760px] mx-auto bg-white rounded-lg shadow-md border border-slate-200 p-8 sm:p-12 text-slate-900 space-y-5 text-xs">
+                  <OfficialSchoolLetterhead letterhead={letterhead} compact />
+
+                  <div className="flex flex-wrap items-start justify-between gap-4 pt-1">
+                    <div className="space-y-0.5">
+                      <div className="grid grid-cols-[72px_12px_1fr]">
+                        <span>Nomor</span>
+                        <span>:</span>
+                        <span className="font-mono font-semibold">{curItem.nomor}</span>
+                      </div>
+                      <div className="grid grid-cols-[72px_12px_1fr]">
+                        <span>Lampiran</span>
+                        <span>:</span>
+                        <span>-</span>
+                      </div>
+                      <div className="grid grid-cols-[72px_12px_1fr]">
+                        <span>Perihal</span>
+                        <span>:</span>
+                        <span className="font-bold">{curItem.title}</span>
+                      </div>
+                    </div>
+                    <div className="text-right text-slate-700">
+                      {letterhead.city ? `${letterhead.city}, ` : ''}
+                      {formattedDate}
+                    </div>
+                  </div>
+
+                  <div className="pt-1 space-y-0.5">
+                    <div>Kepada Yth.</div>
+                    <div className="font-bold text-slate-900">{curItem.tujuan}</div>
+                    <div>Di tempat</div>
+                  </div>
+
+                  <div className="space-y-1.5 leading-relaxed text-slate-800 pt-1">
+                    {parseOfficialLetterBody(curItem.content).map((block, bIdx) => {
+                      if (block.type === 'blank') {
+                        return <div key={bIdx} className="h-2" />;
+                      }
+                      if (block.type === 'kv_block') {
+                        return (
+                          <div key={bIdx} className="pl-4 py-1 space-y-1">
+                            {block.rows.map((row, rIdx) => (
+                              <div
+                                key={rIdx}
+                                className="grid grid-cols-[minmax(125px,max-content)_12px_1fr] gap-x-1 items-baseline"
+                              >
+                                <span className="text-slate-800">{row.label}</span>
+                                <span className="text-slate-800 text-center">:</span>
+                                <span className={row.boldValue ? 'font-bold text-slate-900' : 'text-slate-900'}>
+                                  {row.value}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      }
+                      return (
+                        <p key={bIdx} className={block.bold ? 'font-bold text-slate-900' : 'text-justify text-slate-800'}>
+                          {block.text}
+                        </p>
+                      );
+                    })}
+                  </div>
+
+                  <div className="pt-6 flex justify-end">
+                    <div className="min-w-[210px] text-left space-y-1">
+                      <div>Mengetahui,</div>
+                      <div className="font-bold">Kepala Sekolah</div>
+                      <div className="h-14 flex items-center">
+                        {letterhead.principalSignatureUrl ? (
+                          <img
+                            src={letterhead.principalSignatureUrl}
+                            alt="Spesimen TTD"
+                            className="max-h-12 object-contain"
+                          />
+                        ) : (
+                          <span className="text-[11px] text-slate-400 italic">[ Ruang Tanda Tangan ]</span>
+                        )}
+                      </div>
+                      <div className="font-bold underline text-slate-900">
+                        {letterhead.principalName || 'Kepala Sekolah'}
+                      </div>
+                      {letterhead.principalNip && (
+                        <div className="font-mono text-[11px] text-slate-600">
+                          NIP. {letterhead.principalNip}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Modal Daftar Penerima Surat Massal & Cetak Satuan */}
       {inspectBatchLetter && (
