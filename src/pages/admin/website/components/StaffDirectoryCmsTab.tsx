@@ -17,6 +17,7 @@ import { useTenant } from '../../../../foundation/tenant/TenantContext';
 import { websiteService } from '../../../../domains/website/services/WebsiteService';
 import { TenantPublicProfile } from '../../../../domains/website/types';
 import { resolveSectionConfig } from '../../../../domains/website/templates/templateRegistry';
+import { resolvePublicStaffRole } from '../../../../domains/website/publicStaffDirectoryUtils';
 
 interface CmsStaffRow {
   uid: string;
@@ -29,15 +30,6 @@ interface CmsStaffRow {
   teacherConsented: boolean;
   sortRank: number;
 }
-
-const ROLE_META: Record<string, { label: string; rank: number }> = {
-  admin: { label: 'Kepala Sekolah', rank: 1 },
-  curriculum: { label: 'Waka Kurikulum', rank: 2 },
-  teacher: { label: 'Guru Mata Pelajaran', rank: 3 },
-  tu: { label: 'Tata Usaha', rank: 4 },
-  bendahara: { label: 'Bendahara Sekolah', rank: 5 },
-  admission_staff: { label: 'Panitia PPDB', rank: 6 },
-};
 
 export default function StaffDirectoryCmsTab() {
   const { hasPermission } = useAuth();
@@ -92,14 +84,7 @@ export default function StaffDirectoryCmsTab() {
           if (status === 'inactive' || status === 'suspended' || status === 'deleted' || u.isVirtual === true) {
             return;
           }
-          const roleCandidates = [
-            String(u.role || ''),
-            ...(Array.isArray(u.additionalRoles) ? u.additionalRoles.map(String) : []),
-          ].filter(Boolean);
-          const matched = roleCandidates
-            .map((r) => ROLE_META[r])
-            .filter(Boolean)
-            .sort((a, b) => a.rank - b.rank)[0];
+          const matched = resolvePublicStaffRole(u);
           if (!matched) return;
 
           const name = String(u.name || u.displayName || '').trim();
@@ -108,7 +93,7 @@ export default function StaffDirectoryCmsTab() {
           rows.push({
             uid,
             name,
-            photoUrl: String(u.photoUrl || '').trim(),
+            photoUrl: String(u.photoUrl || u.photoURL || '').trim(),
             roleLabel: matched.label,
             specialization: String(u.specialization || '').trim(),
             education: String(u.education || '').trim(),

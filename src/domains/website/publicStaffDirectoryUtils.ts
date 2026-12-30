@@ -24,37 +24,56 @@ const PUBLIC_STAFF_ROLE_CONFIG: Record<
   admission_staff: { label: 'Panitia PPDB', category: 'staf', rank: 6 },
 };
 
-const EXCLUDED_ROLES = new Set<string>([
-  'student',
-  'parent',
-  'applicant',
+const PLATFORM_ROLES = new Set<string>(['platform_admin', 'platform_support']);
+
+const SYSTEM_OR_NON_STAFF_PRIMARY_ROLES = new Set<string>([
   'platform_admin',
   'platform_support',
   'super_admin',
+  'school_admin',
+  'student',
+  'parent',
+  'applicant',
 ]);
 
-function resolveBestPublicStaffRole(
+/**
+ * Resolves the highest-ranking public school PTK role for a user.
+ * Strictly excludes:
+ * - Any Platform SaaS account (`platform_admin`, `platform_support`, `isPlatformAdmin === true`)
+ * - Any technical School Operator / Admin account (`role === 'super_admin'` / `'school_admin'`, e.g. OFFC account)
+ *   even if it holds operational `additionalRoles` like `curriculum` or `tu`
+ * - Students, parents, and PPDB applicants
+ */
+export function resolvePublicStaffRole(
   rawUser: Record<string, any>
 ): { label: string; category: PublicStaffCategory; rank: number } | null {
-  const candidates = [
-    String(rawUser.role || '').trim(),
-    ...(Array.isArray(rawUser.additionalRoles)
-      ? rawUser.additionalRoles.map((r: any) => String(r || '').trim())
-      : []),
-  ].filter(Boolean);
+  if (!rawUser || typeof rawUser !== 'object') return null;
 
-  // Exclude pure platform/student/parent accounts unless they explicitly hold a school PTK role
+  // 1. Strict Zero-Trust Platform Isolation
+  if (rawUser.isPlatformAdmin === true) return null;
+
+  const primaryRole = String(rawUser.role || '').trim();
+  const extraRoles = Array.isArray(rawUser.additionalRoles)
+    ? rawUser.additionalRoles.map((r: any) => String(r || '').trim()).filter(Boolean)
+    : [];
+
+  if (PLATFORM_ROLES.has(primaryRole) || extraRoles.some((r) => PLATFORM_ROLES.has(r))) {
+    return null;
+  }
+
+  // 2. Exclude technical School Admin (`super_admin`) & non-staff primary roles
+  if (SYSTEM_OR_NON_STAFF_PRIMARY_ROLES.has(primaryRole)) {
+    return null;
+  }
+
+  // 3. Genuine school PTK accounts only
+  const candidates = [primaryRole, ...extraRoles].filter(Boolean);
   const matched = candidates
     .map((r) => PUBLIC_STAFF_ROLE_CONFIG[r])
     .filter(Boolean)
     .sort((a, b) => a.rank - b.rank);
 
-  if (matched.length > 0) return matched[0];
-
-  if (candidates.every((r) => EXCLUDED_ROLES.has(r))) {
-    return null;
-  }
-  return null;
+  return matched[0] || null;
 }
 
 /**
@@ -98,7 +117,7 @@ export function buildPublicStaffDirectory(params: {
     if (raw.showOnPublicWebsite === false) continue;
     if (hiddenSet.has(uid)) continue;
 
-    const roleInfo = resolveBestPublicStaffRole(raw);
+    const roleInfo = resolvePublicStaffRole(raw);
     if (!roleInfo) continue;
 
     const name = String(raw.name || raw.displayName || '').trim();
@@ -108,7 +127,7 @@ export function buildPublicStaffDirectory(params: {
     items.push({
       id: uid,
       name,
-      photoUrl: String(raw.photoUrl || '').trim(),
+      photoUrl: String(raw.photoUrl || raw.photoURL || '').trim(),
       roleLabel: roleInfo.label,
       category: roleInfo.category,
       specialization: String(raw.specialization || '').trim(),
