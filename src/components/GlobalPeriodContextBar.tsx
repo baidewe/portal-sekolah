@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { usePeriod } from '../contexts/PeriodContext';
 import { useAuth } from '../contexts/AuthContext';
-import { Calendar, ChevronDown, Clock, AlertTriangle } from 'lucide-react';
+import { Calendar, ChevronDown, Clock, AlertTriangle, Check, Lock } from 'lucide-react';
 import { AcademicYear, AcademicSemesterMaster } from '../domains/academic/types';
 import { academicYearService, academicSemesterService } from '../domains/academic/services';
 
@@ -41,7 +41,7 @@ export default function GlobalPeriodContextBar() {
   const isStaff = ['super_admin', 'admin', 'curriculum', 'tu', 'bendahara', 'teacher'].includes(profile?.role || '');
 
   if (loading) {
-    return <div className="h-10 bg-gray-50 border-b border-gray-200 animate-pulse"></div>;
+    return <div className="h-10 bg-white border-b border-neutral-900/[0.08] print:hidden" />;
   }
 
   if (!viewingYear || !viewingSemester) {
@@ -49,82 +49,110 @@ export default function GlobalPeriodContextBar() {
   }
 
   const isViewingPast = viewingYear.id !== activeYear?.id || viewingSemester.id !== activeSemester?.id;
+  const formatSemesterType = (rawType?: string) => {
+    const upper = String(rawType || '').trim().toUpperCase();
+    if (upper === 'GANJIL') return 'Ganjil';
+    if (upper === 'GENAP') return 'Genap';
+    return rawType || '-';
+  };
 
   return (
-    <div className="relative z-20">
-      {/* Top Banner (If ReadOnly/Past) */}
+    <div className="relative z-20 print:hidden">
+      {/* Top Banner (If ReadOnly/Past — preserved high-contrast operational safety indicator) */}
       {isViewingPast && (
-        <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 flex items-center justify-center text-sm font-medium text-amber-800">
-          <AlertTriangle className="w-4 h-4 mr-2 text-amber-600" />
-          Anda sedang melihat arsip periode masa lalu ({viewingYear.name} - {viewingSemester.type}). Semua data bersifat Read-Only.
+        <div className="bg-amber-50 border-b border-amber-200/90 px-4 py-2 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs sm:text-sm font-medium text-amber-900">
+          <span className="inline-flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" strokeWidth={1.5} />
+            <span>
+              Arsip periode{' '}
+              <span className="font-mono tabular-nums">{viewingYear.name}</span> · Semester{' '}
+              {formatSemesterType(viewingSemester.type)} (hanya baca)
+            </span>
+          </span>
           <button 
             onClick={resetToActive}
-            className="ml-4 text-amber-900 underline hover:text-amber-700"
+            className="text-amber-950 underline underline-offset-2 hover:text-amber-700 transition-colors duration-150"
           >
-            Kembali ke Periode Aktif
+            Kembali ke periode aktif
           </button>
         </div>
       )}
 
-      {/* Main Bar inside Navbar (or just below it) */}
-      <div className={`border-b ${isViewingPast ? 'bg-amber-50/70 border-amber-200' : 'bg-white border-slate-200'} px-4 sm:px-6 lg:px-8 py-2 flex flex-wrap items-center justify-between gap-2`}>
-        <div className="flex flex-wrap items-center text-xs sm:text-sm gap-y-1">
-          <Calendar className={`w-4 h-4 mr-2 flex-shrink-0 ${isViewingPast ? 'text-amber-600' : 'text-emerald-700'}`} />
-          <span className="text-slate-500 mr-1.5">Konteks Data:</span>
-          <span className={`font-semibold ${isViewingPast ? 'text-amber-900' : 'text-slate-800'}`}>
-            TA {viewingYear.name} • Semester {viewingSemester.type}
-          </span>
-          {!isViewingPast && (
-             <span className="ml-2.5 inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
-               <span className="w-1.5 h-1.5 bg-emerald-600 rounded-full mr-1.5"></span>
-               Sistem Aktif
-             </span>
-          )}
-        </div>
-
-        {isStaff && (
-          <div className="relative">
-            <button 
-              onClick={() => setIsOpen(!isOpen)}
-              className="flex items-center text-xs sm:text-sm font-medium text-slate-700 hover:text-emerald-800 bg-white border border-slate-200 hover:border-emerald-300 rounded-lg px-3 py-1.5 transition-colors"
-            >
-              <Clock className="w-3.5 h-3.5 mr-1.5 text-emerald-700" />
-              Mesin Waktu
-              <ChevronDown className="w-3.5 h-3.5 ml-1.5 text-slate-400" />
-            </button>
-
-            {isOpen && (
-              <div className="absolute right-0 mt-1.5 w-64 bg-white rounded-xl shadow-sm border border-slate-200 py-2 z-40">
-                <div className="px-4 py-2 border-b border-slate-100">
-                  <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Pilih Konteks Waktu</p>
-                </div>
-                <div className="max-h-64 overflow-y-auto">
-                  {years.map(y => (
-                    <div key={y.id} className="px-2 py-1">
-                      <div className="text-xs font-semibold text-slate-400 px-2 py-1">{y.name} {y.id === activeYear?.id && '(Aktif)'}</div>
-                      {(semesters[y.id!] || []).map(s => (
-                        <button
-                          key={s.id}
-                          onClick={() => {
-                            setViewingContext(y, s);
-                            setIsOpen(false);
-                          }}
-                          className={`w-full text-left px-3 py-2 text-sm rounded-lg transition-colors ${
-                            viewingSemester?.id === s.id 
-                              ? 'bg-emerald-50 text-emerald-800 font-semibold' 
-                              : 'text-slate-700 hover:bg-slate-50'
-                          }`}
-                        >
-                          Semester {s.type} {s.state === 'ACTIVE' && '✨'} {s.state === 'ARCHIVED' && '🔒'}
-                        </button>
-                      ))}
-                    </div>
-                  ))}
-                </div>
-              </div>
+      {/* Main Bar aligned to app shell max-width */}
+      <div className={`border-b ${isViewingPast ? 'bg-amber-50/40 border-amber-200/80' : 'bg-white/90 border-neutral-900/[0.08]'}`}>
+        <div className="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-2 flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm min-w-0">
+            <Calendar className={`w-4 h-4 shrink-0 ${isViewingPast ? 'text-amber-700' : 'text-neutral-500'}`} strokeWidth={1.5} />
+            <span className="text-neutral-500 hidden sm:inline">Konteks data</span>
+            <span className={`font-mono tabular-nums font-medium ${isViewingPast ? 'text-amber-950' : 'text-neutral-900'}`}>
+              TA {viewingYear.name}
+            </span>
+            <span className="text-neutral-300" aria-hidden="true">/</span>
+            <span className={`font-medium ${isViewingPast ? 'text-amber-950' : 'text-neutral-800'}`}>
+              Semester {formatSemesterType(viewingSemester.type)}
+            </span>
+            {!isViewingPast && (
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/80">
+                <span className="w-1.5 h-1.5 bg-emerald-600 rounded-full" />
+                Aktif
+              </span>
             )}
           </div>
-        )}
+
+          {isStaff && (
+            <div className="relative shrink-0">
+              <button 
+                onClick={() => setIsOpen(!isOpen)}
+                className="flex items-center gap-2 text-xs sm:text-sm font-medium text-neutral-700 hover:text-neutral-900 bg-white hover:bg-neutral-50 border border-neutral-900/[0.1] rounded-lg px-3 py-1.5 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600/30"
+              >
+                <Clock className="w-4 h-4 text-neutral-500" strokeWidth={1.5} />
+                <span>Mesin waktu</span>
+                <ChevronDown className="w-4 h-4 text-neutral-500" strokeWidth={1.5} />
+              </button>
+
+              {isOpen && (
+                <div className="absolute right-0 mt-1.5 w-64 bg-white rounded-xl shadow-[0_8px_24px_rgba(0,0,0,0.06)] border border-neutral-900/[0.08] p-1.5">
+                  <div className="px-2.5 py-1.5 border-b border-neutral-900/[0.06] mb-1">
+                    <p className="text-xs font-medium text-neutral-500">Pilih konteks waktu</p>
+                  </div>
+                  <div className="max-h-64 overflow-y-auto space-y-1">
+                    {years.map(y => (
+                      <div key={y.id} className="space-y-0.5">
+                        <div className="text-xs font-mono tabular-nums font-medium text-neutral-500 px-2.5 py-1">
+                          {y.name} {y.id === activeYear?.id && '(Aktif)'}
+                        </div>
+                        {(semesters[y.id!] || []).map(s => (
+                          <button
+                            key={s.id}
+                            onClick={() => {
+                              setViewingContext(y, s);
+                              setIsOpen(false);
+                            }}
+                            className={`w-full flex items-center justify-between text-left px-2.5 py-1.5 text-sm rounded-lg transition-colors duration-150 ${
+                              viewingSemester?.id === s.id 
+                                ? 'bg-blue-50 text-blue-700 font-medium' 
+                                : 'text-neutral-700 hover:bg-neutral-50'
+                            }`}
+                          >
+                            <span>Semester {formatSemesterType(s.type)}</span>
+                            <span className="inline-flex items-center gap-1">
+                              {s.state === 'ACTIVE' && (
+                                <Check className="w-3.5 h-3.5 text-emerald-600" strokeWidth={1.75} aria-label="Semester aktif" />
+                              )}
+                              {s.state === 'ARCHIVED' && (
+                                <Lock className="w-3.5 h-3.5 text-neutral-400" strokeWidth={1.5} aria-label="Diarsipkan" />
+                              )}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

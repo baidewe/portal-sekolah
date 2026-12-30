@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTenant } from '../../foundation/tenant/TenantContext';
-import { Award, TrendingUp, Calendar, BookOpen, User, QrCode, CreditCard, PlusCircle, CheckCircle2, Clock, XCircle, Trash2, Upload, Lock, RefreshCw, Copy, Check, Unlink, Moon } from 'lucide-react';
+import { Award, TrendingUp, Calendar, BookOpen, User, QrCode, CreditCard, PlusCircle, CheckCircle2, Clock, XCircle, Trash2, Upload, Lock, RefreshCw, Copy, Check, Unlink, Moon, ShieldCheck } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { doc, getDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
@@ -24,6 +24,7 @@ import AlumniBookShelfView from './AlumniBookShelfView';
 import PublishedRaportViewerCard from '../../components/academic/PublishedRaportViewerCard';
 import StudentBiodataFormCard from '../../components/academic/StudentBiodataFormCard';
 import StudentDailyReflectionCard from '../../components/student/StudentDailyReflectionCard';
+import StudentDisciplineLeaderboardCard from '../../components/student/StudentDisciplineLeaderboardCard';
 import StudentEngagementHub from '../../components/student/StudentEngagementHub';
 import AccountSecurityCard from '../../components/auth/AccountSecurityCard';
 import PassportPhotoCropperModal from '../../components/shared/PassportPhotoCropperModal';
@@ -35,6 +36,8 @@ export default function StudentDashboard() {
   const [activeTab, setActiveTab] = useState<'dashboard' | 'schedule' | 'lms' | 'engagement' | 'payment' | 'profile'>('dashboard');
   const [showIdCard, setShowIdCard] = useState(false);
   const [cardConfig, setCardConfig] = useState<StudentCardTemplateConfig | null>(null);
+  const [liveSemesterPoints, setLiveSemesterPoints] = useState<number | null>(null);
+  const [liveMonthPoints, setLiveMonthPoints] = useState<number | null>(null);
 
   useEffect(() => {
     if (!showIdCard) return;
@@ -87,44 +90,94 @@ export default function StudentDashboard() {
   }
 
   return (
-    <div className="space-y-5 sm:space-y-6">
+    <div className="space-y-6">
       <SchoolNotReadyBanner roleLabel="Siswa" />
-      <div className="bg-white rounded-xl shadow-none sm:shadow-sm border border-slate-200 overflow-hidden">
-        <div className="p-5 sm:p-7 bg-gradient-to-br from-emerald-800 to-emerald-700 text-white">
-          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-5">
-            <div>
-              <div className="flex flex-wrap items-center gap-2.5"><h2 className="text-xl sm:text-2xl font-bold tracking-tight">Halo, {profile?.name || 'Siswa'}!</h2>{profile?.className && <span className="px-3 py-0.5 bg-white/15 text-white rounded-full text-xs sm:text-sm font-semibold border border-white/25">Kelas {profile.className}</span>}</div>
-              <p className="text-emerald-100 text-sm mt-1">Selamat datang di portal pembelajaran.</p><button className="mt-3 min-h-[40px] inline-flex items-center space-x-2 text-sm font-medium bg-white/15 hover:bg-white/25 transition-colors border border-white/25 rounded-lg px-3.5 py-2 backdrop-blur-sm" onClick={() => setShowIdCard(true)}><User className="w-4 h-4" /><span>Lihat Kartu Pelajar</span></button>
+      <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.04)] border border-neutral-900/[0.08] overflow-hidden">
+        <div className="p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-5">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h2 className="text-xl sm:text-2xl font-semibold tracking-[-0.015em] text-neutral-900">
+                {profile?.name || 'Portal Siswa'}
+              </h2>
+              {profile?.className && (
+                <span className="font-mono tabular-nums px-2 py-0.5 bg-neutral-100 text-neutral-700 rounded-md text-xs font-medium border border-neutral-900/[0.08]">
+                  Kelas {profile.className}
+                </span>
+              )}
             </div>
-            <div className="bg-white/15 backdrop-blur-sm px-5 py-3.5 rounded-xl border border-white/20 text-center w-full sm:w-auto">
-              <div className="flex items-center justify-center space-x-2 text-emerald-100 mb-1">
-                <Award className="w-4 h-4" />
-                <span className="text-xs font-semibold uppercase tracking-wider">Total Poin</span>
-              </div>
-              <div className="text-3xl sm:text-4xl font-extrabold">{profile?.points || 0}</div>
+            <p className="text-sm text-neutral-500 mt-1">
+              Portal pembelajaran, jadwal pelajaran, dan rekap poin kedisiplinan
+            </p>
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              <a
+                href={(() => {
+                  try {
+                    const mode = localStorage.getItem('tenantRoutingMode');
+                    const sub = localStorage.getItem('lastTenantSubdomain');
+                    if (mode === 'saas' && sub) return `/s/${sub}/ujian`;
+                  } catch {
+                    // ignore
+                  }
+                  return '/ujian';
+                })()}
+                className="inline-flex items-center gap-2 text-xs sm:text-sm bg-blue-700 hover:bg-blue-800 text-white font-medium transition-colors duration-150 rounded-lg px-3.5 py-2"
+              >
+                <ShieldCheck className="w-4 h-4" strokeWidth={1.5} />
+                <span>Portal ujian (CBT)</span>
+              </a>
+              <button
+                type="button"
+                className="inline-flex items-center gap-2 text-xs sm:text-sm bg-white hover:bg-neutral-50 text-neutral-800 font-medium transition-colors duration-150 border border-neutral-900/[0.12] rounded-lg px-3.5 py-2"
+                onClick={() => setShowIdCard(true)}
+              >
+                <User className="w-4 h-4 text-neutral-500" strokeWidth={1.5} />
+                <span>Lihat kartu pelajar</span>
+              </button>
             </div>
           </div>
+
+          <div className="bg-neutral-50 px-5 py-3.5 rounded-xl border border-neutral-900/[0.08] w-full sm:w-auto sm:min-w-[176px]">
+            <div className="flex items-center justify-between gap-2 text-neutral-500">
+              <span className="text-xs font-medium">Total poin</span>
+              <Award className="w-4 h-4 text-neutral-400" strokeWidth={1.5} />
+            </div>
+            <div className="font-mono tabular-nums text-3xl font-medium text-neutral-900 mt-1 leading-none">
+              {liveSemesterPoints ?? profile?.points ?? 0}
+            </div>
+            {liveMonthPoints !== null && (
+              <div className="font-mono tabular-nums text-xs text-emerald-700 mt-1.5 font-medium">
+                +{liveMonthPoints} poin bulan ini
+              </div>
+            )}
+          </div>
         </div>
-        <div className="flex border-t border-slate-200 overflow-x-auto no-scrollbar">
-          {['dashboard', 'schedule', 'lms', 'engagement', 'payment', 'profile'].map(tab => (
-            <button 
-              key={tab}
-              onClick={() => setActiveTab(tab as any)}
-              className={`flex-1 whitespace-nowrap px-4 py-3.5 text-center font-semibold text-sm capitalize transition-colors ${activeTab === tab ? 'text-emerald-800 border-b-2 border-emerald-700 bg-emerald-50/50' : 'text-slate-500 hover:text-slate-800 hover:bg-slate-50'}`}
-            >
-              {tab === 'dashboard'
-                ? 'Dashboard'
-                : tab === 'schedule'
-                  ? 'Jadwal'
-                  : tab === 'lms'
-                    ? 'Kelas Digital'
-                    : tab === 'engagement'
-                      ? 'Minat & Ekskul'
-                      : tab === 'payment'
-                        ? 'Pembayaran'
-                        : 'Profil'}
-            </button>
-          ))}
+
+        <div className="px-4 sm:px-5 py-2.5 bg-neutral-50/80 border-t border-neutral-900/[0.06]">
+          <nav className="flex items-center gap-1 overflow-x-auto" aria-label="Navigasi Portal Siswa">
+            {['dashboard', 'schedule', 'lms', 'engagement', 'payment', 'profile'].map(tab => (
+              <button
+                key={tab}
+                onClick={() => setActiveTab(tab as any)}
+                className={`whitespace-nowrap px-3.5 py-1.5 rounded-lg border font-medium text-xs sm:text-[13px] transition-colors duration-150 ${
+                  activeTab === tab
+                    ? 'bg-white text-neutral-900 border-neutral-900/[0.08] shadow-[0_1px_2px_rgba(0,0,0,0.05)]'
+                    : 'border-transparent text-neutral-600 hover:text-neutral-900 hover:bg-neutral-200/50'
+                }`}
+              >
+                {tab === 'dashboard'
+                  ? 'Dashboard'
+                  : tab === 'schedule'
+                    ? 'Jadwal'
+                    : tab === 'lms'
+                      ? 'Kelas Digital'
+                      : tab === 'engagement'
+                        ? 'Minat & Ekskul'
+                        : tab === 'payment'
+                          ? 'Pembayaran'
+                          : 'Profil'}
+              </button>
+            ))}
+          </nav>
         </div>
       </div>
 
@@ -141,7 +194,15 @@ export default function StudentDashboard() {
             tenantId={activeTenant?.id}
             schoolName={activeTenant?.name}
           />
-          <DashboardTab />
+          <DashboardTab
+            tenantId={activeTenant?.id}
+            studentUid={profile?.uid}
+            className={profile?.className}
+            onPointsLoaded={(semPts, monPts) => {
+              setLiveSemesterPoints(semPts);
+              setLiveMonthPoints(monPts);
+            }}
+          />
         </div>
       )}
       {activeTab === 'schedule' && <ScheduleTab profile={profile} />}
@@ -151,23 +212,24 @@ export default function StudentDashboard() {
       {activeTab === 'profile' && <ProfileTab profile={profile} refreshProfile={refreshProfile} />}
 
       {showIdCard && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-xl overflow-hidden relative">
-            <div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between bg-gray-50">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+          <div className="bg-white rounded-2xl shadow-[0_8px_24px_rgba(0,0,0,0.12)] border border-neutral-900/[0.08] w-full max-w-xl overflow-hidden relative">
+            <div className="px-6 py-4 border-b border-neutral-900/[0.08] flex items-center justify-between bg-neutral-50">
               <div>
-                <h3 className="font-bold text-gray-900 flex items-center gap-2 text-base">
-                  <CreditCard className="w-5 h-5 text-blue-600" />
-                  Kartu Pelajar Digital Resmi
+                <h3 className="font-semibold text-neutral-900 flex items-center gap-2 text-base">
+                  <CreditCard className="w-4 h-4 text-neutral-500" strokeWidth={1.5} />
+                  Kartu pelajar digital resmi
                 </h3>
-                <p className="text-xs text-gray-500">
-                  Desain standar CR80 dari Tata Usaha sekolah — tunjukkan kode QR untuk presensi &amp; layanan sekolah.
+                <p className="text-xs text-neutral-500 mt-0.5">
+                  Desain standar CR80 dari Tata Usaha sekolah — tunjukkan kode QR untuk presensi dan layanan sekolah
                 </p>
               </div>
               <button
                 onClick={() => setShowIdCard(false)}
-                className="text-gray-400 hover:text-gray-700 p-1 rounded-full hover:bg-gray-200/70"
+                className="text-neutral-400 hover:text-neutral-700 p-1.5 rounded-lg hover:bg-neutral-200/70 transition-colors duration-150"
+                aria-label="Tutup kartu pelajar"
               >
-                <XCircle className="w-6 h-6" />
+                <XCircle className="w-5 h-5" strokeWidth={1.5} />
               </button>
             </div>
             <div className="p-6">
@@ -187,12 +249,12 @@ export default function StudentDashboard() {
                 />
               ) : (
                 <div className="py-16 flex justify-center">
-                  <div className="animate-spin h-8 w-8 border-4 border-blue-500 rounded-full border-t-transparent" />
+                  <div className="animate-spin h-7 w-7 border-2 border-blue-700 rounded-full border-t-transparent" />
                 </div>
               )}
               {(!profile?.photoUrl || !(profile as any)?.address) && (
-                <p className="mt-4 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-3">
-                  Foto 3×4 atau alamat singkat Anda belum lengkap. Anda dapat melengkapinya di tab <strong>Profil</strong> atau melalui Tata Usaha (TU).
+                <p className="mt-4 text-xs text-amber-900 bg-amber-50 border border-amber-200/80 rounded-lg p-3 leading-relaxed">
+                  Foto 3×4 atau alamat singkat Anda belum lengkap. Anda dapat melengkapinya di tab <strong className="font-medium">Profil</strong> atau melalui Tata Usaha (TU).
                 </p>
               )}
             </div>
@@ -203,25 +265,63 @@ export default function StudentDashboard() {
   );
 }
 
-function DashboardTab() {
+function DashboardTab({
+  tenantId,
+  studentUid,
+  className,
+  onPointsLoaded,
+}: {
+  tenantId?: string;
+  studentUid?: string;
+  className?: string;
+  onPointsLoaded?: (semesterPoints: number, monthPoints: number) => void;
+}) {
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
       <div className="lg:col-span-2 space-y-6">
-        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
-          <div className="flex items-center justify-between mb-6">
-            <h3 className="text-lg font-bold text-gray-900">Riwayat Poin Terbaru</h3>
-            <TrendingUp className="w-5 h-5 text-gray-400" />
-          </div>
-          <div className="text-center py-8 bg-gray-50 rounded-xl border border-gray-100 border-dashed">
-            <Award className="w-8 h-8 text-gray-300 mx-auto mb-2" />
-            <p className="text-gray-500 font-medium">Belum ada riwayat poin</p>
-          </div>
-        </div>
+        <StudentDisciplineLeaderboardCard
+          tenantId={tenantId}
+          studentUid={studentUid}
+          className={className}
+          onPointsLoaded={onPointsLoaded}
+        />
       </div>
       <div className="space-y-6">
-        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
-          <h3 className="text-lg font-bold text-gray-900 mb-4">Pengumuman</h3>
-          <p className="text-gray-500 text-sm">Belum ada pengumuman.</p>
+        <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.04)] border border-neutral-900/[0.08] p-5 space-y-3">
+          <h3 className="text-sm font-semibold text-neutral-900 flex items-center gap-2">
+            <Award className="w-4 h-4 text-neutral-500" strokeWidth={1.5} />
+            Cara meraih poin disiplin
+          </h3>
+          <ul className="divide-y divide-neutral-900/[0.06] text-xs text-neutral-600">
+            <li className="flex items-center justify-between py-2 gap-3">
+              <span>Hadir tepat waktu</span>
+              <span className="font-mono tabular-nums font-medium text-emerald-700 shrink-0">+4 poin</span>
+            </li>
+            <li className="flex items-center justify-between py-2 gap-3">
+              <span>Dispensasi / tugas sekolah (OSIS/lomba)</span>
+              <span className="font-mono tabular-nums font-medium text-emerald-700 shrink-0">+4 poin</span>
+            </li>
+            <li className="flex items-center justify-between py-2 gap-3">
+              <span>Kumpul tugas / LKS tepat waktu</span>
+              <span className="font-mono tabular-nums font-medium text-blue-700 shrink-0">+5 poin</span>
+            </li>
+            <li className="flex items-center justify-between py-2 gap-3">
+              <span>Tugas terlambat / terlambat masuk</span>
+              <span className="font-mono tabular-nums font-medium text-amber-700 shrink-0">+2 poin</span>
+            </li>
+            <li className="flex items-center justify-between py-2 gap-3">
+              <span>Apresiasi / prestasi dari guru</span>
+              <span className="font-mono tabular-nums font-medium text-blue-700 shrink-0">+3 s.d. +10</span>
+            </li>
+            <li className="flex items-center justify-between py-2 gap-3">
+              <span>Alfa (tanpa keterangan)</span>
+              <span className="font-mono tabular-nums font-medium text-neutral-500 shrink-0">0 poin</span>
+            </li>
+          </ul>
+        </div>
+        <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.04)] border border-neutral-900/[0.08] p-5">
+          <h3 className="text-sm font-semibold text-neutral-900 mb-2">Pengumuman</h3>
+          <p className="text-neutral-500 text-xs leading-relaxed">Pengumuman resmi sekolah dan pembinaan wali kelas muncul di sini.</p>
         </div>
       </div>
     </div>

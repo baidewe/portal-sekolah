@@ -8,7 +8,7 @@ import {
 import { collection, query, where, getDocs, addDoc, deleteDoc, doc, setDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import Papa from 'papaparse';
-import { Users, User, FileText, CheckSquare, Award, MessageSquare, AlertCircle, X, Edit2, Eye, Clock, FileDown, RefreshCw, Trash2, Key, Calendar, BookOpen, CheckCircle, Search, Upload, Link as LinkIcon, Sparkles, Copy, Printer, StickyNote, ShieldCheck, LayoutGrid, List, ChevronDown, ExternalLink } from 'lucide-react';
+import { Users, User, FileText, CheckSquare, Award, MessageSquare, AlertCircle, X, Edit2, Eye, Clock, FileDown, RefreshCw, Trash2, Key, Calendar, BookOpen, CheckCircle, Search, Upload, Link as LinkIcon, Sparkles, Copy, Printer, StickyNote, ShieldCheck, LayoutGrid, List, ExternalLink } from 'lucide-react';
 import KetersediaanPanel from './KetersediaanPanel';
 import TeacherToolsView from './TeacherToolsView';
 import PiketPanel from './PiketPanel';
@@ -21,6 +21,7 @@ import TeacherLmsPanel from './TeacherLmsPanel';
 import TeacherLegalDocsPanel from './TeacherLegalDocsPanel';
 import TeacherStudentEngagementPanel from '../../components/teacher/TeacherStudentEngagementPanel';
 import TeacherPersonalAiButton from '../../components/teacher/TeacherPersonalAiModal';
+import TeacherSelfPerformanceCard from '../../components/teacher/TeacherSelfPerformanceCard';
 import { exportToCSV } from '../../lib/exportUtils';
 import {
   groupConsecutiveScheduleSessions,
@@ -40,7 +41,16 @@ import {
   resolveSemesterKeyFromMaster,
   formatSemesterDisplayName,
   extractProtaChapterOptions,
+  type ProtaChapterOption,
 } from '../../domains/academic/protaPromesTypes';
+import {
+  formatProtaTpLabel,
+  resolveMatchingTpsForMeetingRange,
+} from '../../domains/academic/protaOrderUtils';
+import {
+  APPRECIATION_BONUS_OPTIONS,
+  DISPENSASI_QUICK_REASONS,
+} from '../../domains/student/disciplinePointsUtils';
 import {
   isDocInActiveAcademicYear,
   isDocArchivedFromOtherYear,
@@ -52,6 +62,15 @@ import {
   type TeacherDocRecord,
   type TeacherDocSourceType,
 } from '../../domains/academic/teacherDocArchiveUtils';
+import {
+  INNOVATION_INJECT_QUICK_NAMES,
+  INNOVATION_STANDALONE_QUICK_NAMES,
+  MIN_INNOVATION_DESIGN_STEPS_LENGTH,
+  RPP_INNOVATION_TARGET_STAGE_LABELS,
+  validateRppInnovation,
+  type RppInnovationMode,
+  type RppInnovationTargetStage,
+} from '../../domains/academic/rppInnovationUtils';
 import { usePeriod } from '../../contexts/PeriodContext';
 import { useVirtualMode } from '../../contexts/VirtualModeContext';
 import SchoolNotReadyBanner from '../../components/onboarding/SchoolNotReadyBanner';
@@ -66,17 +85,14 @@ import { HybridGeminiBelajarIdModal } from '../../components/academic/HybridGemi
 import { loadSchoolLetterhead } from '../../domains/legal/legalDocumentService';
 import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
 
+const CbtQuestionBankStudio = React.lazy(() => import('../../components/cbt/CbtQuestionBankStudio'));
 const StaffProfilePanel = React.lazy(() => import('../../components/shared/StaffProfilePanel'));
+
 export default function TeacherDashboard() {
   const { profile } = useAuth();
+  const { activeTenant } = useTenant();
   const { isVirtualMode, vSchedules } = useVirtualMode();
   const [activeTab, setActiveTab] = useState('absensi');
-  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [mobileOpenGroup, setMobileOpenGroup] = useState<'emerald' | 'sky' | 'amber'>(() => {
-    if (['promes', 'materi', 'lms'].includes(activeTab)) return 'sky';
-    if (['walikelas', 'supervisi', 'legal', 'profil', 'catatan', 'ketersediaan', 'tools'].includes(activeTab)) return 'amber';
-    return 'emerald';
-  });
   const [frozen, setFrozen] = useState(false);
   const [homeroomClass, setHomeroomClass] = useState<string | null>(null);
 
@@ -106,107 +122,34 @@ export default function TeacherDashboard() {
     };
   }, [profile?.uid, isVirtualMode]);
 
-  const GROUP_THEME = {
-    emerald: {
-      desktopBox: 'bg-emerald-50/50 border-emerald-200/80 border-t-2 border-t-emerald-600',
-      mobileContainer: 'bg-emerald-50/50 border-emerald-200/80',
-      titleText: 'text-emerald-800',
-      dot: 'bg-emerald-500',
-      dotActive: 'bg-white/90',
-      catBtnInactive: 'bg-emerald-50/60 border-emerald-200/80 text-emerald-900 hover:bg-emerald-100/70',
-      catBtnActive: 'bg-emerald-700 border-emerald-700 text-white shadow-sm',
-      subBtnInactive: 'bg-white border-emerald-100/90 text-slate-700 hover:bg-emerald-50 hover:border-emerald-300 hover:text-emerald-900 shadow-[0_1px_2px_rgba(15,23,42,0.04)]',
-      subBtnActive: 'bg-emerald-100/80 border-emerald-600 text-emerald-900 ring-1 ring-emerald-600/20 font-semibold shadow-sm',
-      subIconInactive: 'text-emerald-600',
-      subIconActive: 'text-emerald-700',
-    },
-    sky: {
-      desktopBox: 'bg-sky-50/50 border-sky-200/80 border-t-2 border-t-sky-600',
-      mobileContainer: 'bg-sky-50/50 border-sky-200/80',
-      titleText: 'text-sky-800',
-      dot: 'bg-sky-500',
-      dotActive: 'bg-white/90',
-      catBtnInactive: 'bg-sky-50/60 border-sky-200/80 text-sky-900 hover:bg-sky-100/70',
-      catBtnActive: 'bg-sky-700 border-sky-700 text-white shadow-sm',
-      subBtnInactive: 'bg-white border-sky-100/90 text-slate-700 hover:bg-sky-50 hover:border-sky-300 hover:text-sky-900 shadow-[0_1px_2px_rgba(15,23,42,0.04)]',
-      subBtnActive: 'bg-sky-100/80 border-sky-600 text-sky-900 ring-1 ring-sky-600/20 font-semibold shadow-sm',
-      subIconInactive: 'text-sky-600',
-      subIconActive: 'text-sky-700',
-    },
-    amber: {
-      desktopBox: 'bg-amber-50/50 border-amber-200/80 border-t-2 border-t-amber-600',
-      mobileContainer: 'bg-amber-50/50 border-amber-200/80',
-      titleText: 'text-amber-900',
-      dot: 'bg-amber-500',
-      dotActive: 'bg-white/90',
-      catBtnInactive: 'bg-amber-50/60 border-amber-200/80 text-amber-900 hover:bg-amber-100/70',
-      catBtnActive: 'bg-amber-700 border-amber-700 text-white shadow-sm',
-      subBtnInactive: 'bg-white border-amber-100/90 text-slate-700 hover:bg-amber-50 hover:border-amber-300 hover:text-amber-950 shadow-[0_1px_2px_rgba(15,23,42,0.04)]',
-      subBtnActive: 'bg-amber-100/80 border-amber-600 text-amber-950 ring-1 ring-amber-600/20 font-semibold shadow-sm',
-      subIconInactive: 'text-amber-600',
-      subIconActive: 'text-amber-700',
-    },
-  } as const;
-
-  const tabGroups: Array<{
-    title: string;
-    theme: 'emerald' | 'sky' | 'amber';
-    desktopGridClass: string;
-    mobileGridClass: string;
-    items: Array<{ id: string; label: string; icon: React.ReactNode }>;
-  }> = [
-    {
-      title: 'Tugas Harian',
-      theme: 'emerald',
-      desktopGridClass: 'grid-cols-2 h-full auto-rows-fr',
-      mobileGridClass: 'grid-cols-2',
-      items: [
-        { id: 'absensi', label: 'Absensi & Jurnal', icon: <Users className="w-4 h-4" /> },
-        { id: 'nilai', label: 'Input Nilai', icon: <Award className="w-4 h-4" /> },
-        { id: 'interaksi', label: 'Siswa & Ekskul', icon: <MessageSquare className="w-4 h-4" /> },
-        { id: 'piket', label: 'Guru Piket', icon: <AlertCircle className="w-4 h-4" /> },
-      ],
-    },
-    {
-      title: 'Perangkat',
-      theme: 'sky',
-      desktopGridClass: 'grid-cols-3 w-full',
-      mobileGridClass: 'grid-cols-3',
-      items: [
-        { id: 'promes', label: 'Prota & Promes', icon: <BookOpen className="w-4 h-4" /> },
-        { id: 'materi', label: 'RPP & LKPD', icon: <FileText className="w-4 h-4" /> },
-        { id: 'lms', label: 'Kelas Digital (LMS)', icon: <CheckSquare className="w-4 h-4" /> },
-      ],
-    },
-    {
-      title: 'Administrasi',
-      theme: 'amber',
-      desktopGridClass: 'grid-cols-3 h-full auto-rows-fr',
-      mobileGridClass: 'grid-cols-3',
-      items: [
-        ...(homeroomClass ? [{ id: 'walikelas', label: 'Wali Kelas', icon: <Users className="w-4 h-4" /> }] : []),
-        { id: 'supervisi', label: 'Supervisi Admin', icon: <CheckCircle className="w-4 h-4" /> },
-        { id: 'legal', label: 'Berkas Legal', icon: <ShieldCheck className="w-4 h-4" /> },
-        { id: 'profil', label: 'Profil & Rekam Jejak', icon: <User className="w-4 h-4" /> },
-        { id: 'catatan', label: 'Catatan Khusus', icon: <MessageSquare className="w-4 h-4" /> },
-        { id: 'ketersediaan', label: 'Ketersediaan Waktu', icon: <Clock className="w-4 h-4" /> },
-        { id: 'tools', label: 'Alat Guru', icon: <Key className="w-4 h-4" /> },
-      ],
-    },
+  const tabs = [
+    { id: 'absensi', label: 'Absensi & Jurnal', icon: <Users className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'interaksi', label: 'Siswa & Ekskul', icon: <MessageSquare className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'piket', label: 'Guru Piket', icon: <AlertCircle className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    ...(homeroomClass ? [{ id: 'walikelas', label: 'Wali Kelas', icon: <Users className="w-4 h-4 shrink-0" strokeWidth={1.5} /> }] : []),
+    { id: 'promes', label: 'Prota & Promes', icon: <BookOpen className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'materi', label: 'RPP & LKPD', icon: <FileText className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'lms', label: 'Kelas Digital (LMS)', icon: <CheckSquare className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'cbt_bank', label: 'Bank Soal CBT', icon: <BookOpen className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'nilai', label: 'Input Nilai', icon: <Award className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'supervisi', label: 'Supervisi Admin', icon: <CheckCircle className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'legal', label: 'Berkas Legal', icon: <ShieldCheck className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'profil', label: 'Profil & Rekam Jejak', icon: <User className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'catatan', label: 'Catatan Khusus', icon: <MessageSquare className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'ketersediaan', label: 'Ketersediaan Waktu', icon: <Clock className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
+    { id: 'tools', label: 'Alat Guru', icon: <Key className="w-4 h-4 shrink-0" strokeWidth={1.5} /> },
   ];
 
-  const activeMobileGroup = tabGroups.find((g) => g.theme === mobileOpenGroup) || tabGroups[0];
-  const activeMobileTheme = GROUP_THEME[activeMobileGroup.theme];
-
-  const activeTabItem =
-    tabGroups.flatMap((g) => g.items).find((t) => t.id === activeTab) || tabGroups[0].items[0];
-
   return (
-    <div className="space-y-5 sm:space-y-6">
-      <div className="bg-white rounded-xl border border-slate-200/80 p-4 sm:p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+    <div className="space-y-6">
+      <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.04)] border border-neutral-900/[0.08] p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h2 className="text-xl sm:text-2xl font-bold text-slate-800 mb-1 tracking-tight">Dashboard Guru</h2>
-          <p className="text-slate-500 text-sm">Kelola kelas, presensi siswa, materi, dan nilai dengan rapi.</p>
+          <h2 className="text-xl sm:text-2xl font-semibold tracking-[-0.015em] text-neutral-900">
+            Dashboard Guru
+          </h2>
+          <p className="text-neutral-500 text-sm mt-1">
+            Kelola kelas, absensi, materi, bank soal, dan nilai siswa
+          </p>
         </div>
         <TeacherPersonalAiButton />
       </div>
@@ -215,117 +158,31 @@ export default function TeacherDashboard() {
 
       <TeacherTodaySummary profile={profile} frozen={frozen} onNavigateTab={setActiveTab} />
 
-      <div className="bg-white rounded-xl border border-slate-200/80 overflow-hidden">
-        <nav
-          aria-label="Navigasi Dashboard Guru"
-          className="border-b border-slate-200/80 bg-[#F6F8F7]/70 p-2.5 sm:p-3 lg:p-3.5"
-        >
-          {/* Mobile 2-Tier Navigation (< lg) */}
-          <div className="lg:hidden space-y-2">
-            <div className="grid grid-cols-3 gap-2">
-              {tabGroups.map((group) => {
-                const theme = GROUP_THEME[group.theme];
-                const isOpen = mobileOpenGroup === group.theme;
-                return (
-                  <button
-                    key={group.title}
-                    type="button"
-                    onClick={() => setMobileOpenGroup(group.theme)}
-                    className={`rounded-xl border py-2 px-1.5 text-[11px] font-semibold leading-tight text-center transition-all duration-150 flex items-center justify-center gap-1.5 min-h-[40px] ${
-                      isOpen
-                        ? theme.catBtnActive
-                        : `${theme.catBtnInactive} shadow-[0_1px_2px_rgba(15,23,42,0.04)]`
-                    }`}
-                  >
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                        isOpen ? theme.dotActive : theme.dot
-                      }`}
-                    />
-                    <span className="leading-tight">{group.title}</span>
-                  </button>
-                );
-              })}
-            </div>
+      <TeacherSelfPerformanceCard tenantId={activeTenant?.id} onNavigateTab={setActiveTab} />
 
-            <div
-              className={`rounded-xl border p-2 transition-colors duration-200 ${activeMobileTheme.mobileContainer}`}
-            >
-              <div className={`grid gap-1.5 ${activeMobileGroup.mobileGridClass}`}>
-                {activeMobileGroup.items.map((tab) => {
-                  const isActive = activeTab === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setActiveTab(tab.id)}
-                      className={`rounded-lg border py-2 px-2 text-[11px] leading-tight text-center flex flex-col items-center justify-center gap-1 transition-all duration-150 min-h-[52px] whitespace-normal ${
-                        isActive ? activeMobileTheme.subBtnActive : activeMobileTheme.subBtnInactive
-                      }`}
-                    >
-                      <span
-                        className={`shrink-0 [&>svg]:w-4 [&>svg]:h-4 [&>svg]:!text-current ${
-                          isActive ? activeMobileTheme.subIconActive : activeMobileTheme.subIconInactive
-                        }`}
-                      >
-                        {tab.icon}
-                      </span>
-                      <span className="leading-tight">{tab.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
+      <div className="bg-white rounded-2xl shadow-[0_1px_2px_rgba(0,0,0,0.04)] border border-neutral-900/[0.08] overflow-hidden">
+        <div className="px-4 sm:px-5 py-2.5 bg-neutral-50/80 border-b border-neutral-900/[0.06]">
+          <nav className="flex items-center gap-1 overflow-x-auto lg:flex-wrap lg:overflow-visible" aria-label="Navigasi Dashboard Guru">
+            {tabs.map((tab) => (
+              <button
+                key={tab.id}
+                onClick={() => setActiveTab(tab.id)}
+                className={`whitespace-nowrap px-3 py-1.5 rounded-lg border font-medium text-xs sm:text-[13px] flex items-center gap-2 transition-colors duration-150 ${
+                  activeTab === tab.id
+                    ? 'bg-white text-neutral-900 border-neutral-900/[0.08] shadow-[0_1px_2px_rgba(0,0,0,0.05)]'
+                    : 'border-transparent text-neutral-600 hover:text-neutral-900 hover:bg-neutral-200/50'
+                }`}
+              >
+                <span className={activeTab === tab.id ? 'text-blue-700' : 'text-neutral-500'}>
+                  {tab.icon}
+                </span>
+                <span>{tab.label}</span>
+              </button>
+            ))}
+          </nav>
+        </div>
 
-          {/* Desktop 3-Box Horizontal Strip (lg+) */}
-          <div className="hidden lg:grid lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)_minmax(0,3fr)] lg:items-stretch lg:gap-3">
-            {tabGroups.map((group) => {
-              const theme = GROUP_THEME[group.theme];
-              return (
-                <div
-                  key={group.title}
-                  className={`h-full rounded-xl border p-3 flex flex-col ${theme.desktopBox}`}
-                >
-                  <div
-                    className={`flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide mb-2 px-0.5 ${theme.titleText}`}
-                  >
-                    <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${theme.dot}`} />
-                    <span className="truncate">{group.title}</span>
-                  </div>
-                  <div className="flex-1 flex flex-col justify-center">
-                    <div className={`grid gap-1.5 ${group.desktopGridClass}`}>
-                      {group.items.map((tab) => {
-                        const isActive = activeTab === tab.id;
-                        return (
-                          <button
-                            key={tab.id}
-                            type="button"
-                            onClick={() => setActiveTab(tab.id)}
-                            className={`rounded-lg border px-1.5 py-2 text-[11px] leading-tight text-center whitespace-normal flex flex-col items-center justify-center gap-1 transition-all duration-150 min-h-[52px] ${
-                              isActive ? theme.subBtnActive : theme.subBtnInactive
-                            }`}
-                          >
-                            <span
-                              className={`shrink-0 [&>svg]:w-4 [&>svg]:h-4 [&>svg]:!text-current ${
-                                isActive ? theme.subIconActive : theme.subIconInactive
-                              }`}
-                            >
-                              {tab.icon}
-                            </span>
-                            <span className="leading-tight">{tab.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </nav>
-
-        <div className="p-4 sm:p-6">
+        <div className="p-6">
           {activeTab === 'absensi' && <AbsensiPanel profile={profile} frozen={frozen} />}
           {activeTab === 'interaksi' && <TeacherStudentEngagementPanel profile={profile} homeroomClass={homeroomClass} frozen={frozen} />}
           {activeTab === 'piket' && <PiketPanel profile={profile} frozen={frozen} />}
@@ -333,6 +190,17 @@ export default function TeacherDashboard() {
           {activeTab === 'promes' && <ProtaPromesPanel />}
           {activeTab === 'materi' && <MateriPanel profile={profile} frozen={frozen} />}
           {activeTab === 'lms' && <TeacherLmsPanel profile={profile} frozen={frozen} />}
+          {activeTab === 'cbt_bank' && (
+            <React.Suspense
+              fallback={
+                <div className="py-12 text-center text-sm text-gray-500">
+                  Memuat Studio Bank Soal CBT...
+                </div>
+              }
+            >
+              <CbtQuestionBankStudio mode="teacher" />
+            </React.Suspense>
+          )}
           {activeTab === 'nilai' && <NilaiPanel profile={profile} frozen={frozen} />}
           {activeTab === 'supervisi' && <SupervisiAdministrasiPanel />}
           {activeTab === 'legal' && <TeacherLegalDocsPanel profile={profile} />}
@@ -668,7 +536,22 @@ function AbsensiPanel({ profile, frozen }: any) {
 
   const setStudentStatus = (id: string, newStatus: string) => {
     if (frozen) return;
-    setStudents((prev) => prev.map((s) => (s.uid === id ? { ...s, status: newStatus } : s)));
+    setStudents((prev) =>
+      prev.map((s) =>
+        s.uid === id
+          ? {
+              ...s,
+              status: newStatus,
+              dispNote: newStatus === 'D' ? s.dispNote || 'Tugas OSIS / Sekolah' : '',
+            }
+          : s
+      )
+    );
+  };
+
+  const setStudentDispNote = (id: string, dispNote: string) => {
+    if (frozen) return;
+    setStudents((prev) => prev.map((s) => (s.uid === id ? { ...s, dispNote } : s)));
   };
 
   const handleSwitchAttendanceView = (mode: 'grid' | 'list') => {
@@ -683,7 +566,7 @@ function AbsensiPanel({ profile, frozen }: any) {
   const ATTENDANCE_STATUS_OPTIONS = [
     {
       id: 'H',
-      label: 'Hadir',
+      label: 'Hadir Tepat Waktu (+4 Poin)',
       shortLabel: 'Hadir',
       bar: 'bg-emerald-500',
       badge: 'bg-emerald-50 text-emerald-700 border-emerald-200',
@@ -692,8 +575,18 @@ function AbsensiPanel({ profile, frozen }: any) {
       cardRing: '',
     },
     {
+      id: 'D',
+      label: 'Dispensasi / Tugas Sekolah — OSIS, Lomba, Panitia (+4 Poin Setara Hadir)',
+      shortLabel: 'Dispen',
+      bar: 'bg-teal-500',
+      badge: 'bg-teal-50 text-teal-800 border-teal-200',
+      activeBtn: 'bg-teal-600 text-white shadow-2xs',
+      idleBtn: 'bg-white text-slate-500 border border-slate-200/80 hover:bg-teal-50 hover:text-teal-700 hover:border-teal-200',
+      cardRing: 'ring-1 ring-teal-300/80',
+    },
+    {
       id: 'T',
-      label: 'Terlambat',
+      label: 'Terlambat (+2 Poin)',
       shortLabel: 'Telat',
       bar: 'bg-amber-500',
       badge: 'bg-amber-50 text-amber-800 border-amber-200',
@@ -703,7 +596,7 @@ function AbsensiPanel({ profile, frozen }: any) {
     },
     {
       id: 'I',
-      label: 'Izin',
+      label: 'Izin Pribadi (+1 Poin)',
       shortLabel: 'Izin',
       bar: 'bg-sky-500',
       badge: 'bg-sky-50 text-sky-700 border-sky-200',
@@ -713,7 +606,7 @@ function AbsensiPanel({ profile, frozen }: any) {
     },
     {
       id: 'S',
-      label: 'Sakit',
+      label: 'Sakit (+2 Poin)',
       shortLabel: 'Sakit',
       bar: 'bg-violet-500',
       badge: 'bg-violet-50 text-violet-700 border-violet-200',
@@ -723,7 +616,7 @@ function AbsensiPanel({ profile, frozen }: any) {
     },
     {
       id: 'A',
-      label: 'Alfa (Tanpa Keterangan)',
+      label: 'Alfa / Tanpa Keterangan (0 Poin)',
       shortLabel: 'Alfa',
       bar: 'bg-rose-500',
       badge: 'bg-rose-50 text-rose-700 border-rose-200',
@@ -790,33 +683,18 @@ function AbsensiPanel({ profile, frozen }: any) {
     setWaNote('');
     try {
       const hadirCount = students.filter(s => s.status === 'H').length;
+      const dispensasiCount = students.filter(s => s.status === 'D').length;
       const terlambatCount = students.filter(s => s.status === 'T').length;
       const sakitCount = students.filter(s => s.status === 'S').length;
       const izinCount = students.filter(s => s.status === 'I').length;
       const alfaCount = students.filter(s => s.status === 'A').length;
-
-      const calculatePoints = (status: string) => {
-        switch (status) {
-          case 'H': return 4;
-          case 'T': return 3;
-          case 'S': return 2;
-          case 'I': return 1;
-          case 'A': return 0;
-          default: return 0;
-        }
-      };
-
-      const studentsToUpdate = students.map(s => ({
-         uid: s.uid,
-         pointsToAdd: calculatePoints(s.status),
-         points: s.points || 0
-      })).filter(s => s.pointsToAdd > 0);
 
       const perStudentRecords = students.map(s => ({
         uid: s.uid,
         name: s.name || 'Siswa',
         nis: s.nis || s.nisn || '',
         status: s.status || 'H',
+        ...(s.status === 'D' ? { dispNote: String(s.dispNote || 'Tugas Sekolah').trim().slice(0, 180) } : {}),
       }));
 
       if (isExamMode) {
@@ -870,6 +748,7 @@ function AbsensiPanel({ profile, frozen }: any) {
           students: perStudentRecords,
           stats: {
             hadir: hadirCount,
+            dispensasi: dispensasiCount,
             terlambat: terlambatCount,
             sakit: sakitCount,
             izin: izinCount,
@@ -877,8 +756,24 @@ function AbsensiPanel({ profile, frozen }: any) {
           }
         };
 
-        const res = await submitStudentAttendanceResult({ log, studentsToUpdate });
+        const res = await submitStudentAttendanceResult({ log, studentsToUpdate: [] });
         if (res.isFailure) throw new Error(res.getError());
+        const savedLogId = String(res.getValue() || `att_${Date.now()}`);
+
+        // Deterministic, race-free server ledger sync for Student Discipline Points
+        await fetch('/api/discipline-points/sync-attendance', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            tenantId: activeTenant?.id,
+            logId: savedLogId,
+            date: tanggal,
+            subject: selectedSubject,
+            className: selectedClass,
+            records: perStudentRecords,
+          }),
+        }).catch(() => null);
 
         // Refetch last session info, today's logged sessions, & refresh RPP/LKPD relation for next meeting
         const [nextMeta] = await Promise.all([
@@ -1065,18 +960,18 @@ Sistem Administrasi Sekolah 🚀`;
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap justify-between items-center gap-3 mb-2 border-b border-slate-100 pb-4">
-        <h3 className="text-lg font-bold text-slate-800">Absensi &amp; Jurnal KBM (Otomatis)</h3>
-        <div className="inline-flex bg-slate-100 p-1 rounded-lg">
+      <div className="flex flex-wrap justify-between items-center gap-3 mb-2 border-b border-gray-100 pb-4">
+        <h3 className="text-lg font-bold text-gray-900">Absensi &amp; Jurnal KBM (Otomatis)</h3>
+        <div className="inline-flex bg-gray-100 p-1 rounded-lg">
           <button
             onClick={() => setAbsensiSubTab('form')}
-            className="px-3.5 py-2 rounded-md text-xs font-semibold bg-white text-emerald-800 shadow-2xs"
+            className="px-3.5 py-1.5 rounded-md text-xs font-semibold bg-white text-blue-700 shadow-2xs"
           >
             Isi Absensi &amp; Jurnal
           </button>
           <button
             onClick={() => setAbsensiSubTab('history')}
-            className="px-3.5 py-2 rounded-md text-xs font-semibold text-slate-600 hover:text-slate-900"
+            className="px-3.5 py-1.5 rounded-md text-xs font-semibold text-gray-600 hover:text-gray-900"
           >
             Riwayat Jurnal KBM Saya
           </button>
@@ -1085,17 +980,17 @@ Sistem Administrasi Sekolah 🚀`;
 
       {quickNoteSavedMsg && (
         <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">
-          <CheckCircle className="w-4 h-4 text-emerald-700" />
+          <CheckCircle className="w-4 h-4 text-emerald-600" />
           <span>{quickNoteSavedMsg}</span>
         </div>
       )}
 
-      <div className="bg-emerald-50/70 border border-emerald-200 p-4 sm:p-5 rounded-xl mb-5">
-        <h3 className="text-base sm:text-lg font-bold text-emerald-950 flex items-center mb-1.5">
-          <Clock className="w-5 h-5 mr-2 text-emerald-700" />
+      <div className="bg-indigo-50 border border-indigo-200 p-5 rounded-xl shadow-sm mb-6">
+        <h3 className="text-lg font-bold text-indigo-900 flex items-center mb-2">
+          <Clock className="w-5 h-5 mr-2" />
           Jadwal Mengajar Anda Hari Ini
         </h3>
-        <p className="text-xs sm:text-sm text-emerald-800 mb-3.5">
+        <p className="text-sm text-indigo-800 mb-4">
           Sistem otomatis mengarahkan Anda ke kelas yang sesuai dengan jadwal kurikulum.
         </p>
         
@@ -1581,7 +1476,7 @@ Sistem Administrasi Sekolah 🚀`;
                     </div>
 
                     {/* Corporate Segmented Attendance Pill Bar */}
-                    <div className="p-1.5 bg-slate-50/90 border-t border-slate-100 grid grid-cols-5 gap-1">
+                    <div className="p-1.5 bg-slate-50/90 border-t border-slate-100 grid grid-cols-6 gap-1">
                       {ATTENDANCE_STATUS_OPTIONS.map((s) => (
                         <button
                           key={s.id}
@@ -1589,7 +1484,7 @@ Sistem Administrasi Sekolah 🚀`;
                           disabled={frozen}
                           onClick={() => setStudentStatus(student.uid, s.id)}
                           title={s.label}
-                          className={`min-h-[36px] py-2 rounded-lg text-xs font-bold transition-colors disabled:opacity-60 ${
+                          className={`py-1.5 rounded-md text-xs font-bold transition-colors disabled:opacity-60 ${
                             student.status === s.id ? s.activeBtn : s.idleBtn
                           }`}
                         >
@@ -1597,6 +1492,35 @@ Sistem Administrasi Sekolah 🚀`;
                         </button>
                       ))}
                     </div>
+                    {student.status === 'D' && (
+                      <div className="px-2.5 pb-2.5 pt-1.5 bg-teal-50/70 border-t border-teal-100 space-y-1.5">
+                        <div className="flex flex-wrap gap-1">
+                          {DISPENSASI_QUICK_REASONS.map((reason) => (
+                            <button
+                              key={reason}
+                              type="button"
+                              disabled={frozen}
+                              onClick={() => setStudentDispNote(student.uid, reason)}
+                              className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold transition-colors ${
+                                student.dispNote === reason
+                                  ? 'bg-teal-600 text-white border-teal-600'
+                                  : 'bg-white text-teal-800 border-teal-200 hover:bg-teal-100'
+                              }`}
+                            >
+                              {reason}
+                            </button>
+                          ))}
+                        </div>
+                        <input
+                          type="text"
+                          disabled={frozen}
+                          value={student.dispNote || ''}
+                          onChange={(e) => setStudentDispNote(student.uid, e.target.value)}
+                          placeholder="Keterangan tugas sekolah (mis: OSIS / Lomba)..."
+                          className="w-full text-[11px] px-2 py-1 rounded border border-teal-200 bg-white outline-none focus:border-teal-500"
+                        />
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -1643,6 +1567,18 @@ Sistem Administrasi Sekolah 🚀`;
                               <div className="min-w-0">
                                 <div className="font-semibold text-slate-900 leading-tight">{student.name}</div>
                                 <div className="text-xs font-mono text-slate-500 mt-0.5">{nisDisplay}</div>
+                                {student.status === 'D' && (
+                                  <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                                    <input
+                                      type="text"
+                                      disabled={frozen}
+                                      value={student.dispNote || ''}
+                                      onChange={(e) => setStudentDispNote(student.uid, e.target.value)}
+                                      placeholder="Alasan dispensasi (OSIS / Lomba)..."
+                                      className="text-[11px] px-2 py-0.5 rounded border border-teal-300 bg-teal-50/70 text-teal-950 outline-none focus:border-teal-500 w-48"
+                                    />
+                                  </div>
+                                )}
                               </div>
                             </div>
                           </td>
@@ -1693,30 +1629,31 @@ Sistem Administrasi Sekolah 🚀`;
       )}
       
       {students.length > 0 && (
-        <div className="fixed bottom-0 left-0 right-0 bg-white/95 backdrop-blur-sm border-t border-slate-200 px-4 py-3 sm:p-4 shadow-[0_-4px_10px_-2px_rgba(0,0,0,0.06)] z-20">
-          <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <div className="flex flex-wrap items-center justify-between sm:justify-start gap-x-3 gap-y-1 text-xs sm:text-sm font-medium text-slate-500">
-              <span><strong className="text-emerald-700">{students.filter(s => s.status === 'H').length}</strong> Hadir</span>
-              <span><strong className="text-amber-600">{students.filter(s => s.status === 'T').length}</strong> Telat</span>
-              <span><strong className="text-purple-600">{students.filter(s => s.status === 'S').length}</strong> Sakit</span>
-              <span><strong className="text-sky-600">{students.filter(s => s.status === 'I').length}</strong> Izin</span>
-              <span><strong className="text-rose-600">{students.filter(s => s.status === 'A').length}</strong> Alfa</span>
+        <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 p-4 shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.05)] z-10">
+          <div className="max-w-7xl mx-auto flex items-center justify-between">
+            <div className="hidden sm:block text-sm font-medium text-gray-500">
+              <span className="text-green-600 font-bold">{students.filter(s => s.status === 'H').length}</span> Hadir | 
+              <span className="text-teal-600 font-bold ml-2">{students.filter(s => s.status === 'D').length}</span> Dispen | 
+              <span className="text-yellow-600 font-bold ml-2">{students.filter(s => s.status === 'T').length}</span> Terlambat | 
+              <span className="text-purple-600 font-bold ml-2">{students.filter(s => s.status === 'S').length}</span> Sakit | 
+              <span className="text-blue-600 font-bold ml-2">{students.filter(s => s.status === 'I').length}</span> Izin | 
+              <span className="text-red-600 font-bold ml-2">{students.filter(s => s.status === 'A').length}</span> Alfa
             </div>
             
-            <div className="flex w-full sm:w-auto items-center justify-end space-x-3">
+            <div className="flex w-full sm:w-auto items-center space-x-3">
               {status === 'success' && (
-                <span className="text-emerald-700 font-semibold text-sm flex items-center">
+                <span className="text-green-600 font-medium text-sm flex items-center">
                   <CheckSquare className="w-4 h-4 mr-1" />
                   Tersimpan
                 </span>
               )}
               {waNote && <span className="text-xs text-amber-700 max-w-xs truncate" title={waNote}>{waNote}</span>}
-              {status === 'error' && <span className="text-rose-600 font-semibold text-sm">Gagal Menyimpan</span>}
+              {status === 'error' && <span className="text-red-600 font-medium text-sm">Gagal Menyimpan</span>}
               <button
                 onClick={handleRequestSave}
                 disabled={isSubmitting || frozen}
-                className={`flex-1 sm:flex-none min-h-[44px] flex items-center justify-center px-6 py-2.5 rounded-lg text-white text-sm font-semibold transition-all ${
-                  isSubmitting || frozen ? 'bg-emerald-400 cursor-not-allowed' : 'bg-emerald-700 hover:bg-emerald-800 active:scale-[0.99]'
+                className={`flex-1 sm:flex-none flex items-center justify-center px-6 py-2.5 rounded-xl text-white font-medium shadow-sm transition-all ${
+                  isSubmitting || frozen ? 'bg-blue-400 cursor-not-allowed' : 'bg-blue-600 hover:bg-blue-700 hover:shadow active:scale-95'
                 }`}
               >
                 {isSubmitting ? (
@@ -2002,7 +1939,8 @@ function MateriPanel({ profile, frozen }: any) {
   const [aiDraftError, setAiDraftError] = useState('');
   const [aiDraftGrounding, setAiDraftGrounding] = useState<any | null>(null);
   const [allMyPromes, setAllMyPromes] = useState<any[]>([]);
-  const [selectedPromesChapter, setSelectedPromesChapter] = useState<{ title: string; targetJP: number } | null>(null);
+  const [selectedPromesChapter, setSelectedPromesChapter] = useState<ProtaChapterOption | null>(null);
+  const [rppTpManualOverride, setRppTpManualOverride] = useState<boolean>(false);
 
   // RPP Specialist Skill Engine state (Default: GASING × BBL × Deep Learning + PPA 2025 + Verbatim BSKAP 046/2025)
   const [rppStyle, setRppStyle] = useState<'gasing_bbl_dl' | 'ppa_standard'>('gasing_bbl_dl');
@@ -2015,6 +1953,11 @@ function MateriPanel({ profile, frozen }: any) {
   const [rppJpCount, setRppJpCount] = useState<number>(2);
   const [rppSelectedTp, setRppSelectedTp] = useState<string>('');
   const [rppTeacherNotes, setRppTeacherNotes] = useState<string>('');
+  const [rppInnovationMode, setRppInnovationMode] = useState<RppInnovationMode>('none');
+  const [rppInnovationName, setRppInnovationName] = useState<string>('');
+  const [rppInnovationTargetStage, setRppInnovationTargetStage] = useState<RppInnovationTargetStage>('ALL');
+  const [rppInnovationDesignSteps, setRppInnovationDesignSteps] = useState<string>('');
+  const [rppInnovationMedia, setRppInnovationMedia] = useState<string>('');
   const [structuredRpp, setStructuredRpp] = useState<StructuredRppDocumentClient | null>(null);
   const [structuredRppModel, setStructuredRppModel] = useState<string>('');
   const [showRppModal, setShowRppModal] = useState(false);
@@ -2023,6 +1966,7 @@ function MateriPanel({ profile, frozen }: any) {
   const [structuredLkpdSourceDocId, setStructuredLkpdSourceDocId] = useState<string | null>(null);
   const [showLkpdModal, setShowLkpdModal] = useState(false);
   const [generatingSyncedLkpd, setGeneratingSyncedLkpd] = useState(false);
+  const [savingRppArchive, setSavingRppArchive] = useState(false);
   const [savingLkpdArchive, setSavingLkpdArchive] = useState(false);
   const [schoolLetterhead, setSchoolLetterhead] = useState<SchoolLetterheadInfo | null>(null);
   const [hybridMode, setHybridMode] = useState<'rpp' | 'lkpd' | null>(null);
@@ -2035,34 +1979,72 @@ function MateriPanel({ profile, frozen }: any) {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const buildCurrentRppPayload = () => ({
-    tenantId: activeTenant?.id,
-    subject: selectedSubject,
-    className: selectedClass,
-    topic: judul.trim(),
-    pertemuan: Math.max(1, Number(pertemuan) || 1),
-    pertemuanAkhir: Math.max(
-      Math.max(1, Number(pertemuan) || 1),
-      Number(pertemuanAkhir || pertemuan) || 1
-    ),
-    jpCount: rppJpCount,
-    semester: activeSemesterName || 'Ganjil',
-    academicYear: activeYearName || '2026/2027',
-    format: rppFormat,
-    pedagogicalStyle: rppStyle,
-    pedagogicalModel: rppModel,
-    classroomMode: rppFacility,
-    differentiationMode: rppDiff,
-    selectedTp: rppSelectedTp || undefined,
-    linkedPromesTitle: selectedPromesChapter?.title,
-    linkedPromesJP: selectedPromesChapter?.targetJP,
-    teacherNotes: rppTeacherNotes.trim() || undefined,
-    teacherNameOverride: profile?.name || profile?.displayName || undefined,
-  });
+  const rppInnovationValidation = useMemo(
+    () =>
+      validateRppInnovation({
+        mode: rppInnovationMode,
+        name: rppInnovationName,
+        targetStage: rppInnovationTargetStage,
+        designSteps: rppInnovationDesignSteps,
+        mediaOrOutput: rppInnovationMedia,
+      }),
+    [
+      rppInnovationMode,
+      rppInnovationName,
+      rppInnovationTargetStage,
+      rppInnovationDesignSteps,
+      rppInnovationMedia,
+    ]
+  );
+  const isRppInnovationBlocked =
+    rppInnovationMode !== 'none' && !rppInnovationValidation.valid;
+
+  const buildCurrentRppPayload = () => {
+    const tpLines = rppSelectedTp
+      ? rppSelectedTp
+          .split(/\r?\n+/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+    return {
+      tenantId: activeTenant?.id,
+      subject: selectedSubject,
+      className: selectedClass,
+      topic: judul.trim(),
+      pertemuan: Math.max(1, Number(pertemuan) || 1),
+      pertemuanAkhir: Math.max(
+        Math.max(1, Number(pertemuan) || 1),
+        Number(pertemuanAkhir || pertemuan) || 1
+      ),
+      jpCount: rppJpCount,
+      semester: activeSemesterName || 'Ganjil',
+      academicYear: activeYearName || '2026/2027',
+      format: rppFormat,
+      pedagogicalStyle: rppStyle,
+      pedagogicalModel: rppModel,
+      classroomMode: rppFacility,
+      differentiationMode: rppDiff,
+      selectedTp: rppSelectedTp || undefined,
+      selectedTps: tpLines.length > 0 ? tpLines : undefined,
+      linkedPromesTitle: selectedPromesChapter?.title,
+      linkedPromesJP: selectedPromesChapter?.targetJP,
+      linkedPromesCpElement: selectedPromesChapter?.cpElement,
+      teacherNotes: rppTeacherNotes.trim() || undefined,
+      pedagogicalInnovation: rppInnovationValidation.normalized,
+      teacherNameOverride: profile?.name || profile?.displayName || undefined,
+    };
+  };
 
   const handleOpenHybridRpp = async () => {
     if (!selectedClass || !selectedSubject || !judul.trim()) {
       setAiDraftError('Pilih Kelas, Mata Pelajaran penugasan Anda, dan isi Judul Topik terlebih dahulu.');
+      return;
+    }
+    if (isRppInnovationBlocked) {
+      setAiDraftError(
+        rppInnovationValidation.error ||
+          'Lengkapi nama inovasi dan langkah/desain pembelajaran terlebih dahulu.'
+      );
       return;
     }
     setAiDraftError('');
@@ -2200,6 +2182,13 @@ function MateriPanel({ profile, frozen }: any) {
       setAiDraftError('Pilih Kelas, Mata Pelajaran penugasan Anda, dan isi Judul Topik terlebih dahulu.');
       return;
     }
+    if (isRppInnovationBlocked) {
+      setAiDraftError(
+        rppInnovationValidation.error ||
+          'Lengkapi nama inovasi dan langkah/desain pembelajaran terlebih dahulu.'
+      );
+      return;
+    }
     setAiDraftLoading(true);
     setAiDraftError('');
     setAiDraftGrounding(null);
@@ -2213,28 +2202,8 @@ function MateriPanel({ profile, frozen }: any) {
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
           body: JSON.stringify({
-            tenantId: activeTenant?.id,
+            ...buildCurrentRppPayload(),
             subject: finalSubject,
-            className: selectedClass,
-            topic: judul.trim(),
-            pertemuan: Math.max(1, Number(pertemuan) || 1),
-            pertemuanAkhir: Math.max(
-              Math.max(1, Number(pertemuan) || 1),
-              Number(pertemuanAkhir || pertemuan) || 1
-            ),
-            jpCount: rppJpCount,
-            semester: activeSemesterName || 'Ganjil',
-            academicYear: activeYearName || '2026/2027',
-            format: rppFormat,
-            pedagogicalStyle: rppStyle,
-            pedagogicalModel: rppModel,
-            classroomMode: rppFacility,
-            differentiationMode: rppDiff,
-            selectedTp: rppSelectedTp || undefined,
-            linkedPromesTitle: selectedPromesChapter?.title,
-            linkedPromesJP: selectedPromesChapter?.targetJP,
-            teacherNotes: rppTeacherNotes.trim() || undefined,
-            teacherNameOverride: profile?.name || profile?.displayName || undefined,
           }),
         }),
       ]);
@@ -2255,16 +2224,136 @@ function MateriPanel({ profile, frozen }: any) {
     }
   };
 
-  const handleAttachStructuredRppHtml = (htmlString: string, docObj: StructuredRppDocumentClient) => {
-    const blob = new Blob([htmlString], { type: 'text/html' });
-    const safeTitle = (docObj.judulRpp || judul || 'RPP').replace(/[^a-zA-Z0-9_\-]+/g, '_').slice(0, 48);
-    const virtualFile = new File([blob], `RPP_DeepLearning_${safeTitle}.html`, { type: 'text/html' });
-    setStructuredRpp(docObj);
-    setPendingDocSourceType('ai_structured');
-    setUploadMode('file');
-    setSelectedFile(virtualFile);
-    setShowRppModal(false);
-    alert('Dokumen RPP resmi ber-kop sekolah telah dilampirkan (beserta blueprint AI agar bisa direvisi lintas tahun)! Klik "Upload & Simpan" untuk menyimpan ke arsip RPP sekolah.');
+  const handleAttachStructuredRppHtml = async (
+    htmlString: string,
+    docObj: StructuredRppDocumentClient,
+  ) => {
+    if (isPeriodLocked || frozen) {
+      alert('Periode akademik sedang dikunci atau berada di mode lihat arsip. Beralih ke Tahun Ajaran Aktif terlebih dahulu.');
+      return;
+    }
+
+    const existingDoc = editingId ? documents.find((d) => d.id === editingId) : null;
+    const fallbackClassFromRpp = String(docObj.identitas?.kelas || '').split('/')[0].trim();
+    const finalClass = (selectedClass || existingDoc?.className || fallbackClassFromRpp).trim();
+    const finalSubject = (selectedSubject || existingDoc?.subject || docObj.identitas?.mataPelajaran || '').trim();
+    if (!finalClass || !finalSubject) {
+      alert('Pilih Kelas dan Mata Pelajaran penugasan resmi terlebih dahulu sebelum mengarsipkan RPP.');
+      return;
+    }
+
+    setSavingRppArchive(true);
+    try {
+      const blob = new Blob([htmlString], { type: 'text/html' });
+      const safeTitle = (docObj.judulRpp || judul || 'RPP').replace(/[^a-zA-Z0-9_\-]+/g, '_').slice(0, 48);
+      const fileName = `RPP_DeepLearning_${safeTitle}.html`;
+      const virtualFile = new File([blob], fileName, { type: 'text/html' });
+
+      const tenantFolder = activeTenant?.id || 'default';
+      const storagePath = `teacher-docs/${tenantFolder}/${profile.uid}/${Date.now()}_${fileName}`;
+      const formData = new FormData();
+      formData.append('file', virtualFile);
+      formData.append('path', storagePath);
+
+      const uploadRes = await fetch('/api/storage/upload', {
+        method: 'POST',
+        credentials: 'include',
+        body: formData,
+      });
+      const uploadJson = await uploadRes.json().catch(() => null);
+      if (!uploadRes.ok || !uploadJson?.success || !uploadJson?.url) {
+        throw new Error(uploadJson?.error || 'Gagal mengunggah file arsip RPP ke server sekolah.');
+      }
+
+      const syncedStructuredRpp = prepareStructuredRppForNewYear(docObj, {
+        academicYearName: activeYearName || undefined,
+        semesterName: activeSemesterName || undefined,
+        className: finalClass,
+        subject: finalSubject,
+      });
+
+      const parsedStart = Math.max(1, Number(pertemuan) || Number(docObj.identitas?.pertemuanKe) || 1);
+      const parsedEnd = Math.max(
+        parsedStart,
+        Number(pertemuanAkhir || pertemuan) || Number(docObj.identitas?.pertemuanAkhir) || parsedStart
+      );
+      const nowMs = Date.now();
+      const persistedAiSetup = {
+        format: rppFormat,
+        pedagogicalStyle: rppStyle,
+        pedagogicalModel: rppModel,
+        classroomMode: rppFacility,
+        differentiationMode: rppDiff,
+        jpCount: rppJpCount,
+        selectedTp: rppSelectedTp || undefined,
+        linkedPromesTitle: selectedPromesChapter?.title,
+        linkedPromesJP: selectedPromesChapter?.targetJP,
+        teacherNotes: rppTeacherNotes.trim() || undefined,
+        pedagogicalInnovation: rppInnovationValidation.normalized,
+        modelUsed: structuredRppModel || undefined,
+      };
+
+      const savedRppDoc: TeacherDocRecord = {
+        id: editingId || `tdoc_${nowMs}`,
+        tenantId: activeTenant?.id,
+        teacherId: profile?.uid || '',
+        pertemuan: String(parsedStart),
+        pertemuanAkhir: String(parsedEnd),
+        jenis: 'RPP',
+        judul: (judul.trim() || docObj.judulRpp || 'RPP Pembelajaran Mendalam').trim(),
+        link: uploadJson.url,
+        fileName,
+        fileUrl: uploadJson.url,
+        className: finalClass,
+        subject: finalSubject,
+        academicYearId: existingDoc?.academicYearId || activeYearId || '',
+        academicYearName: existingDoc?.academicYearName || activeYearName || docObj.identitas?.tahunPelajaran || '',
+        semesterId: existingDoc?.semesterId || activeSemesterId || '',
+        semesterKey: existingDoc?.semesterKey || activeSemKey,
+        semesterName: existingDoc?.semesterName || activeSemesterName || docObj.identitas?.semester || '',
+        sourceType: 'ai_structured',
+        aiSetup: persistedAiSetup,
+        structuredRpp: syncedStructuredRpp,
+        ...(reusingFromDoc
+          ? {
+              clonedFromDocId: reusingFromDoc.id,
+              clonedFromAcademicYearName: reusingFromDoc.academicYearName || 'Arsip Sebelumnya',
+            }
+          : existingDoc?.clonedFromDocId
+            ? {
+                clonedFromDocId: existingDoc.clonedFromDocId,
+                clonedFromAcademicYearName: existingDoc.clonedFromAcademicYearName,
+              }
+            : {}),
+        createdAt: existingDoc?.createdAt || nowMs,
+        updatedAt: nowMs,
+      };
+
+      const saveRes = await saveTeacherDocumentResult(savedRppDoc);
+      if (saveRes.isFailure) throw new Error(saveRes.getError());
+
+      setStructuredRpp(syncedStructuredRpp as StructuredRppDocumentClient);
+      setDocuments((prev) => {
+        const exists = prev.some((d) => d.id === savedRppDoc.id);
+        const nextList = exists
+          ? prev.map((d) => (d.id === savedRppDoc.id ? savedRppDoc : d))
+          : [...prev, savedRppDoc];
+        return nextList.sort((a, b) => parseInt(a.pertemuan || '0') - parseInt(b.pertemuan || '0'));
+      });
+      setArchiveScope('active');
+      setShowRppModal(false);
+      resetForm();
+      alert(
+        editingId
+          ? 'Perubahan arsip RPP resmi ber-kop sekolah berhasil disimpan!'
+          : 'RPP resmi ber-kop sekolah (beserta blueprint AI lintas tahun) berhasil diarsipkan dan masuk ke daftar Dokumen Pembelajaran!'
+      );
+    } catch (err: any) {
+      console.error('Error archiving structured RPP:', err);
+      alert(err?.message || 'Gagal mengarsipkan dokumen RPP ke server sekolah.');
+    } finally {
+      setSavingRppArchive(false);
+    }
   };
 
   const handleGenerateSyncedLkpd = async (
@@ -2569,6 +2658,19 @@ function MateriPanel({ profile, frozen }: any) {
       new Set(teacherAssignments.filter((p) => p.className === cls).map((p) => p.subject))
     ) as string[];
     setSelectedSubject(subs[0] || '');
+    setSelectedPromesChapter(null);
+    setRppSelectedTp('');
+    setRppTpManualOverride(false);
+  };
+
+  const syncTpForChapterAndRange = (
+    chapter: ProtaChapterOption | null,
+    startVal: number,
+    endVal: number
+  ) => {
+    if (!chapter) return;
+    const resolved = resolveMatchingTpsForMeetingRange(chapter, startVal, endVal);
+    setRppSelectedTp(resolved.combinedTp);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -2654,6 +2756,7 @@ function MateriPanel({ profile, frozen }: any) {
               linkedPromesTitle: selectedPromesChapter?.title,
               linkedPromesJP: selectedPromesChapter?.targetJP,
               teacherNotes: rppTeacherNotes.trim() || undefined,
+              pedagogicalInnovation: rppInnovationValidation.normalized,
               modelUsed: structuredRppModel || undefined,
             }
           : existingDoc?.aiSetup;
@@ -2730,6 +2833,13 @@ function MateriPanel({ profile, frozen }: any) {
     setLink('');
     setSelectedFile(null);
     setSelectedPromesChapter(null);
+    setRppSelectedTp('');
+    setRppTpManualOverride(false);
+    setRppInnovationMode('none');
+    setRppInnovationName('');
+    setRppInnovationTargetStage('ALL');
+    setRppInnovationDesignSteps('');
+    setRppInnovationMedia('');
     setAiDraftGrounding(null);
     setReusingFromDoc(null);
     setPendingDocSourceType(null);
@@ -2759,6 +2869,20 @@ function MateriPanel({ profile, frozen }: any) {
       setRppJpCount(docItem.aiSetup.jpCount || 2);
       setRppSelectedTp(docItem.aiSetup.selectedTp || '');
       setRppTeacherNotes(docItem.aiSetup.teacherNotes || '');
+      const savedInnov = docItem.aiSetup.pedagogicalInnovation;
+      if (savedInnov && savedInnov.mode !== 'none') {
+        setRppInnovationMode(savedInnov.mode);
+        setRppInnovationName(savedInnov.name || '');
+        setRppInnovationTargetStage(savedInnov.targetStage || 'ALL');
+        setRppInnovationDesignSteps(savedInnov.designSteps || '');
+        setRppInnovationMedia(savedInnov.mediaOrOutput || '');
+      } else {
+        setRppInnovationMode('none');
+        setRppInnovationName('');
+        setRppInnovationTargetStage('ALL');
+        setRppInnovationDesignSteps('');
+        setRppInnovationMedia('');
+      }
     }
     if (docItem.structuredRpp) {
       setStructuredRpp(docItem.structuredRpp as StructuredRppDocumentClient);
@@ -2813,6 +2937,20 @@ function MateriPanel({ profile, frozen }: any) {
       setRppJpCount(docItem.aiSetup.jpCount || 2);
       setRppSelectedTp(docItem.aiSetup.selectedTp || '');
       setRppTeacherNotes(docItem.aiSetup.teacherNotes || '');
+      const savedInnov = docItem.aiSetup.pedagogicalInnovation;
+      if (savedInnov && savedInnov.mode !== 'none') {
+        setRppInnovationMode(savedInnov.mode);
+        setRppInnovationName(savedInnov.name || '');
+        setRppInnovationTargetStage(savedInnov.targetStage || 'ALL');
+        setRppInnovationDesignSteps(savedInnov.designSteps || '');
+        setRppInnovationMedia(savedInnov.mediaOrOutput || '');
+      } else {
+        setRppInnovationMode('none');
+        setRppInnovationName('');
+        setRppInnovationTargetStage('ALL');
+        setRppInnovationDesignSteps('');
+        setRppInnovationMedia('');
+      }
     }
 
     setShowForm(true);
@@ -2987,7 +3125,12 @@ function MateriPanel({ profile, frozen }: any) {
                 <label className="text-sm font-semibold text-gray-700">Mata Pelajaran (Penugasan Resmi):</label>
                 <select
                   value={selectedSubject}
-                  onChange={(e) => setSelectedSubject(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedSubject(e.target.value);
+                    setSelectedPromesChapter(null);
+                    setRppSelectedTp('');
+                    setRppTpManualOverride(false);
+                  }}
                   className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500 bg-white"
                   required
                 >
@@ -3009,8 +3152,13 @@ function MateriPanel({ profile, frozen }: any) {
                   onChange={(e) => {
                     const v = e.target.value;
                     setPertemuan(v);
-                    if (Number(pertemuanAkhir || 0) < Number(v || 1)) {
-                      setPertemuanAkhir(v);
+                    const parsedStart = Math.max(1, Number(v) || 1);
+                    const nextEnd = Math.max(parsedStart, Number(pertemuanAkhir || 0) || parsedStart);
+                    if (Number(pertemuanAkhir || 0) < parsedStart) {
+                      setPertemuanAkhir(String(parsedStart));
+                    }
+                    if (selectedPromesChapter && !rppTpManualOverride) {
+                      syncTpForChapterAndRange(selectedPromesChapter, parsedStart, nextEnd);
                     }
                   }}
                   className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500"
@@ -3023,7 +3171,15 @@ function MateriPanel({ profile, frozen }: any) {
                   type="number"
                   min={Math.max(1, Number(pertemuan) || 1)}
                   value={pertemuanAkhir}
-                  onChange={(e) => setPertemuanAkhir(e.target.value)}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setPertemuanAkhir(v);
+                    const parsedStart = Math.max(1, Number(pertemuan) || 1);
+                    const parsedEnd = Math.max(parsedStart, Number(v) || parsedStart);
+                    if (selectedPromesChapter && !rppTpManualOverride) {
+                      syncTpForChapterAndRange(selectedPromesChapter, parsedStart, parsedEnd);
+                    }
+                  }}
                   className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500"
                   required
                 />
@@ -3054,20 +3210,28 @@ function MateriPanel({ profile, frozen }: any) {
                   onChange={(e) => {
                     const ch = promesChaptersForSelection.find((c) => c.title === e.target.value);
                     if (ch) {
-                      setSelectedPromesChapter({ title: ch.title, targetJP: ch.targetJP });
+                      setSelectedPromesChapter(ch);
+                      setRppTpManualOverride(false);
                       setJudul(ch.title);
+                      let nextStart = Math.max(1, Number(pertemuan) || 1);
+                      let nextEnd = nextStart;
                       if (ch.startMeeting && ch.endMeeting && ch.endMeeting >= ch.startMeeting) {
-                        setPertemuan(String(ch.startMeeting));
-                        setPertemuanAkhir(String(ch.endMeeting));
+                        nextStart = ch.startMeeting;
+                        nextEnd = ch.endMeeting;
+                        setPertemuan(String(nextStart));
+                        setPertemuanAkhir(String(nextEnd));
                       } else if (ch.meetings && ch.meetings >= 1) {
-                        const baseStart = Math.max(1, Number(pertemuan) || 1);
-                        setPertemuanAkhir(String(baseStart + ch.meetings - 1));
+                        nextEnd = nextStart + ch.meetings - 1;
+                        setPertemuanAkhir(String(nextEnd));
                       }
                       if (ch.jpPerMeeting && ch.jpPerMeeting >= 1) {
                         setRppJpCount(Math.min(6, Math.max(1, Math.round(ch.jpPerMeeting))));
                       }
+                      syncTpForChapterAndRange(ch, nextStart, nextEnd);
                     } else {
                       setSelectedPromesChapter(null);
+                      setRppSelectedTp('');
+                      setRppTpManualOverride(false);
                     }
                   }}
                   className="flex-1 border border-blue-200 rounded-lg px-3 py-1.5 text-xs bg-white outline-none focus:border-blue-500"
@@ -3121,9 +3285,13 @@ function MateriPanel({ profile, frozen }: any) {
                     <button
                       type="button"
                       onClick={() => void handleOpenHybridRpp()}
-                      disabled={aiDraftLoading}
-                      title="Gunakan akun Gemini belajar.id Anda (salin prompt standar sekolah lalu tempel hasil JSON — Rp 0 kuota API sekolah)"
-                      className="inline-flex items-center gap-1.5 text-xs font-bold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-300 px-3 py-1.5 rounded-lg disabled:opacity-50"
+                      disabled={aiDraftLoading || isRppInnovationBlocked}
+                      title={
+                        isRppInnovationBlocked
+                          ? rppInnovationValidation.error || 'Lengkapi langkah desain inovasi pembelajaran terlebih dahulu.'
+                          : 'Gunakan akun Gemini belajar.id Anda (salin prompt standar sekolah lalu tempel hasil JSON — Rp 0 kuota API sekolah)'
+                      }
+                      className="inline-flex items-center gap-1.5 text-xs font-bold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-300 px-3 py-1.5 rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
                       Mode Gemini belajar.id
@@ -3131,8 +3299,13 @@ function MateriPanel({ profile, frozen }: any) {
                     <button
                       type="button"
                       onClick={handleGenerateStructuredRpp}
-                      disabled={aiDraftLoading}
-                      className="inline-flex items-center gap-1.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 px-3 py-1.5 rounded-lg disabled:opacity-50 shadow-2xs"
+                      disabled={aiDraftLoading || isRppInnovationBlocked}
+                      title={
+                        isRppInnovationBlocked
+                          ? rppInnovationValidation.error || 'Lengkapi langkah desain inovasi pembelajaran terlebih dahulu.'
+                          : undefined
+                      }
+                      className="inline-flex items-center gap-1.5 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 px-3 py-1.5 rounded-lg disabled:opacity-50 disabled:cursor-not-allowed shadow-2xs"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
                       {aiDraftLoading ? 'Menyusun RPP PPA 2025...' : 'Buat RPP Pembelajaran Mendalam (AI Skill)'}
@@ -3207,11 +3380,14 @@ function MateriPanel({ profile, frozen }: any) {
                     </select>
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-600 mb-1">Model Pembelajaran</label>
+                    <label className="block font-semibold text-slate-600 mb-1">
+                      Model Pembelajaran {rppInnovationMode === 'standalone' ? '(Diganti Inovasi)' : ''}
+                    </label>
                     <select
                       value={rppModel}
+                      disabled={rppInnovationMode === 'standalone'}
                       onChange={(e) => setRppModel(e.target.value as any)}
-                      className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
+                      className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white disabled:bg-slate-100 disabled:text-slate-400"
                     >
                       <option value="pbl">Problem-Based Learning (PBL)</option>
                       <option value="pjbl">Project-Based Learning (PjBL)</option>
@@ -3260,22 +3436,93 @@ function MateriPanel({ profile, frozen }: any) {
                   </div>
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
-                  {promesTpOptionsForSelection.length > 0 && (
-                    <div>
-                      <label className="block font-semibold text-slate-600 mb-1">Tautkan TP dari Prota/Promes (Opsional)</label>
-                      <select
-                        value={rppSelectedTp}
-                        onChange={(e) => setRppSelectedTp(e.target.value)}
-                        className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
-                      >
-                        <option value="">-- Biarkan AI menurunkan TP dari CP BSKAP 046/2025 --</option>
-                        {promesTpOptionsForSelection.map((tpText, idx) => (
-                          <option key={idx} value={tpText}>{tpText}</option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
-                  <div className={promesTpOptionsForSelection.length > 0 ? '' : 'md:col-span-2'}>
+                  {(promesTpOptionsForSelection.length > 0 || (selectedPromesChapter?.tps?.length || 0) > 0) && (() => {
+                    const pStart = Math.max(1, Number(pertemuan) || 1);
+                    const pEnd = Math.max(pStart, Number(pertemuanAkhir || pertemuan) || pStart);
+                    const autoResolved = selectedPromesChapter
+                      ? resolveMatchingTpsForMeetingRange(selectedPromesChapter, pStart, pEnd)
+                      : null;
+                    const chapterTps = selectedPromesChapter?.tps || [];
+                    const chapterTpLabels = chapterTps.map((tp) => formatProtaTpLabel(tp));
+                    const chapterTpSet = new Set(chapterTpLabels.map((s) => s.toLowerCase()));
+                    const otherTps = promesTpOptionsForSelection.filter(
+                      (tpText) => !chapterTpSet.has(tpText.trim().toLowerCase())
+                    );
+                    const isAutoSynced = Boolean(
+                      autoResolved &&
+                        autoResolved.combinedTp &&
+                        rppSelectedTp.trim() === autoResolved.combinedTp.trim()
+                    );
+                    return (
+                      <div>
+                        <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
+                          <label className="block font-semibold text-slate-600">
+                            Tautkan TP dari Prota/Promes
+                          </label>
+                          {isAutoSynced && autoResolved ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-800">
+                              ✓ Sinkron Prota ({autoResolved.codesSummary} • Pert. {pStart === pEnd ? pStart : `${pStart}–${pEnd}`})
+                            </span>
+                          ) : selectedPromesChapter && autoResolved?.combinedTp ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRppTpManualOverride(false);
+                                setRppSelectedTp(autoResolved.combinedTp);
+                              }}
+                              className="text-[10px] font-bold text-indigo-600 hover:underline"
+                            >
+                              ↺ Sinkronkan otomatis ke {autoResolved.codesSummary}
+                            </button>
+                          ) : null}
+                        </div>
+                        <select
+                          value={rppSelectedTp}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setRppSelectedTp(val);
+                            setRppTpManualOverride(
+                              !(autoResolved && val.trim() === autoResolved.combinedTp.trim())
+                            );
+                          }}
+                          className={`w-full border rounded-lg px-2.5 py-1.5 bg-white ${
+                            rppSelectedTp ? 'border-emerald-400 text-slate-900 font-medium' : 'border-slate-300'
+                          }`}
+                        >
+                          <option value="">-- Biarkan AI menurunkan TP dari CP BSKAP 046/2025 --</option>
+                          {autoResolved && autoResolved.formattedTps.length > 1 && (
+                            <option value={autoResolved.combinedTp}>
+                              ★ Semua TP Sesuai Pertemuan ({autoResolved.codesSummary} • {autoResolved.formattedTps.length} TP Utuh)
+                            </option>
+                          )}
+                          {chapterTps.length > 0 && (
+                            <optgroup label={`TP Bab Terpilih (${selectedPromesChapter?.title || 'Prota'})`}>
+                              {chapterTps.map((tp) => {
+                                const val = formatProtaTpLabel(tp);
+                                const rangeLabel =
+                                  tp.startMeeting === tp.endMeeting
+                                    ? `Pert. ${tp.startMeeting}`
+                                    : `Pert. ${tp.startMeeting}–${tp.endMeeting}`;
+                                return (
+                                  <option key={tp.id} value={val}>
+                                    [{rangeLabel}] {val}
+                                  </option>
+                                );
+                              })}
+                            </optgroup>
+                          )}
+                          {otherTps.length > 0 && (
+                            <optgroup label={chapterTps.length > 0 ? 'TP Bab Lain di Prota/Promes' : 'Daftar TP Prota/Promes'}>
+                              {otherTps.map((tpText, idx) => (
+                                <option key={idx} value={tpText}>{tpText}</option>
+                              ))}
+                            </optgroup>
+                          )}
+                        </select>
+                      </div>
+                    );
+                  })()}
+                  <div className={promesTpOptionsForSelection.length > 0 || (selectedPromesChapter?.tps?.length || 0) > 0 ? '' : 'md:col-span-2'}>
                     <label className="block font-semibold text-slate-600 mb-1">Catatan Khusus Guru (Opsional)</label>
                     <input
                       type="text"
@@ -3285,6 +3532,186 @@ function MateriPanel({ profile, frozen }: any) {
                       className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
                     />
                   </div>
+                </div>
+
+                {/* Panel Inovasi Pembelajaran Guru (Mode Injeksi atau Berdiri Sendiri — Wajib Desain Langkah) */}
+                <div className="pt-2.5 border-t border-slate-200/90 space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-800 flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                      Inovasi Model Pembelajaran Guru (Variasi Injeksi / Model Mandiri)
+                    </span>
+                    <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5">
+                      {(
+                        [
+                          { id: 'none', label: 'Standar PPA' },
+                          { id: 'inject', label: 'Injeksi ke Model Utama' },
+                          { id: 'standalone', label: 'Model Inovasi Mandiri' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setRppInnovationMode(opt.id)}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                            rppInnovationMode === opt.id
+                              ? 'bg-indigo-600 text-white'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {rppInnovationMode !== 'none' && (
+                    <div className="bg-white border border-indigo-200 rounded-xl p-3.5 space-y-3">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] font-medium text-slate-500">Inspirasi nama cepat:</span>
+                        {(rppInnovationMode === 'inject'
+                          ? INNOVATION_INJECT_QUICK_NAMES
+                          : INNOVATION_STANDALONE_QUICK_NAMES
+                        ).map((presetName) => (
+                          <button
+                            key={presetName}
+                            type="button"
+                            onClick={() => setRppInnovationName(presetName)}
+                            className={`px-2 py-0.5 rounded-md border text-[11px] transition-colors ${
+                              rppInnovationName === presetName
+                                ? 'bg-indigo-50 border-indigo-400 text-indigo-800 font-semibold'
+                                : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-indigo-300'
+                            }`}
+                          >
+                            {presetName}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">
+                            Nama {rppInnovationMode === 'inject' ? 'Teknik / Variasi Injeksi' : 'Model Inovasi Mandiri'} *
+                          </label>
+                          <input
+                            type="text"
+                            value={rppInnovationName}
+                            onChange={(e) => setRppInnovationName(e.target.value)}
+                            placeholder={
+                              rppInnovationMode === 'inject'
+                                ? 'Mis. Gallery Walk, Jigsaw, Simulasi Pasar...'
+                                : 'Mis. Design Thinking, Flipped Classroom, Model 4M Lokal...'
+                            }
+                            className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white focus:border-indigo-500 outline-none"
+                          />
+                        </div>
+
+                        {rppInnovationMode === 'inject' ? (
+                          <div>
+                            <label className="block font-semibold text-slate-700 mb-1">
+                              Sisipkan pada Tahap Pembelajaran
+                            </label>
+                            <select
+                              value={rppInnovationTargetStage}
+                              onChange={(e) =>
+                                setRppInnovationTargetStage(e.target.value as RppInnovationTargetStage)
+                              }
+                              className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
+                            >
+                              {(
+                                Object.entries(RPP_INNOVATION_TARGET_STAGE_LABELS) as Array<
+                                  [RppInnovationTargetStage, string]
+                                >
+                              ).map(([code, label]) => (
+                                <option key={code} value={code}>
+                                  {label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        ) : (
+                          <div>
+                            <label className="block font-semibold text-slate-700 mb-1">
+                              Media / Produk Utama Inovasi (Opsional)
+                            </label>
+                            <input
+                              type="text"
+                              value={rppInnovationMedia}
+                              onChange={(e) => setRppInnovationMedia(e.target.value)}
+                              placeholder="Mis. Video pra-kelas 5 menit, purwarupa karton, kartu misi..."
+                              className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      <div>
+                        <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
+                          <label className="block font-semibold text-slate-800">
+                            Langkah / Desain Pembelajaran Inovasi Guru *{' '}
+                            <span className="font-normal text-rose-700">(Wajib diisi)</span>
+                          </label>
+                          <span
+                            className={`text-[11px] font-mono ${
+                              rppInnovationDesignSteps.trim().replace(/\s+/g, ' ').length >=
+                              MIN_INNOVATION_DESIGN_STEPS_LENGTH
+                                ? 'text-emerald-700 font-semibold'
+                                : 'text-amber-700'
+                            }`}
+                          >
+                            {rppInnovationDesignSteps.trim().replace(/\s+/g, ' ').length} / min.{' '}
+                            {MIN_INNOVATION_DESIGN_STEPS_LENGTH} karakter
+                          </span>
+                        </div>
+                        <textarea
+                          rows={3}
+                          value={rppInnovationDesignSteps}
+                          onChange={(e) => setRppInnovationDesignSteps(e.target.value)}
+                          placeholder={
+                            rppInnovationMode === 'inject'
+                              ? 'Tuliskan alur konkret injeksi Anda, misal:\n1. Tiap kelompok menempel hasil penyelidikan di dinding kelas.\n2. 2 anggota berkunjung ke pos lain (5 menit/pos) memberi catatan kritik & pertanyaan.\n3. Kelompok merevisi solusi berdasarkan umpan balik kunjungan.'
+                              : 'Tuliskan urutan sintaks / desain pembelajaran model mandiri Anda, misal:\n1. Empathize: siswa mewawancarai masalah nyata di lingkungan sekitar.\n2. Define: merumuskan akar masalah dalam 1 kalimat.\n3. Ideate & Prototype: merancang solusi kreatif.\n4. Test: uji coba & refleksi umpan balik.'
+                          }
+                          className={`w-full border rounded-lg px-2.5 py-2 bg-white outline-none leading-relaxed ${
+                            isRppInnovationBlocked
+                              ? 'border-amber-400 focus:border-amber-500'
+                              : 'border-emerald-400 focus:border-indigo-500'
+                          }`}
+                        />
+                      </div>
+
+                      {rppInnovationMode === 'inject' && (
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">
+                            Media / Alat Bantu Khusus Inovasi (Opsional)
+                          </label>
+                          <input
+                            type="text"
+                            value={rppInnovationMedia}
+                            onChange={(e) => setRppInnovationMedia(e.target.value)}
+                            placeholder="Mis. Kertas plano, sticky notes 2 warna, kartu peran..."
+                            className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
+                          />
+                        </div>
+                      )}
+
+                      {isRppInnovationBlocked ? (
+                        <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-[11px] flex items-start gap-2">
+                          <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                          <span>{rppInnovationValidation.error}</span>
+                        </div>
+                      ) : (
+                        <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] flex items-start gap-2">
+                          <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                          <span>
+                            Desain inovasi siap! AI akan menerapkan langkah rancangan Anda secara konkret ke{' '}
+                            <strong>RPP</strong> sekaligus menyinkronkan ruang kerjanya ke <strong>LKPD</strong>{' '}
+                            tanpa melanggar aturan PPA 2025 &amp; TP Prota.
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -3378,19 +3805,36 @@ function MateriPanel({ profile, frozen }: any) {
               </div>
 
               {uploadMode === 'file' ? (
-                <div className="flex flex-col space-y-1">
+                <div className="flex flex-col space-y-1.5">
+                  {selectedFile && (
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+                      <span className="font-semibold truncate">
+                        ✓ File siap diunggah: {selectedFile.name} ({Math.max(1, Math.round(selectedFile.size / 1024))} KB)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedFile(null);
+                          if (fileInputRef.current) fileInputRef.current.value = '';
+                        }}
+                        className="text-emerald-700 hover:text-rose-700 font-bold shrink-0"
+                      >
+                        Hapus
+                      </button>
+                    </div>
+                  )}
                   <input
                     type="file"
                     ref={fileInputRef}
-                    accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.jpg,.jpeg,.png"
+                    accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.jpg,.jpeg,.png,.html"
                     onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
                     className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:border-blue-500 text-sm file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
-                    required={!editingId}
+                    required={!editingId && !selectedFile}
                   />
                   {editingId && !selectedFile && (
                     <span className="text-xs text-gray-500">Biarkan kosong jika tidak ingin mengganti file saat ini.</span>
                   )}
-                  <p className="text-xs text-gray-500">Maksimal 20 MB (PDF, Word, PPT, Excel, atau Gambar). Tersimpan aman di folder sekolah ini.</p>
+                  <p className="text-xs text-gray-500">Maksimal 20 MB (PDF, Word, PPT, Excel, HTML, atau Gambar). Tersimpan aman di folder sekolah ini.</p>
                 </div>
               ) : (
                 <div className="flex flex-col space-y-1">
@@ -3726,6 +4170,7 @@ function MateriPanel({ profile, frozen }: any) {
             }
           }
           modelUsed={structuredRppModel}
+          savingArchive={savingRppArchive}
           generatingSyncedLkpd={generatingSyncedLkpd}
           onGenerateSyncedLkpd={(rppDoc) => void handleGenerateSyncedLkpd(rppDoc, editingId || undefined)}
           onOpenHybridLkpd={(rppDoc) => void handleOpenHybridLkpd(rppDoc, editingId || undefined)}
@@ -4667,6 +5112,7 @@ function CatatanPanel({ profile, frozen }: { profile: any; frozen?: boolean }) {
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [selectedStudent, setSelectedStudent] = useState<{ id: string; name: string; className: string; nisn?: string } | null>(null);
   const [category, setCategory] = useState('Perkembangan Belajar');
+  const [bonusPoints, setBonusPoints] = useState<number>(0);
   const [newCatatan, setNewCatatan] = useState('');
   const [filterSearch, setFilterSearch] = useState('');
   const [aiPolishing, setAiPolishing] = useState(false);
@@ -4782,6 +5228,7 @@ function CatatanPanel({ profile, frozen }: { profile: any; frozen?: boolean }) {
 
     setSaving(true);
     try {
+      const safeBonusPoints = Math.max(0, Math.min(20, Number(bonusPoints) || 0));
       const payload = {
         tenantId: activeTenant?.id || null,
         studentId: selectedStudent.id,
@@ -4790,16 +5237,35 @@ function CatatanPanel({ profile, frozen }: { profile: any; frozen?: boolean }) {
         teacherId: profile?.uid || '',
         teacherName: profile?.name || profile?.displayName || profile?.email || 'Guru',
         category,
+        bonusPoints: safeBonusPoints,
         notes: newCatatan.trim(),
         source: 'teacher_special_note',
         createdAt: Date.now(),
       };
 
       const docRef = await addDoc(collection(db, 'student_cases'), payload);
+      if (safeBonusPoints > 0) {
+        await fetch('/api/discipline-points/award-note', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            tenantId: activeTenant?.id,
+            caseId: docRef.id,
+            studentUid: selectedStudent.id,
+            studentName: selectedStudent.name,
+            className: selectedStudent.className,
+            points: safeBonusPoints,
+            category,
+            note: newCatatan.trim(),
+          }),
+        }).catch(() => null);
+      }
       setCatatanList((prev) => [{ id: docRef.id, ...payload }, ...prev]);
       setSelectedStudent(null);
       setStudentQuery('');
       setNewCatatan('');
+      setBonusPoints(0);
       setAiEvidenceSummary(null);
       setCategory('Perkembangan Belajar');
       setShowForm(false);
@@ -4815,7 +5281,14 @@ function CatatanPanel({ profile, frozen }: { profile: any; frozen?: boolean }) {
     if (frozen) return;
     if (!confirm('Hapus catatan khusus ini?')) return;
     try {
+      const target = catatanList.find((c) => c.id === id);
       await deleteDoc(doc(db, 'student_cases', id));
+      if (target && Number(target.bonusPoints || 0) > 0 && target.studentId) {
+        await fetch(
+          `/api/discipline-points/note/${encodeURIComponent(id)}?tenantId=${encodeURIComponent(activeTenant?.id || '')}&studentUid=${encodeURIComponent(target.studentId)}`,
+          { method: 'DELETE', credentials: 'include' }
+        ).catch(() => null);
+      }
       setCatatanList((prev) => prev.filter((c) => c.id !== id));
     } catch (err) {
       console.error('Failed deleting note:', err);
@@ -4944,7 +5417,15 @@ function CatatanPanel({ profile, frozen }: { profile: any; frozen?: boolean }) {
               <label className="text-sm font-semibold text-gray-700">Kategori Catatan</label>
               <select
                 value={category}
-                onChange={(e) => setCategory(e.target.value)}
+                onChange={(e) => {
+                  const nextCat = e.target.value;
+                  setCategory(nextCat);
+                  if (nextCat === 'Prestasi / Apresiasi' && bonusPoints === 0) {
+                    setBonusPoints(5);
+                  } else if (nextCat === 'Kedisiplinan') {
+                    setBonusPoints(0);
+                  }
+                }}
                 className="border border-gray-300 rounded-lg px-3 py-2.5 text-sm bg-white outline-none focus:ring-2 focus:ring-blue-500"
               >
                 <option value="Perkembangan Belajar">Perkembangan Belajar</option>
@@ -4954,6 +5435,31 @@ function CatatanPanel({ profile, frozen }: { profile: any; frozen?: boolean }) {
               </select>
             </div>
           </div>
+
+          {category !== 'Kedisiplinan' && (
+            <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
+                  <Award className="w-4 h-4 text-emerald-600" />
+                  Bonus Poin Reward Kedisiplinan / Apresiasi (Opsional)
+                </div>
+                <p className="text-[11px] text-emerald-800/80">
+                  Masuk otomatis ke Total Poin, Riwayat Poin, dan Papan Peringkat Top 5 Siswa.
+                </p>
+              </div>
+              <select
+                value={bonusPoints}
+                onChange={(e) => setBonusPoints(Number(e.target.value) || 0)}
+                className="border border-emerald-300 rounded-lg px-3 py-1.5 text-xs font-semibold bg-white text-emerald-950 outline-none focus:ring-2 focus:ring-emerald-400"
+              >
+                {APPRECIATION_BONUS_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div className="flex flex-col space-y-1">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -5052,6 +5558,11 @@ function CatatanPanel({ profile, frozen }: { profile: any; frozen?: boolean }) {
                     <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
                       {cat.category || 'Catatan Guru'}
                     </span>
+                    {Number(cat.bonusPoints || 0) > 0 && (
+                      <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                        +{cat.bonusPoints} Poin Apresiasi
+                      </span>
+                    )}
                   </div>
                   <p className="text-gray-700 text-sm mt-1.5 whitespace-pre-line">{cat.notes}</p>
                   <span className="text-xs text-gray-400 mt-2 block">
