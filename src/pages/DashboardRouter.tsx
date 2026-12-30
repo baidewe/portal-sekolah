@@ -46,10 +46,8 @@ export default function DashboardRouter() {
     );
   }
 
-  const isPlatformUser = false; // Platform users should go to platform-hub, if they are here, they are acting as school admins and must have a tenant
-  const isSuperAdmin = activeRole === 'super_admin';
-
-  if (!isPlatformUser && !isSuperAdmin && !activeTenant) {
+  // Zero-Trust Tenant Privacy: EVERY school portal user MUST have an active school tenant membership.
+  if (!activeTenant) {
     return (
       <Layout>
         <div className="flex flex-col items-center justify-center min-h-[50vh] space-y-4 pt-16">
@@ -123,8 +121,11 @@ export default function DashboardRouter() {
           </PermissionGuard>
         );
       case 'super_admin':
-      case 'platform_admin':
         return <SuperAdminDashboard key={dashboardIdentityKey} />;
+
+      case 'platform_admin':
+      case 'platform_support':
+        return <Navigate to="/platform" replace />;
 
       default: return <div>Role not recognized</div>;
     }

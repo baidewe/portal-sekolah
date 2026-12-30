@@ -85,9 +85,10 @@ export function isExplicitPrincipalOrPlatform(roles: Iterable<string>): boolean 
  *
  * - Switching to `admin` / `principal` (Kepala Sekolah) is STRICTLY allowed ONLY if
  *   the user explicitly holds `admin` or `principal` in `realRoles`.
- * - Pure `super_admin` (Admin Sekolah) may switch to operational school roles
- *   (super_admin, curriculum, tu, bendahara, admission_staff, teacher, student, parent),
- *   NEVER to `admin`/`principal` (Kepala Sekolah) or `platform_*`.
+ * - Platform roles (`platform_admin` / `platform_engineer` / `platform_support`) NEVER
+ *   grant automatic switching into school tenant roles (Zero-Trust Tenant Privacy / UU PDP).
+ * - Only an explicit School Admin (`super_admin`) of that school may switch to non-executive
+ *   operational school roles (curriculum, tu, bendahara, admission_staff, teacher, student, parent).
  * - Regular staff with multi-role (`additionalRoles`): ONLY roles they explicitly hold.
  */
 export function canSwitchToRole(
@@ -109,12 +110,9 @@ export function canSwitchToRole(
   // Platform roles can NEVER be entered via school switcher unless explicitly held
   if (PLATFORM_STAFF_ROLE_SET.has(target)) return false;
 
-  // School Admin (`super_admin`) or Platform engineering staff may switch to non-executive operational roles
-  if (
-    roleSet.has('super_admin') ||
-    roleSet.has('platform_admin') ||
-    roleSet.has('platform_engineer')
-  ) {
+  // Only explicit School Admin (`super_admin`) may switch to non-executive operational roles in their own school.
+  // Pure Platform staff (`platform_admin` / `platform_engineer`) receive ZERO automatic school role switching.
+  if (roleSet.has('super_admin')) {
     return true;
   }
 
@@ -124,7 +122,9 @@ export function canSwitchToRole(
 /**
  * Determines whether a Sandbox operator (`realRoles`) is allowed to impersonate
  * a target account holding `targetRoles` inside Virtual Mode (Sandbox).
- * Non-Principal operators CANNOT impersonate Kepala Sekolah (`admin`/`principal`) accounts.
+ * - Only explicit School Admin (`super_admin`) may impersonate non-executive personas in their own school.
+ * - Pure Platform staff without `super_admin` CANNOT impersonate school tenant users.
+ * - Non-Principal operators CANNOT impersonate Kepala Sekolah (`admin`/`principal`) accounts.
  */
 export function canImpersonateSandboxPersona(
   realRoles: Iterable<string>,
@@ -133,16 +133,14 @@ export function canImpersonateSandboxPersona(
   const actorSet = new Set(Array.from(realRoles, (r) => String(r || '').trim()).filter(Boolean));
   const targetSet = new Set(Array.from(targetRoles, (r) => String(r || '').trim()).filter(Boolean));
 
-  const isPlatformActor = actorSet.has('platform_admin') || actorSet.has('platform_engineer');
-  if (!actorSet.has('super_admin') && !isPlatformActor) {
+  // Only explicit School Admin (`super_admin`) of the tenant may use Sandbox impersonation
+  if (!actorSet.has('super_admin')) {
     return false;
   }
 
-  // Nobody non-platform may impersonate platform staff
-  if (!isPlatformActor) {
-    for (const r of targetSet) {
-      if (PLATFORM_STAFF_ROLE_SET.has(r)) return false;
-    }
+  // Nobody may impersonate platform staff inside school Sandbox
+  for (const r of targetSet) {
+    if (PLATFORM_STAFF_ROLE_SET.has(r)) return false;
   }
 
   // Zero-Trust: non-Principal operators may NEVER impersonate a Principal account in Sandbox
@@ -189,15 +187,15 @@ export function validatePrincipalRoleMutation(params: {
   const principalRevoked = prevHadPrincipal && !nextHasPrincipal;
 
   const isSelf = String(params.actorUid || '') === String(params.targetUid || '');
-  const actorIsPlatform = actorSet.has('platform_admin') || actorSet.has('platform_engineer');
   const actorAlreadyPrincipal = hasPrincipalRole(actorSet);
 
-  // Enterprise Separation of Duties: pure super_admin cannot self-promote to Kepala Sekolah
-  if (isSelf && principalGranted && !actorIsPlatform && !actorAlreadyPrincipal) {
+  // Enterprise Separation of Duties: nobody (neither super_admin nor platform staff)
+  // may self-promote their own account to Kepala Sekolah without already holding it
+  if (isSelf && principalGranted && !actorAlreadyPrincipal) {
     return {
       allowed: false,
       error:
-        'Akses ditolak (Pemisahan Wewenang): Admin Sekolah tidak diizinkan menambahkan peran Kepala Sekolah ke akunnya sendiri.',
+        'Akses ditolak (Pemisahan Wewenang): Akun non-Kepala Sekolah tidak diizinkan menambahkan peran Kepala Sekolah ke akunnya sendiri.',
       principalGranted: false,
       principalRevoked: false,
     };

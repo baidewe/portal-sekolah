@@ -29,6 +29,19 @@ export interface UserProfile {
   waNumber?: string;
   waParentNumber?: string;
   nisn?: string;
+  nip?: string;
+  nuptk?: string;
+  academicTitle?: string;
+  employmentStatus?: string;
+  education?: string;
+  specialization?: string;
+  bio?: string;
+  address?: string;
+  birthPlace?: string;
+  birthDate?: string;
+  gender?: 'L' | 'P' | string;
+  signatureUrl?: string;
+  showOnPublicWebsite?: boolean;
   photoUrl?: string;
   className?: string; // assigned class for students
   status?: string;
@@ -346,7 +359,8 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   };
 
   const hasPermission = (permission: string) => {
-    if (profile?.role === 'super_admin' || profile?.role === 'platform_admin') return true;
+    if (profile?.role === 'super_admin') return true;
+    if (profile?.role === 'platform_admin' && permission.startsWith('platform:')) return true;
     return permissions.includes(permission);
   };
 

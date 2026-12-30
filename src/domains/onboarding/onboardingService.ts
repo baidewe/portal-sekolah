@@ -147,7 +147,13 @@ export class OnboardingService {
       : [];
     const { teachersCount, studentsCount, placedStudentsCount, parentsCount } =
       summarizeUsersForReadiness(rawUsers, tenantId);
-    const templatesCount = templatesSnap ? templatesSnap.size : 0;
+    const templatesCount = templatesSnap
+      ? templatesSnap.docs.filter((d) => {
+          const row = (d.data() || {}) as Record<string, any>;
+          if (!tenantId || tenantId === 'default' || !row.tenantId) return true;
+          return String(row.tenantId) === String(tenantId);
+        }).length
+      : 0;
 
     const resolvedSchoolName =
       tenantProfile?.schoolName ||

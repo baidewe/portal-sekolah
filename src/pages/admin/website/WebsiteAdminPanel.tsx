@@ -9,12 +9,14 @@ import {
   Calendar,
   Bookmark,
   Building2,
+  Users,
   Eye,
   ShieldAlert,
 } from "lucide-react";
 
 import ProfileTab from "./components/ProfileTab";
 import CmsContentManager from "./components/CmsContentManager";
+import StaffDirectoryCmsTab from "./components/StaffDirectoryCmsTab";
 
 export default function WebsiteAdminPanel() {
   const { hasPermission } = useAuth();
@@ -42,6 +44,7 @@ export default function WebsiteAdminPanel() {
     { id: "acara", label: "Acara", icon: Calendar },
     { id: "program", label: "Program", icon: Bookmark },
     { id: "fasilitas", label: "Fasilitas", icon: Building2 },
+    { id: "pendidik", label: "Direktori Pendidik", icon: Users },
   ];
 
   return (
@@ -124,6 +127,7 @@ export default function WebsiteAdminPanel() {
               title="Fasilitas Sekolah"
             />
           )}
+          {activeTab === "pendidik" && <StaffDirectoryCmsTab />}
         </div>
       </div>
     </div>

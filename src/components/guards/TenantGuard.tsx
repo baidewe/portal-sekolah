@@ -27,10 +27,13 @@ export const TenantGuard = ({ children }: { children: React.ReactNode }) => {
     return <Navigate to={redirectPath} replace />;
   }
   
+  // Zero-Trust Tenant Privacy: nobody (including Platform staff) may enter /app without an active school membership.
+  // Pure Platform staff are redirected cleanly back to Platform HUB (/platform).
   if (!activeTenant) {
-    if (!isPlatformStaffUser(profile)) {
-      return <AccessDenied reason="NO_MEMBERSHIP" />;
+    if (isPlatformStaffUser(profile)) {
+      return <Navigate to="/platform" replace />;
     }
+    return <AccessDenied reason="NO_MEMBERSHIP" />;
   }
   
   return <>{children}</>;

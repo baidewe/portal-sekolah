@@ -51,6 +51,12 @@ export interface TeacherLegalDocument {
   status: LegalDocStatus;
 
   docNumber: string;
+  /** Permendagri No. 83 Tahun 2022 archive classification code (e.g. "400.3.8.1") */
+  classificationCode?: string;
+  /** Document type infix (e.g. "SK", "SK-KBM", "ST", "SU", "SKET") */
+  docTypeInfix?: string;
+  /** Unified continuous sequence number for the calendar year */
+  sequenceNumber?: number;
   title: string;
   issuedDate: string; // ISO YYYY-MM-DD
 

@@ -8,7 +8,7 @@ import {
 import { collection, query, where, getDocs, addDoc, deleteDoc, doc, setDoc } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import Papa from 'papaparse';
-import { Users, FileText, CheckSquare, Award, MessageSquare, AlertCircle, X, Edit2, Eye, Clock, FileDown, RefreshCw, Trash2, Key, Calendar, BookOpen, CheckCircle, Search, Upload, Link as LinkIcon, Sparkles, Copy, Printer, StickyNote, ShieldCheck, LayoutGrid, List, ChevronDown, ExternalLink } from 'lucide-react';
+import { Users, User, FileText, CheckSquare, Award, MessageSquare, AlertCircle, X, Edit2, Eye, Clock, FileDown, RefreshCw, Trash2, Key, Calendar, BookOpen, CheckCircle, Search, Upload, Link as LinkIcon, Sparkles, Copy, Printer, StickyNote, ShieldCheck, LayoutGrid, List, ChevronDown, ExternalLink } from 'lucide-react';
 import KetersediaanPanel from './KetersediaanPanel';
 import TeacherToolsView from './TeacherToolsView';
 import PiketPanel from './PiketPanel';
@@ -66,6 +66,7 @@ import { HybridGeminiBelajarIdModal } from '../../components/academic/HybridGemi
 import { loadSchoolLetterhead } from '../../domains/legal/legalDocumentService';
 import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
 
+const StaffProfilePanel = React.lazy(() => import('../../components/shared/StaffProfilePanel'));
 export default function TeacherDashboard() {
   const { profile } = useAuth();
   const { isVirtualMode, vSchedules } = useVirtualMode();
@@ -73,7 +74,7 @@ export default function TeacherDashboard() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [mobileOpenGroup, setMobileOpenGroup] = useState<'emerald' | 'sky' | 'amber'>(() => {
     if (['promes', 'materi', 'lms'].includes(activeTab)) return 'sky';
-    if (['walikelas', 'supervisi', 'legal', 'catatan', 'ketersediaan', 'tools'].includes(activeTab)) return 'amber';
+    if (['walikelas', 'supervisi', 'legal', 'profil', 'catatan', 'ketersediaan', 'tools'].includes(activeTab)) return 'amber';
     return 'emerald';
   });
   const [frozen, setFrozen] = useState(false);
@@ -186,6 +187,7 @@ export default function TeacherDashboard() {
         ...(homeroomClass ? [{ id: 'walikelas', label: 'Wali Kelas', icon: <Users className="w-4 h-4" /> }] : []),
         { id: 'supervisi', label: 'Supervisi Admin', icon: <CheckCircle className="w-4 h-4" /> },
         { id: 'legal', label: 'Berkas Legal', icon: <ShieldCheck className="w-4 h-4" /> },
+        { id: 'profil', label: 'Profil & Rekam Jejak', icon: <User className="w-4 h-4" /> },
         { id: 'catatan', label: 'Catatan Khusus', icon: <MessageSquare className="w-4 h-4" /> },
         { id: 'ketersediaan', label: 'Ketersediaan Waktu', icon: <Clock className="w-4 h-4" /> },
         { id: 'tools', label: 'Alat Guru', icon: <Key className="w-4 h-4" /> },
@@ -334,6 +336,17 @@ export default function TeacherDashboard() {
           {activeTab === 'nilai' && <NilaiPanel profile={profile} frozen={frozen} />}
           {activeTab === 'supervisi' && <SupervisiAdministrasiPanel />}
           {activeTab === 'legal' && <TeacherLegalDocsPanel profile={profile} />}
+          {activeTab === 'profil' && (
+            <React.Suspense
+              fallback={
+                <div className="py-12 text-center text-sm text-gray-500">
+                  Memuat Profil &amp; Rekam Jejak Penugasan...
+                </div>
+              }
+            >
+              <StaffProfilePanel />
+            </React.Suspense>
+          )}
           {activeTab === 'catatan' && <CatatanPanel profile={profile} frozen={frozen} />}
           {activeTab === 'ketersediaan' && <KetersediaanPanel />}
           {activeTab === 'tools' && <TeacherToolsView />}

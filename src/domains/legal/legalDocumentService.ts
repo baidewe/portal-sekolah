@@ -8,8 +8,18 @@ import {
   TeachingAssignmentRow,
   toRomanMonth,
 } from './legalDocumentTypes';
+import {
+  computeNextContinuousSequence,
+  deriveSchoolShortCode,
+  extractSequenceFromDocNumber,
+  formatPermendagri83DocNumber,
+  type Permendagri83ClassificationItem,
+  type SchoolLetterNumberingConfig,
+} from './permendagri83Numbering';
 
 const LEGAL_COLLECTION = 'teacher_legal_docs';
+const NUMBERING_CONFIG_COLLECTION = 'school_letter_numbering';
+const LETTERS_COLLECTION = 'letters';
 const DAY_NAMES = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
 
 /**
@@ -210,12 +220,167 @@ export async function listTeacherLegalDocs(tenantId: string, teacherUid: string)
     .sort((a, b) => Number(b.issuedDate ? Date.parse(b.issuedDate) : b.createdAt) - Number(a.issuedDate ? Date.parse(a.issuedDate) : a.createdAt));
 }
 
+export async function loadSchoolNumberingConfig(
+  tenantId: string,
+  fallbackSchoolName?: string
+): Promise<SchoolLetterNumberingConfig> {
+  const tid = tenantId || 'default';
+  const docId = `numbering_config_${tid}`;
+  try {
+    const snap = await getDoc(doc(db, NUMBERING_CONFIG_COLLECTION, docId));
+    if (snap.exists()) {
+      const data = snap.data() as any;
+      return {
+        id: docId,
+        tenantId: tid,
+        schoolShortCode: String(data.schoolShortCode || deriveSchoolShortCode(fallbackSchoolName)).trim(),
+        yearCounters: data.yearCounters && typeof data.yearCounters === 'object' ? data.yearCounters : {},
+        customClassifications: Array.isArray(data.customClassifications) ? data.customClassifications : [],
+        updatedAt: Number(data.updatedAt || Date.now()),
+        updatedByName: data.updatedByName ? String(data.updatedByName) : undefined,
+      };
+    }
+  } catch (err) {
+    console.warn('[legalDocumentService] loadSchoolNumberingConfig fallback:', err);
+  }
+  return {
+    id: docId,
+    tenantId: tid,
+    schoolShortCode: deriveSchoolShortCode(fallbackSchoolName),
+    yearCounters: {},
+    customClassifications: [],
+    updatedAt: Date.now(),
+  };
+}
+
+export async function saveSchoolNumberingConfig(
+  tenantId: string,
+  patch: {
+    schoolShortCode?: string;
+    yearCounters?: Record<string, number>;
+    customClassifications?: Permendagri83ClassificationItem[];
+  },
+  actorName?: string
+): Promise<SchoolLetterNumberingConfig> {
+  const tid = tenantId || 'default';
+  const current = await loadSchoolNumberingConfig(tid);
+  const next: SchoolLetterNumberingConfig = {
+    ...current,
+    ...(patch.schoolShortCode !== undefined
+      ? {
+          schoolShortCode:
+            patch.schoolShortCode
+              .trim()
+              .toUpperCase()
+              .replace(/[^A-Z0-9\-]+/g, '-')
+              .replace(/^-+|-+$/g, '')
+              .slice(0, 16) || current.schoolShortCode,
+        }
+      : {}),
+    ...(patch.yearCounters !== undefined
+      ? { yearCounters: { ...current.yearCounters, ...patch.yearCounters } }
+      : {}),
+    ...(patch.customClassifications !== undefined
+      ? { customClassifications: patch.customClassifications }
+      : {}),
+    updatedAt: Date.now(),
+    updatedByName: actorName || current.updatedByName,
+  };
+  await setDoc(doc(db, NUMBERING_CONFIG_COLLECTION, next.id), next);
+  return next;
+}
+
+/**
+ * Computes the unified continuous next sequence number across BOTH:
+ * - TU outgoing letters (`letters`)
+ * - School legal SK / Surat Tugas (`teacher_legal_docs`)
+ * - Persisted `school_letter_numbering` config counter
+ */
+export async function computeUnifiedNextSequence(
+  tenantId: string,
+  year: string,
+  fallbackSchoolName?: string
+): Promise<{
+  nextSeq: number;
+  lastSeq: number;
+  config: SchoolLetterNumberingConfig;
+}> {
+  const tid = tenantId || 'default';
+  const yr = String(year || new Date().getFullYear());
+  const [config, lettersSnap, legalDocs] = await Promise.all([
+    loadSchoolNumberingConfig(tid, fallbackSchoolName),
+    getDocs(collection(db, LETTERS_COLLECTION)).catch(() => null),
+    listSchoolLegalDocs(tid).catch(() => []),
+  ]);
+
+  const existingDocNumbers: Array<{ docNumber?: string; sequenceNumber?: number; year?: string }> = [];
+
+  if (lettersSnap) {
+    for (const d of lettersSnap.docs) {
+      const data = d.data() as any;
+      if (tid && tid !== 'default' && data.tenantId && data.tenantId !== tid) continue;
+      existingDocNumbers.push({
+        docNumber: String(data.nomor || ''),
+        sequenceNumber: Number(data.sequenceNumber || 0) || undefined,
+        year: data.calendarYear ? String(data.calendarYear) : undefined,
+      });
+    }
+  }
+
+  for (const ld of legalDocs) {
+    // Only school-issued app-generated docs count toward the school's outgoing sequence
+    if (ld.origin !== 'APP_GENERATED' && ld.issuerInstitution !== 'SEKOLAH') continue;
+    const ldYear = String(ld.issuedDate || '').slice(0, 4);
+    existingDocNumbers.push({
+      docNumber: ld.docNumber,
+      sequenceNumber: ld.sequenceNumber,
+      year: /^\d{4}$/.test(ldYear) ? ldYear : undefined,
+    });
+  }
+
+  const nextSeq = computeNextContinuousSequence({
+    year: yr,
+    configLastSeq: Number(config.yearCounters?.[yr] || 0),
+    existingDocNumbers,
+  });
+
+  return {
+    nextSeq,
+    lastSeq: Math.max(0, nextSeq - 1),
+    config,
+  };
+}
+
+export async function commitContinuousSequenceUsed(
+  tenantId: string,
+  year: string,
+  highestUsedSeq: number,
+  actorName?: string
+): Promise<void> {
+  const cleanSeq = Math.floor(Number(highestUsedSeq) || 0);
+  if (cleanSeq <= 0) return;
+  const tid = tenantId || 'default';
+  const yr = String(year || new Date().getFullYear());
+  try {
+    const current = await loadSchoolNumberingConfig(tid);
+    const prev = Math.floor(Number(current.yearCounters?.[yr] || 0));
+    if (cleanSeq > prev) {
+      await saveSchoolNumberingConfig(tid, { yearCounters: { [yr]: cleanSeq } }, actorName);
+    }
+  } catch (err) {
+    console.warn('[legalDocumentService] commitContinuousSequenceUsed skipped:', err);
+  }
+}
+
 export async function createAppGeneratedLegalDoc(params: {
   tenantId: string;
   academicYear: string;
   semester: string;
   kind: LegalDocKind;
   docNumber: string;
+  classificationCode?: string;
+  docTypeInfix?: string;
+  sequenceNumber?: number;
   title: string;
   issuedDate: string;
   recipientUid: string;
@@ -236,6 +401,12 @@ export async function createAppGeneratedLegalDoc(params: {
 }): Promise<TeacherLegalDocument> {
   const id = genLegalDocId('sk');
   const now = Date.now();
+  const docYear = String(params.issuedDate || '').slice(0, 4) || String(new Date().getFullYear());
+  const resolvedSeq =
+    params.sequenceNumber ||
+    extractSequenceFromDocNumber(params.docNumber, docYear) ||
+    undefined;
+
   const docItem: TeacherLegalDocument = {
     id,
     tenantId: params.tenantId || 'default',
@@ -245,6 +416,9 @@ export async function createAppGeneratedLegalDoc(params: {
     origin: 'APP_GENERATED',
     status: params.submitForSign === false ? 'DRAFT' : 'PENDING_SIGN',
     docNumber: params.docNumber.trim(),
+    ...(params.classificationCode ? { classificationCode: params.classificationCode.trim() } : {}),
+    ...(params.docTypeInfix ? { docTypeInfix: params.docTypeInfix.trim().toUpperCase() } : {}),
+    ...(resolvedSeq ? { sequenceNumber: resolvedSeq } : {}),
     title: params.title.trim(),
     issuedDate: params.issuedDate,
     recipientUid: params.recipientUid,
@@ -269,6 +443,9 @@ export async function createAppGeneratedLegalDoc(params: {
   };
 
   await setDoc(doc(db, LEGAL_COLLECTION, id), docItem);
+  if (resolvedSeq) {
+    await commitContinuousSequenceUsed(docItem.tenantId, docYear, resolvedSeq, params.actorName);
+  }
   await writeLegalAuditLog({
     tenantId: docItem.tenantId,
     action: 'CREATE_LEGAL_DOC_DRAFT',
@@ -520,7 +697,8 @@ export function buildBulkTeachingAssignmentDraftPayloads(params: {
   schoolShortCode: string;
   issuedDate: string;
   startSequenceNumber: number;
-  docPrefix: string; // e.g. '421.3'
+  docPrefix: string; // Permendagri 83/2022 e.g. '400.3.8.1'
+  docTypeInfix?: string; // e.g. 'SK-KBM' or 'SK'
   legalBasis: string;
   teachingLoads: any[];
   homeroomTeachers: any[];
@@ -530,6 +708,9 @@ export function buildBulkTeachingAssignmentDraftPayloads(params: {
 }): {
   drafts: Array<{
     docNumber: string;
+    classificationCode: string;
+    docTypeInfix: string;
+    sequenceNumber: number;
     title: string;
     recipientUid: string;
     recipientName: string;
@@ -604,19 +785,21 @@ export function buildBulkTeachingAssignmentDraftPayloads(params: {
       .map((d) => d.recipientUid)
   );
 
-  const issuedParts = String(params.issuedDate || '').split('-');
-  const yr = issuedParts[0] || String(new Date().getFullYear());
-  const mo = toRomanMonth(Number(issuedParts[1] || new Date().getMonth() + 1));
+  const classificationCode = String(params.docPrefix || '400.3.8.1').trim();
+  const docTypeInfix = String(params.docTypeInfix || 'SK-KBM').trim().toUpperCase();
   const cleanCode = (params.schoolShortCode || 'SEKOLAH')
     .toUpperCase()
     .replace(/[^A-Z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 14) || 'SEKOLAH';
+    .slice(0, 16) || 'SEKOLAH';
 
   let seq = Math.max(1, Number(params.startSequenceNumber || 1));
   let skippedExistingCount = 0;
   const drafts: Array<{
     docNumber: string;
+    classificationCode: string;
+    docTypeInfix: string;
+    sequenceNumber: number;
     title: string;
     recipientUid: string;
     recipientName: string;
@@ -643,8 +826,14 @@ export function buildBulkTeachingAssignmentDraftPayloads(params: {
     const homeroomClass = homeroomByTeacher.get(tid) || '';
     const piketDays = piketByTeacher.get(tid) || [];
 
-    const seqStr = String(seq).padStart(3, '0');
-    const docNumber = `${params.docPrefix || '421.3'}/${seqStr}/SK-KBM/${cleanCode}/${mo}/${yr}`;
+    const currentSeq = seq;
+    const docNumber = formatPermendagri83DocNumber({
+      classificationCode,
+      sequenceNumber: currentSeq,
+      infix: docTypeInfix,
+      schoolShortCode: cleanCode,
+      issuedDate: params.issuedDate,
+    });
     seq++;
 
     const extraTasks: string[] = [];
@@ -661,6 +850,9 @@ export function buildBulkTeachingAssignmentDraftPayloads(params: {
 
     drafts.push({
       docNumber,
+      classificationCode,
+      docTypeInfix,
+      sequenceNumber: currentSeq,
       title,
       recipientUid: tid,
       recipientName: name,

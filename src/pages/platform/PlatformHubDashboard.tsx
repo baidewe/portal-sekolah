@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
+import { useTenant } from '../../foundation/tenant/TenantContext';
 import { Shield, Building, Server, Settings, Activity, FileText, Grid, CreditCard, AlertCircle, Globe, LayoutTemplate, ArrowLeft, Megaphone, BookOpen } from 'lucide-react';
 import TenantListPanel from './TenantListPanel';
 import PlatformReleasePanel from '../superadmin/PlatformReleasePanel';
@@ -23,6 +24,8 @@ import {
 
 export default function PlatformHubDashboard() {
   const { profile, activeRole, hasPermission } = useAuth();
+  const { activeTenant, memberships } = useTenant();
+  const hasSchoolMembership = Boolean(activeTenant && memberships.length > 0);
 
   // Resolve effective platform role via canonical SSOT helper
   const effectivePlatformRole = useMemo<PlatformRoleKey | null>(() => {
@@ -82,13 +85,24 @@ export default function PlatformHubDashboard() {
             </p>
           </div>
 
-          <Link
-            to="/app"
-            className="self-start sm:self-center text-xs sm:text-sm font-medium px-3 py-1.5 rounded-lg bg-white hover:bg-neutral-50 border border-neutral-900/[0.1] text-neutral-700 hover:text-neutral-900 inline-flex items-center gap-1.5 transition-colors duration-150 shrink-0"
-          >
-            <ArrowLeft className="w-4 h-4 text-neutral-500" strokeWidth={1.5} />
-            Portal sekolah
-          </Link>
+          {hasSchoolMembership ? (
+            <Link
+              to="/app"
+              title={`Masuk ke portal sekolah tempat akun Anda terdaftar resmi (${activeTenant?.name || 'Sekolah Anda'})`}
+              className="self-start sm:self-center text-xs sm:text-sm font-medium px-3 py-1.5 rounded-lg bg-white hover:bg-neutral-50 border border-neutral-900/[0.1] text-neutral-700 hover:text-neutral-900 inline-flex items-center gap-1.5 transition-colors duration-150 shrink-0"
+            >
+              <ArrowLeft className="w-4 h-4 text-neutral-500" strokeWidth={1.5} />
+              <span>Portal {activeTenant?.name ? activeTenant.name : 'sekolah'}</span>
+            </Link>
+          ) : (
+            <span
+              title="Akun ini khusus Control Plane SaaS (tidak memiliki akses ke data internal sekolah pelanggan)."
+              className="self-start sm:self-center text-xs font-medium px-3 py-1.5 rounded-lg bg-neutral-50 border border-neutral-900/[0.08] text-neutral-500 inline-flex items-center gap-1.5 shrink-0"
+            >
+              <Shield className="w-3.5 h-3.5 text-neutral-400" strokeWidth={1.5} />
+              <span>Isolasi Platform (SaaS)</span>
+            </span>
+          )}
         </div>
 
         <div className="px-4 sm:px-6 py-2.5 bg-neutral-50/80 border-t border-neutral-900/[0.06]">

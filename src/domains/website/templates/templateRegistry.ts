@@ -141,6 +141,7 @@ export function resolveSectionConfig(profile?: Partial<TenantPublicProfile> | nu
     showWelcome: sc.showWelcome ?? true,
     showPrograms: sc.showPrograms ?? true,
     showFacilities: sc.showFacilities ?? true,
+    showTeachers: sc.showTeachers ?? true,
     showNewsAndEvents: sc.showNewsAndEvents ?? true,
     showAdmissionsCta: sc.showAdmissionsCta ?? true,
   };

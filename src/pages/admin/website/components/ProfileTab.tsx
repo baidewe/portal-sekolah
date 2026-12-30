@@ -423,6 +423,10 @@ export default function ProfileTab() {
                       <input type="checkbox" checked={sc.showFacilities} onChange={(e) => updateSection("showFacilities", e.target.checked)} className="rounded text-blue-600" />
                     </label>
                     <label className="flex items-center justify-between p-2 rounded-lg bg-white border border-gray-200">
+                      <span className="text-gray-700 font-medium">Direktori Pendidik &amp; Staf (PTK)</span>
+                      <input type="checkbox" checked={sc.showTeachers} onChange={(e) => updateSection("showTeachers", e.target.checked)} className="rounded text-blue-600" />
+                    </label>
+                    <label className="flex items-center justify-between p-2 rounded-lg bg-white border border-gray-200">
                       <span className="text-gray-700 font-medium">Berita, Agenda & Pengumuman</span>
                       <input type="checkbox" checked={sc.showNewsAndEvents} onChange={(e) => updateSection("showNewsAndEvents", e.target.checked)} className="rounded text-blue-600" />
                     </label>

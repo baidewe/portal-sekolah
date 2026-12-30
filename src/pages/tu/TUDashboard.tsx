@@ -2,17 +2,49 @@ import ParentDataPanel from './ParentDataPanel';
 import StudentCardStudioPanel from './StudentCardStudioPanel';
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
-import { Briefcase, QrCode, ClipboardList, FileText, Plus, FileEdit, Trash2, Mail, Download, Search, Settings, Sparkles, Upload, FileUp, Printer, CreditCard, ShieldCheck } from 'lucide-react';
+import { Briefcase, QrCode, ClipboardList, FileText, Plus, FileEdit, Trash2, Mail, Download, Search, Settings, Sparkles, Upload, FileUp, Printer, CreditCard, ShieldCheck, Users, User, CheckCircle2, Layers, X, Eye } from 'lucide-react';
 import { useRef } from 'react';
 import { collection, query, getDocs, orderBy, doc, addDoc, updateDoc, serverTimestamp, deleteDoc, where } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { ExamPrintCenter } from '../curriculum/ExamManagementPanel';
 import LegalDocumentsConsole from '../../components/legal/LegalDocumentsConsole';
 import SetupChecklistWidget from '../../components/onboarding/SetupChecklistWidget';
+import { useOnboarding } from '../../contexts/OnboardingContext';
 import { useTenant } from '../../foundation/tenant/TenantContext';
-import { loadSchoolLetterhead } from '../../domains/legal/legalDocumentService';
-import { downloadOfficialLetterPdf } from '../../domains/legal/schoolLetterheadPdf';
+import {
+  loadSchoolLetterhead,
+  loadSchoolNumberingConfig,
+  computeUnifiedNextSequence,
+  commitContinuousSequenceUsed,
+  saveSchoolNumberingConfig,
+} from '../../domains/legal/legalDocumentService';
+import { extractPlainTextFromDocxFile } from '../../domains/legal/docxPlainTextExtractor';
+import {
+  DOC_TYPE_INFIX_OPTIONS,
+  deriveSchoolShortCode,
+  extractSequenceFromDocNumber,
+  formatPermendagri83DocNumber,
+  getPermendagri83Catalog,
+  type Permendagri83ClassificationItem,
+  type SchoolLetterNumberingConfig,
+} from '../../domains/legal/permendagri83Numbering';
+import { downloadOfficialLetterPdf, downloadBatchOfficialLettersPdf } from '../../domains/legal/schoolLetterheadPdf';
+import { parseOfficialLetterBody } from '../../domains/legal/letterBodyLayout';
+import {
+  buildMailMergeBatchItems,
+  formatRecipientTujuanLine,
+  isDatabaseBoundVariable,
+  normalizeUserDocToMailMergeRecipient,
+  resolveDefaultBatchNumberingPolicy,
+  resolveRecipientVariableValue,
+  type BatchNumberingPolicy,
+  type MailMergeLetterItem,
+  type MailMergeRecipient,
+  type MailMergeRecipientMode,
+  type MailMergeTujuanStyle,
+} from '../../domains/legal/letterMailMergeUtils';
 import { SchoolLetterheadInfo } from '../../domains/legal/legalDocumentTypes';
+import { exportToCSV } from '../../lib/exportUtils';
 
 export default function TUDashboard() {
   const { profile } = useAuth();
@@ -164,30 +196,84 @@ function OverviewPanel() {
 
 function TemplatesPanel() {
   const { activeTenant } = useTenant();
+  const { readiness, syncReadiness } = useOnboarding();
+  const tenantId = activeTenant?.id || 'default';
   const [templates, setTemplates] = useState<any[]>([]);
+  const [letterhead, setLetterhead] = useState<SchoolLetterheadInfo>({
+    schoolName: activeTenant?.name || 'SEKOLAH',
+    logoUrl: '/logo.png',
+  });
+  const [numberingConfig, setNumberingConfig] = useState<SchoolLetterNumberingConfig | null>(null);
   const [showForm, setShowForm] = useState(false);
-  const [formData, setFormData] = useState({ name: '', description: '', content: '' });
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [formData, setFormData] = useState({
+    name: '',
+    description: '',
+    classificationCode: '400.3.8',
+    docTypeInfix: 'SU',
+    content: '',
+  });
   const [isGenerating, setIsGenerating] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [aiStatusMsg, setAiStatusMsg] = useState('');
+  const [isDragOver, setIsDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const permendagriCatalog = React.useMemo(
+    () =>
+      getPermendagri83Catalog(
+        letterhead.jenjang,
+        letterhead.schoolName || activeTenant?.name,
+        numberingConfig?.customClassifications || []
+      ),
+    [letterhead.jenjang, letterhead.schoolName, activeTenant?.name, numberingConfig?.customClassifications]
+  );
+
+  const detectedVariables = React.useMemo(() => {
+    const matches = (formData.content || '').match(/\{\{([^}]+)\}\}/g) || [];
+    return Array.from(new Set(matches.map((m) => m.replace(/[{}]/g, '').trim()).filter(Boolean)));
+  }, [formData.content]);
+
+  const analyzeSourceFile = async (file: File) => {
     if (!file) return;
+    if (file.size > 12 * 1024 * 1024) {
+      alert('Ukuran file maksimal 12 MB.');
+      return;
+    }
 
     setIsGenerating(true);
     setShowForm(true);
+    setAiStatusMsg(`AI sedang membaca "${file.name || 'tangkapan layar'}" dan memetakan kode Permendagri 83/2022...`);
 
     try {
-      let payload = {};
-      if (file.type.startsWith('image/')) {
-        const reader = new FileReader();
-        const base64Promise = new Promise((resolve) => {
-          reader.onload = (e) => resolve(e.target?.result);
+      const lowerName = (file.name || '').toLowerCase();
+      let payload: Record<string, any> = {};
+
+      if (file.type.startsWith('image/') || file.type === 'application/pdf' || lowerName.endsWith('.pdf')) {
+        const result = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = (ev) => resolve(String(ev.target?.result || ''));
+          reader.onerror = () => reject(new Error('Gagal membaca file.'));
           reader.readAsDataURL(file);
         });
-        const result = await base64Promise as string;
-        const base64Data = result.split(',')[1];
-        payload = { imageBase64: base64Data, mimeType: file.type };
+        const base64Data = result.split(',')[1] || '';
+        const safeMime =
+          file.type && (file.type.startsWith('image/') || file.type === 'application/pdf')
+            ? file.type
+            : lowerName.endsWith('.pdf')
+              ? 'application/pdf'
+              : 'image/png';
+        payload = { imageBase64: base64Data, mimeType: safeMime };
+      } else if (lowerName.endsWith('.docx')) {
+        const extractedText = await extractPlainTextFromDocxFile(file);
+        if (!extractedText) {
+          throw new Error('Isi teks pada file Word (.docx) tidak terbaca.');
+        }
+        payload = { textContent: extractedText };
+      } else if (lowerName.endsWith('.doc')) {
+        throw new Error(
+          'Format .doc lama belum didukung langsung. Simpan ulang sebagai .docx / PDF atau cukup ambil tangkapan layar (Screenshot → Ctrl+V).'
+        );
       } else {
         const text = await file.text();
         payload = { textContent: text };
@@ -197,127 +283,382 @@ function TemplatesPanel() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ ...payload, tenantId: activeTenant?.id })
+        body: JSON.stringify({
+          ...payload,
+          tenantId,
+          jenjang: letterhead.jenjang,
+          schoolName: letterhead.schoolName || activeTenant?.name,
+        }),
       });
-      
-      const data = await response.json();
-      if (data.success && data.data) {
+
+      const data = await response.json().catch(() => null);
+      if (response.ok && data?.success && data.data) {
         setFormData({
           name: data.data.name || '',
           description: data.data.description || '',
-          content: data.data.content || ''
+          classificationCode: data.data.classificationCode || permendagriCatalog[0]?.code || '400.3.8',
+          docTypeInfix: data.data.docTypeInfix || 'SU',
+          content: data.data.content || '',
         });
+        setAiStatusMsg(
+          `Berhasil! AI mengekstrak isi surat (tanpa kop/tanda tangan dobel) dan menyarankan kode Permendagri 83: ${data.data.classificationCode || '-'} (${data.data.docTypeInfix || 'SU'}).`
+        );
       } else {
-        alert("Gagal menganalisis dokumen: " + (data.error || 'Unknown error'));
+        setAiStatusMsg('');
+        alert('Gagal menganalisis dokumen: ' + (data?.error || 'Terjadi kesalahan AI.'));
       }
-    } catch (error) {
+    } catch (error: any) {
       console.error(error);
-      alert("Terjadi kesalahan sistem saat menganalisis dokumen.");
+      setAiStatusMsg('');
+      alert(error?.message || 'Terjadi kesalahan sistem saat menganalisis dokumen.');
     } finally {
       setIsGenerating(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    await analyzeSourceFile(file);
+  };
+
+  // Support direct Ctrl+V screenshot paste anywhere on the Templates tab!
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      if (isGenerating) return;
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.type && item.type.startsWith('image/')) {
+          const blob = item.getAsFile();
+          if (blob) {
+            e.preventDefault();
+            const ext = item.type.includes('png') ? 'png' : 'jpg';
+            const pastedFile = new File([blob], `tangkapan_layar_${Date.now()}.${ext}`, {
+              type: item.type,
+            });
+            void analyzeSourceFile(pastedFile);
+            return;
+          }
+        }
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isGenerating, tenantId, letterhead.jenjang, letterhead.schoolName]);
+
   useEffect(() => {
     fetchTemplates();
-  }, []);
+    loadSchoolLetterhead(tenantId, activeTenant?.name).then(setLetterhead);
+    loadSchoolNumberingConfig(tenantId, activeTenant?.name).then(setNumberingConfig);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tenantId, activeTenant?.name]);
 
   const fetchTemplates = async () => {
     try {
       const q = query(collection(db, 'letter_templates'), orderBy('createdAt', 'desc'));
       const snap = await getDocs(q);
-      setTemplates(snap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+      const rows = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as any) }))
+        .filter((row) => !tenantId || tenantId === 'default' || !row.tenantId || row.tenantId === tenantId);
+      setTemplates(rows);
+      const cachedChecklistCount = readiness?.items?.find((i) => i.id === 'letter_templates')?.count;
+      if (typeof cachedChecklistCount === 'number' && cachedChecklistCount !== rows.length) {
+        void syncReadiness();
+      }
     } catch (error) {
       console.error(error);
       setTemplates([]);
     }
   };
 
-  const handleSave = async () => {
-    if (!formData.name) return;
+  const resetTemplateForm = () => {
+    setShowForm(false);
+    setEditingId(null);
+    setAiStatusMsg('');
+    setFormData({
+      name: '',
+      description: '',
+      classificationCode: permendagriCatalog[0]?.code || '400.3.8',
+      docTypeInfix: 'SU',
+      content: '',
+    });
+  };
+
+  const handleEditTemplate = (tpl: any) => {
+    setEditingId(tpl.id);
+    setAiStatusMsg('');
+    setFormData({
+      name: tpl.name || '',
+      description: tpl.description || '',
+      classificationCode: tpl.classificationCode || permendagriCatalog[0]?.code || '400.3.8',
+      docTypeInfix: tpl.docTypeInfix || 'SU',
+      content: tpl.content || '',
+    });
+    setShowForm(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleDeleteTemplate = async (tpl: any) => {
+    if (!window.confirm(`Hapus template surat "${tpl.name}"?`)) return;
     try {
-      await addDoc(collection(db, 'letter_templates'), {
-        ...formData,
-        createdAt: serverTimestamp()
-      });
-      setShowForm(false);
-      setFormData({ name: '', description: '', content: '' });
-      fetchTemplates();
+      await deleteDoc(doc(db, 'letter_templates', tpl.id));
+      if (editingId === tpl.id) resetTemplateForm();
+      await fetchTemplates();
+      void syncReadiness();
     } catch (error) {
       console.error(error);
+      alert('Gagal menghapus template surat.');
+    }
+  };
+
+  const handleSave = async () => {
+    if (!formData.name.trim() || !formData.content.trim()) {
+      alert('Nama surat dan isi badan surat wajib diisi.');
+      return;
+    }
+    setIsSaving(true);
+    try {
+      const payload = {
+        tenantId,
+        name: formData.name.trim(),
+        description: formData.description.trim(),
+        classificationCode: formData.classificationCode,
+        docTypeInfix: formData.docTypeInfix,
+        content: formData.content.trim(),
+        updatedAt: serverTimestamp(),
+      };
+      if (editingId) {
+        await updateDoc(doc(db, 'letter_templates', editingId), payload);
+      } else {
+        await addDoc(collection(db, 'letter_templates'), {
+          ...payload,
+          createdAt: serverTimestamp(),
+        });
+      }
+      resetTemplateForm();
+      await fetchTemplates();
+      void syncReadiness();
+    } catch (error) {
+      console.error(error);
+      alert('Gagal menyimpan template surat.');
+    } finally {
+      setIsSaving(false);
     }
   };
 
   return (
     <div className="space-y-6">
-      <div className="flex justify-between items-center bg-white p-4 rounded-xl shadow-sm border border-gray-100">
-        <h3 className="font-bold text-gray-900">Manajemen Template Surat</h3>
+      <div className="flex flex-wrap justify-between items-center gap-3 bg-white p-4 rounded-xl shadow-sm border border-gray-100">
+        <div>
+          <h3 className="font-bold text-gray-900">Manajemen Template Surat &amp; Auto Template (AI)</h3>
+          <p className="text-xs text-gray-500 mt-0.5">
+            Cukup <strong>Paste tangkapan layar (Ctrl+V)</strong>, unggah foto surat, PDF, atau Word (.docx) — AI otomatis menyusun badan surat &amp; kode Permendagri 83/2022.
+          </p>
+        </div>
         <input 
           type="file" 
           ref={fileInputRef} 
           onChange={handleFileUpload} 
-          accept="image/*,.txt,.md,.rtf" 
+          accept="image/*,.pdf,.docx,.txt,.md" 
           className="hidden" 
         />
-        <div className="flex space-x-2">
+        <div className="flex flex-wrap gap-2">
           <button 
+            type="button"
             onClick={() => fileInputRef.current?.click()}
             disabled={isGenerating}
             className="bg-indigo-600 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center hover:bg-indigo-700 transition-colors disabled:opacity-50"
           >
-            {isGenerating ? <div className="animate-spin w-4 h-4 border-2 border-white border-t-transparent rounded-full mr-1"></div> : <Sparkles className="w-4 h-4 mr-1" />}
+            {isGenerating ? (
+              <div className="animate-spin w-4 h-4 border-2 border-white border-t-transparent rounded-full mr-1.5" />
+            ) : (
+              <Sparkles className="w-4 h-4 mr-1.5" />
+            )}
             {isGenerating ? 'AI Menganalisis...' : 'Auto Template (AI)'}
           </button>
           <button 
-            onClick={() => setShowForm(!showForm)}
+            type="button"
+            onClick={() => {
+              if (showForm) {
+                resetTemplateForm();
+              } else {
+                setEditingId(null);
+                setShowForm(true);
+              }
+            }}
             className="bg-orange-600 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center hover:bg-orange-700 transition-colors"
           >
-            {showForm ? 'Batal' : <><Plus className="w-4 h-4 mr-1" /> Tambah Template</>}
+            {showForm ? 'Batal' : <><Plus className="w-4 h-4 mr-1" /> Tambah Manual</>}
           </button>
         </div>
       </div>
 
+      {/* Quick Screenshot Paste & Drop Zone */}
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setIsDragOver(true);
+        }}
+        onDragLeave={() => setIsDragOver(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setIsDragOver(false);
+          const dropped = e.dataTransfer.files?.[0];
+          if (dropped) void analyzeSourceFile(dropped);
+        }}
+        className={`rounded-xl border-2 border-dashed p-4 text-center transition-colors ${
+          isDragOver
+            ? 'border-indigo-500 bg-indigo-50'
+            : 'border-indigo-200 bg-indigo-50/40 hover:border-indigo-300'
+        }`}
+      >
+        <div className="flex flex-col sm:flex-row items-center justify-center gap-3 text-xs text-indigo-950">
+          <Sparkles className="w-5 h-5 text-indigo-600 shrink-0" />
+          <div className="text-left sm:text-center">
+            <span className="font-semibold">Cara tercepat:</span> Ambil tangkapan layar contoh surat (
+            <kbd className="px-1.5 py-0.5 rounded bg-white border border-indigo-200 font-mono text-[11px]">Win+Shift+S</kbd>
+            ) lalu tekan{' '}
+            <kbd className="px-1.5 py-0.5 rounded bg-white border border-indigo-200 font-mono text-[11px]">Ctrl+V</kbd>{' '}
+            di sini — atau seret file <strong>Foto / PDF / Word (.docx)</strong> ke kotak ini.
+          </div>
+          <button
+            type="button"
+            disabled={isGenerating}
+            onClick={() => fileInputRef.current?.click()}
+            className="px-3 py-1.5 rounded-lg bg-white border border-indigo-300 text-indigo-700 font-semibold hover:bg-indigo-100 shrink-0 disabled:opacity-50"
+          >
+            Pilih File
+          </button>
+        </div>
+      </div>
+
+      {aiStatusMsg && (
+        <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-medium flex items-center gap-2">
+          <Sparkles className="w-4 h-4 text-emerald-600 shrink-0" />
+          <span>{aiStatusMsg}</span>
+        </div>
+      )}
+
       {showForm && (
         <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 space-y-4">
-          <h4 className="font-bold text-gray-900">Template Baru</h4>
-          <p className="text-sm text-gray-500">Gunakan tag seperti {'{{nama_siswa}}'} untuk variabel yang akan diisi nanti.</p>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
+            <h4 className="font-bold text-gray-900">
+              {editingId ? 'Edit Template Surat' : 'Template Surat Baru'}
+            </h4>
+            <span className="text-xs text-gray-500">
+              Gunakan tag <code className="bg-gray-100 px-1 rounded">{'{{nama_variabel}}'}</code> untuk bagian yang berubah tiap surat.
+            </span>
+          </div>
           
           <div className="space-y-3">
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Nama Surat (Misl. Surat Keterangan)</label>
-              <input 
-                type="text" 
-                value={formData.name}
-                onChange={e => setFormData({...formData, name: e.target.value})}
-                className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:ring-orange-500 focus:border-orange-500 outline-none"
-              />
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  Nama Surat * (Mis. Surat Keterangan PIP)
+                </label>
+                <input 
+                  type="text" 
+                  value={formData.name}
+                  onChange={e => setFormData({...formData, name: e.target.value})}
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:ring-orange-500 focus:border-orange-500 outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">Deskripsi Singkat</label>
+                <input 
+                  type="text" 
+                  value={formData.description}
+                  onChange={e => setFormData({...formData, description: e.target.value})}
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:ring-orange-500 focus:border-orange-500 outline-none"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Deskripsi Singkat</label>
-              <input 
-                type="text" 
-                value={formData.description}
-                onChange={e => setFormData({...formData, description: e.target.value})}
-                className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:ring-orange-500 focus:border-orange-500 outline-none"
-              />
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 bg-orange-50/50 border border-orange-200/80 rounded-xl p-3">
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">
+                  Kode Klasifikasi Default (Permendagri 83/2022)
+                </label>
+                <select
+                  value={formData.classificationCode}
+                  onChange={(e) => setFormData({ ...formData, classificationCode: e.target.value })}
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-xs bg-white font-medium"
+                >
+                  {permendagriCatalog.map((item) => (
+                    <option key={item.code} value={item.code}>
+                      {item.code} — {item.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">
+                  Sisipan Jenis Surat Default
+                </label>
+                <select
+                  value={formData.docTypeInfix}
+                  onChange={(e) => setFormData({ ...formData, docTypeInfix: e.target.value })}
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-xs bg-white font-mono"
+                >
+                  {DOC_TYPE_INFIX_OPTIONS.map((opt) => (
+                    <option key={opt.code} value={opt.code}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
+
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Format / Isi Surat</label>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                <label className="block text-sm font-medium text-gray-700">
+                  Format / Isi Badan Surat *
+                </label>
+                <span className="text-[11px] text-gray-500">
+                  Kop Surat, Nomor, Tanggal, Tujuan &amp; TTD Kepala Sekolah otomatis dicetak saat ekspor PDF.
+                </span>
+              </div>
               <textarea 
-                rows={8}
+                rows={9}
                 value={formData.content}
                 onChange={e => setFormData({...formData, content: e.target.value})}
                 className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:ring-orange-500 focus:border-orange-500 outline-none font-mono text-sm"
-                placeholder="Yang bertanda tangan di bawah ini..."
+                placeholder="Dengan hormat,&#10;Yang bertanda tangan di bawah ini menerangkan bahwa {{nama_siswa}} kelas {{kelas}}..."
               />
+              {detectedVariables.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                  <span className="text-[11px] font-semibold text-gray-600">Variabel terdeteksi:</span>
+                  {detectedVariables.map((v) => (
+                    <span
+                      key={v}
+                      className="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-800 font-mono text-[11px]"
+                    >
+                      {`{{${v}}}`}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
-            <div className="flex justify-end pt-2">
-              <button 
-                onClick={handleSave}
-                className="bg-orange-600 text-white px-6 py-2 rounded-lg font-bold hover:bg-orange-700 transition-colors"
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={resetTemplateForm}
+                className="px-4 py-2 rounded-lg border border-gray-300 text-gray-700 text-sm font-medium hover:bg-gray-50"
               >
-                Simpan Template
+                Batal
+              </button>
+              <button 
+                type="button"
+                disabled={isSaving}
+                onClick={handleSave}
+                className="bg-orange-600 text-white px-6 py-2 rounded-lg font-bold hover:bg-orange-700 transition-colors disabled:opacity-50"
+              >
+                {isSaving ? 'Menyimpan...' : editingId ? 'Simpan Perubahan' : 'Simpan Template'}
               </button>
             </div>
           </div>
@@ -327,19 +668,54 @@ function TemplatesPanel() {
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {templates.map(tpl => (
           <div key={tpl.id} className="bg-white border border-gray-200 p-5 rounded-xl shadow-sm hover:shadow-md transition-shadow flex flex-col">
-            <div className="flex justify-between items-start mb-2">
-              <h4 className="font-bold text-gray-900">{tpl.name}</h4>
-              <div className="p-1.5 bg-orange-50 text-orange-600 rounded-lg">
-                <Settings className="w-4 h-4" />
+            <div className="flex justify-between items-start gap-2 mb-2">
+              <h4 className="font-bold text-gray-900 leading-snug">{tpl.name}</h4>
+              <div className="p-1.5 bg-orange-50 text-orange-600 rounded-lg shrink-0">
+                <FileText className="w-4 h-4" />
               </div>
             </div>
-            <p className="text-sm text-gray-500 flex-grow mb-4">{tpl.description}</p>
-            <div className="pt-3 border-t border-gray-100 flex justify-between items-center">
-              <span className="text-xs text-gray-400 font-mono line-clamp-1">{tpl.content?.substring(0, 30)}...</span>
-              <button className="text-orange-600 text-sm font-medium hover:text-orange-800">Edit</button>
+            {(tpl.classificationCode || tpl.docTypeInfix) && (
+              <div className="flex flex-wrap items-center gap-1.5 mb-2">
+                {tpl.classificationCode && (
+                  <span className="px-2 py-0.5 rounded bg-orange-50 border border-orange-200 text-orange-800 font-mono text-[11px] font-semibold">
+                    {tpl.classificationCode}
+                  </span>
+                )}
+                {tpl.docTypeInfix && (
+                  <span className="px-2 py-0.5 rounded bg-gray-100 border border-gray-200 text-gray-700 font-mono text-[11px] font-semibold">
+                    {tpl.docTypeInfix}
+                  </span>
+                )}
+              </div>
+            )}
+            <p className="text-sm text-gray-500 flex-grow mb-4">{tpl.description || 'Template surat resmi sekolah.'}</p>
+            <div className="pt-3 border-t border-gray-100 flex justify-between items-center gap-2">
+              <span className="text-xs text-gray-400 font-mono line-clamp-1">{tpl.content?.substring(0, 32)}...</span>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleEditTemplate(tpl)}
+                  className="text-orange-600 text-xs font-semibold hover:text-orange-800 inline-flex items-center gap-1"
+                >
+                  <FileEdit className="w-3.5 h-3.5" /> Edit
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDeleteTemplate(tpl)}
+                  className="text-red-500 text-xs font-semibold hover:text-red-700 inline-flex items-center gap-1"
+                  title="Hapus Template"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           </div>
         ))}
+        {templates.length === 0 && (
+          <div className="md:col-span-2 lg:col-span-3 bg-white border border-dashed border-gray-300 rounded-xl p-8 text-center text-sm text-gray-500">
+            Belum ada template surat tersimpan. Tempel tangkapan layar surat (Ctrl+V) atau klik <strong>Auto Template (AI)</strong> untuk membuatnya otomatis!
+          </div>
+        )}
       </div>
     </div>
   );
@@ -347,37 +723,278 @@ function TemplatesPanel() {
 
 function LettersPanel() {
   const { activeTenant } = useTenant();
+  const { profile } = useAuth();
+  const { readiness, syncReadiness } = useOnboarding();
+  const tenantId = activeTenant?.id || 'default';
   const [letters, setLetters] = useState<any[]>([]);
   const [templates, setTemplates] = useState<any[]>([]);
   const [showForm, setShowForm] = useState(false);
+  const [showNumberingSettings, setShowNumberingSettings] = useState(false);
   const [letterhead, setLetterhead] = useState<SchoolLetterheadInfo>({
     schoolName: activeTenant?.name || 'SEKOLAH',
     logoUrl: '/logo.png',
   });
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
-  
+  const [isSubmittingLetter, setIsSubmittingLetter] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterClassCode, setFilterClassCode] = useState('ALL');
+
+  // Relational School Recipients (Students + Linked Parents + Teachers/Staff)
+  const [studentRecipients, setStudentRecipients] = useState<MailMergeRecipient[]>([]);
+  const [teacherRecipients, setTeacherRecipients] = useState<MailMergeRecipient[]>([]);
+  const [loadingRecipients, setLoadingRecipients] = useState(false);
+
+  // Mail Merge & Batch Print Form State
+  const [recipientMode, setRecipientMode] = useState<MailMergeRecipientMode>('single_manual');
+  const [studentBatchScope, setStudentBatchScope] = useState<'all' | 'by_class' | 'selected'>('all');
+  const [selectedClasses, setSelectedClasses] = useState<string[]>([]);
+  const [selectedStudentUids, setSelectedStudentUids] = useState<string[]>([]);
+  const [studentPickerQuery, setStudentPickerQuery] = useState('');
+  const [studentTujuanStyle, setStudentTujuanStyle] = useState<MailMergeTujuanStyle>('parent_of_student');
+
+  const [teacherBatchScope, setTeacherBatchScope] = useState<'all' | 'selected'>('all');
+  const [selectedTeacherUids, setSelectedTeacherUids] = useState<string[]>([]);
+  const [teacherPickerQuery, setTeacherPickerQuery] = useState('');
+
+  const [singleQuickPickUid, setSingleQuickPickUid] = useState('');
+  const [singleQuickPickType, setSingleQuickPickType] = useState<'student' | 'teacher' | ''>('');
+  const [batchNumberingPolicy, setBatchNumberingPolicy] = useState<BatchNumberingPolicy>('shared_single');
+
+  // Batch Archive Inspection & Individual Reprint Modal
+  const [inspectBatchLetter, setInspectBatchLetter] = useState<any | null>(null);
+  const [inspectBatchQuery, setInspectBatchQuery] = useState('');
+  const [inspectBatchClass, setInspectBatchClass] = useState('ALL');
+
+  // Unified Permendagri 83/2022 Numbering State
+  const [numberingConfig, setNumberingConfig] = useState<SchoolLetterNumberingConfig | null>(null);
+  const [unifiedNextSeq, setUnifiedNextSeq] = useState<number>(1);
+  const [cfgShortCode, setCfgShortCode] = useState('');
+  const [cfgLastSeq, setCfgLastSeq] = useState<number>(0);
+  const [customCodeInput, setCustomCodeInput] = useState('');
+  const [customTitleInput, setCustomTitleInput] = useState('');
+  const [customExampleInput, setCustomExampleInput] = useState('');
+  const [savingNumberingCfg, setSavingNumberingCfg] = useState(false);
+  const [numberingNotice, setNumberingNotice] = useState('');
 
   const [selectedTemplate, setSelectedTemplate] = useState<any>(null);
-  const [currentPage, setCurrentPage] = useState(1);
-  const itemsPerPage = 10;
 
-  const [letterData, setLetterData] = useState<{tujuan: string, nomor: string, variables: Record<string, string>}>({
-    tujuan: '', nomor: '', variables: {}
+  const [letterData, setLetterData] = useState<{
+    tujuan: string;
+    nomor: string;
+    classificationCode: string;
+    docTypeInfix: string;
+    issuedDate: string;
+    variables: Record<string, string>;
+  }>({
+    tujuan: '',
+    nomor: '',
+    classificationCode: '400.3.8',
+    docTypeInfix: 'SU',
+    issuedDate: new Date().toISOString().slice(0, 10),
+    variables: {},
   });
+
+  const permendagriCatalog = React.useMemo(
+    () =>
+      getPermendagri83Catalog(
+        letterhead.jenjang,
+        letterhead.schoolName || activeTenant?.name,
+        numberingConfig?.customClassifications || []
+      ),
+    [letterhead.jenjang, letterhead.schoolName, activeTenant?.name, numberingConfig?.customClassifications]
+  );
+
+  const effectiveShortCode =
+    numberingConfig?.schoolShortCode ||
+    deriveSchoolShortCode(letterhead.schoolName || activeTenant?.name);
+
+  const studentClasses = React.useMemo(() => {
+    const set = new Set<string>();
+    studentRecipients.forEach((s) => {
+      if (s.className) set.add(s.className);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
+  }, [studentRecipients]);
+
+  const fetchRelationalRecipients = async () => {
+    setLoadingRecipients(true);
+    try {
+      const [usersSnap, relSnap, parentsSnap] = await Promise.all([
+        getDocs(collection(db, 'users')).catch(() => null),
+        getDocs(collection(db, 'parent_student_relations')).catch(() => null),
+        getDocs(collection(db, 'parents')).catch(() => null),
+      ]);
+
+      const rawUsers = usersSnap
+        ? usersSnap.docs
+            .map((d) => ({ id: d.id, uid: d.id, ...(d.data() as any) }))
+            .filter((u) => !tenantId || tenantId === 'default' || !u.tenantId || u.tenantId === tenantId)
+        : [];
+
+      const parentNameById = new Map<string, string>();
+      if (parentsSnap) {
+        parentsSnap.docs.forEach((d) => {
+          const data = d.data() as any;
+          const pname = String(data.fullName || data.name || '').trim();
+          if (pname) {
+            parentNameById.set(d.id, pname);
+            if (data.userId) parentNameById.set(String(data.userId), pname);
+          }
+        });
+      }
+      rawUsers.forEach((u) => {
+        if (u.role === 'parent') {
+          const pname = String(u.name || u.displayName || '').trim();
+          if (pname) parentNameById.set(String(u.uid || u.id), pname);
+        }
+      });
+
+      const linkedParentByStudentId = new Map<string, string>();
+      if (relSnap) {
+        relSnap.docs.forEach((d) => {
+          const rel = d.data() as any;
+          const sid = String(rel.studentId || rel.studentUid || '');
+          const pid = String(rel.parentId || rel.parentUid || '');
+          const pname = parentNameById.get(pid);
+          if (sid && pname && !linkedParentByStudentId.has(sid)) {
+            linkedParentByStudentId.set(sid, pname);
+          }
+        });
+      }
+
+      const staffRoles = new Set([
+        'teacher',
+        'curriculum',
+        'tu',
+        'bendahara',
+        'admin',
+        'admission_staff',
+      ]);
+
+      const students = rawUsers
+        .filter((u) => u.role === 'student')
+        .map((u) =>
+          normalizeUserDocToMailMergeRecipient(
+            u,
+            'student',
+            linkedParentByStudentId.get(String(u.uid || u.id))
+          )
+        )
+        .sort((a, b) => {
+          const clsCmp = (a.className || 'ZZZ').localeCompare(b.className || 'ZZZ', 'id', {
+            numeric: true,
+          });
+          if (clsCmp !== 0) return clsCmp;
+          return a.name.localeCompare(b.name, 'id');
+        });
+
+      const teachers = rawUsers
+        .filter((u) => staffRoles.has(String(u.role || '')))
+        .map((u) => normalizeUserDocToMailMergeRecipient(u, 'teacher'))
+        .sort((a, b) => a.name.localeCompare(b.name, 'id'));
+
+      setStudentRecipients(students);
+      setTeacherRecipients(teachers);
+    } catch (err) {
+      console.error('Failed loading relational recipients:', err);
+    } finally {
+      setLoadingRecipients(false);
+    }
+  };
+
+  const refreshUnifiedSequence = async (lhOverride?: SchoolLetterheadInfo) => {
+    const yearStr = String(new Date().getFullYear());
+    const seqRes = await computeUnifiedNextSequence(
+      tenantId,
+      yearStr,
+      lhOverride?.schoolName || activeTenant?.name
+    );
+    setNumberingConfig(seqRes.config);
+    setUnifiedNextSeq(seqRes.nextSeq);
+    setCfgShortCode(seqRes.config.schoolShortCode || deriveSchoolShortCode(lhOverride?.schoolName || activeTenant?.name));
+    setCfgLastSeq(seqRes.lastSeq);
+
+    const catalog = getPermendagri83Catalog(
+      lhOverride?.jenjang || letterhead.jenjang,
+      lhOverride?.schoolName || letterhead.schoolName || activeTenant?.name,
+      seqRes.config.customClassifications || []
+    );
+    const defaultCode = catalog[0]?.code || '400.3.8';
+    setLetterData((prev) => {
+      const activeCode = prev.classificationCode && catalog.some((c) => c.code === prev.classificationCode)
+        ? prev.classificationCode
+        : defaultCode;
+      const activeInfix = prev.docTypeInfix || 'SU';
+      const activeDate = prev.issuedDate || new Date().toISOString().slice(0, 10);
+      return {
+        ...prev,
+        classificationCode: activeCode,
+        docTypeInfix: activeInfix,
+        issuedDate: activeDate,
+        nomor: formatPermendagri83DocNumber({
+          classificationCode: activeCode,
+          sequenceNumber: seqRes.nextSeq,
+          infix: activeInfix,
+          schoolShortCode: seqRes.config.schoolShortCode || deriveSchoolShortCode(lhOverride?.schoolName || activeTenant?.name),
+          issuedDate: activeDate,
+        }),
+      };
+    });
+  };
 
   useEffect(() => {
     fetchLetters();
     fetchTemplates();
-    loadSchoolLetterhead(activeTenant?.id || 'default', activeTenant?.name).then(setLetterhead);
-  }, [activeTenant?.id, activeTenant?.name]);
+    void fetchRelationalRecipients();
+    loadSchoolLetterhead(tenantId, activeTenant?.name).then((lh) => {
+      setLetterhead(lh);
+      void refreshUnifiedSequence(lh);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tenantId, activeTenant?.name]);
 
   const handleDownloadLetterPdf = async (letter: any) => {
     setDownloadingId(letter.id || 'dl');
     try {
-      await downloadOfficialLetterPdf(letter, letterhead);
+      if (letter.isBatch && Array.isArray(letter.batchItems) && letter.batchItems.length > 0) {
+        const docs = letter.batchItems.map((item: MailMergeLetterItem) => ({
+          nomor: item.nomor,
+          title: letter.title,
+          tujuan: item.tujuan,
+          content: item.content,
+          issuedDate: letter.issuedDate,
+          createdAt: letter.createdAt,
+        }));
+        await downloadBatchOfficialLettersPdf(docs, letterhead, letter.title);
+      } else {
+        await downloadOfficialLetterPdf(letter, letterhead);
+      }
     } catch (err) {
       console.error('Failed downloading letter PDF:', err);
       alert('Gagal membuat PDF surat resmi.');
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
+  const handleDownloadSingleBatchItemPdf = async (parentLetter: any, item: MailMergeLetterItem) => {
+    const key = `${parentLetter.id}_${item.recipientUid}_${item.sequenceNumber}`;
+    setDownloadingId(key);
+    try {
+      await downloadOfficialLetterPdf(
+        {
+          nomor: item.nomor,
+          title: `${parentLetter.title} - ${item.recipientName}`,
+          tujuan: item.tujuan,
+          content: item.content,
+          issuedDate: parentLetter.issuedDate,
+          createdAt: parentLetter.createdAt,
+        },
+        letterhead
+      );
+    } catch (err) {
+      console.error('Failed downloading individual letter PDF:', err);
+      alert('Gagal mencetak PDF satuan.');
     } finally {
       setDownloadingId(null);
     }
@@ -387,7 +1004,10 @@ function LettersPanel() {
     try {
       const q = query(collection(db, 'letters'), orderBy('createdAt', 'desc'));
       const snap = await getDocs(q);
-      setLetters(snap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+      const rows = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as any) }))
+        .filter((row) => !tenantId || tenantId === 'default' || !row.tenantId || row.tenantId === tenantId);
+      setLetters(rows);
     } catch (error) {
       console.error(error);
       setLetters([]);
@@ -398,11 +1018,35 @@ function LettersPanel() {
     try {
       const q = query(collection(db, 'letter_templates'));
       const snap = await getDocs(q);
-      setTemplates(snap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+      const rows = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as any) }))
+        .filter((row) => !tenantId || tenantId === 'default' || !row.tenantId || row.tenantId === tenantId);
+      setTemplates(rows);
+      const cachedChecklistCount = readiness?.items?.find((i) => i.id === 'letter_templates')?.count;
+      if (typeof cachedChecklistCount === 'number' && cachedChecklistCount !== rows.length) {
+        void syncReadiness();
+      }
     } catch (error) {
       console.error(error);
       setTemplates([]);
     }
+  };
+
+  const updateAutoLetterNumber = (nextCode: string, nextInfix: string, nextDate: string) => {
+    setBatchNumberingPolicy(resolveDefaultBatchNumberingPolicy(nextInfix));
+    setLetterData((prev) => ({
+      ...prev,
+      classificationCode: nextCode,
+      docTypeInfix: nextInfix,
+      issuedDate: nextDate,
+      nomor: formatPermendagri83DocNumber({
+        classificationCode: nextCode,
+        sequenceNumber: unifiedNextSeq,
+        infix: nextInfix,
+        schoolShortCode: effectiveShortCode,
+        issuedDate: nextDate,
+      }),
+    }));
   };
 
   const handleSelectTemplate = (e: React.ChangeEvent<HTMLSelectElement>) => {
@@ -410,72 +1054,771 @@ function LettersPanel() {
     setSelectedTemplate(tpl || null);
     
     if (tpl && tpl.content) {
-      // Extract variables like {{nama}}
       const matches = tpl.content.match(/\{\{([^}]+)\}\}/g) || [];
       const vars: Record<string, string> = {};
       matches.forEach((m: string) => {
         const cleanName = m.replace(/[{}]/g, '');
         vars[cleanName] = '';
       });
-      setLetterData({ ...letterData, variables: vars });
+
+      // Auto-populate DB fields if user already picked a single recipient from DB
+      if (recipientMode === 'single_manual' && singleQuickPickUid) {
+        const found =
+          singleQuickPickType === 'student'
+            ? studentRecipients.find((s) => s.uid === singleQuickPickUid)
+            : teacherRecipients.find((t) => t.uid === singleQuickPickUid);
+        if (found) {
+          Object.keys(vars).forEach((k) => {
+            const resolved = resolveRecipientVariableValue(k, found);
+            if (resolved !== null) vars[k] = resolved;
+          });
+        }
+      }
+
+      // Use saved template Permendagri 83 classification & infix first; fallback to template name heuristic
+      const tplName = String(tpl.name || '').toLowerCase();
+      let suggestedInfix = tpl.docTypeInfix || letterData.docTypeInfix;
+      if (!tpl.docTypeInfix) {
+        if (tplName.includes('undangan')) suggestedInfix = 'UND';
+        else if (tplName.includes('keterangan')) suggestedInfix = 'SKET';
+        else if (tplName.includes('tugas')) suggestedInfix = 'ST';
+        else if (tplName.includes('edaran')) suggestedInfix = 'SE';
+        else if (tplName.includes('keputusan') || tplName.startsWith('sk ')) suggestedInfix = 'SK';
+        else if (tplName.includes('permohonan') || tplName.includes('pengantar')) suggestedInfix = 'SP';
+      }
+      const suggestedCode = tpl.classificationCode || letterData.classificationCode;
+
+      setBatchNumberingPolicy(resolveDefaultBatchNumberingPolicy(suggestedInfix));
+      setLetterData((prev) => ({
+        ...prev,
+        classificationCode: suggestedCode,
+        docTypeInfix: suggestedInfix,
+        nomor: formatPermendagri83DocNumber({
+          classificationCode: suggestedCode,
+          sequenceNumber: unifiedNextSeq,
+          infix: suggestedInfix,
+          schoolShortCode: effectiveShortCode,
+          issuedDate: prev.issuedDate,
+        }),
+        variables: vars,
+      }));
     }
   };
 
-  const generateLetter = async () => {
-    if (!selectedTemplate || !letterData.tujuan) return;
-    
-    let generatedContent = selectedTemplate.content;
-    Object.entries(letterData.variables).forEach(([key, val]) => {
-      generatedContent = generatedContent.replace(new RegExp(`\\{\\{${key}\\}\\}`, 'g'), val);
-    });
-    
-    try {
-      await addDoc(collection(db, 'letters'), {
-        nomor: letterData.nomor,
-        title: selectedTemplate.name,
-        tujuan: letterData.tujuan,
-        content: generatedContent,
-        createdAt: serverTimestamp()
+  const handleSingleQuickPickChange = (val: string) => {
+    if (!val) {
+      setSingleQuickPickUid('');
+      setSingleQuickPickType('');
+      return;
+    }
+    const [kind, uid] = val.split('::');
+    const recipient =
+      kind === 'student'
+        ? studentRecipients.find((s) => s.uid === uid)
+        : teacherRecipients.find((t) => t.uid === uid);
+    if (!recipient) return;
+
+    setSingleQuickPickUid(uid);
+    setSingleQuickPickType(kind === 'student' ? 'student' : 'teacher');
+
+    const tujuanLine = formatRecipientTujuanLine(
+      recipient,
+      kind === 'student' ? 'parent_of_student' : 'teacher_direct'
+    );
+    setLetterData((prev) => {
+      const nextVars = { ...prev.variables };
+      Object.keys(nextVars).forEach((k) => {
+        const autoVal = resolveRecipientVariableValue(k, recipient);
+        if (autoVal !== null) nextVars[k] = autoVal;
       });
+      return {
+        ...prev,
+        tujuan: tujuanLine,
+        variables: nextVars,
+      };
+    });
+  };
+
+  // Resolve target recipients list for batch modes
+  const resolvedBatchRecipients = React.useMemo<MailMergeRecipient[]>(() => {
+    if (recipientMode === 'students_batch') {
+      if (studentBatchScope === 'all') return studentRecipients;
+      if (studentBatchScope === 'by_class') {
+        const clsSet = new Set(selectedClasses);
+        return studentRecipients.filter((s) => s.className && clsSet.has(s.className));
+      }
+      const uidSet = new Set(selectedStudentUids);
+      return studentRecipients.filter((s) => uidSet.has(s.uid));
+    }
+    if (recipientMode === 'teachers_batch') {
+      if (teacherBatchScope === 'all') return teacherRecipients;
+      const uidSet = new Set(selectedTeacherUids);
+      return teacherRecipients.filter((t) => uidSet.has(t.uid));
+    }
+    return [];
+  }, [
+    recipientMode,
+    studentBatchScope,
+    selectedClasses,
+    selectedStudentUids,
+    studentRecipients,
+    teacherBatchScope,
+    selectedTeacherUids,
+    teacherRecipients,
+  ]);
+
+  const batchRecipientType: 'student' | 'teacher' =
+    recipientMode === 'teachers_batch' ? 'teacher' : 'student';
+
+  const activeTujuanStyle: MailMergeTujuanStyle =
+    recipientMode === 'teachers_batch' ? 'teacher_direct' : studentTujuanStyle;
+
+  const { autoBoundVarKeys, sharedVarKeys } = React.useMemo(() => {
+    const allKeys = Object.keys(letterData.variables || {});
+    if (recipientMode === 'single_manual') {
+      return { autoBoundVarKeys: [] as string[], sharedVarKeys: allKeys };
+    }
+    const autoKeys: string[] = [];
+    const manualKeys: string[] = [];
+    allKeys.forEach((k) => {
+      if (isDatabaseBoundVariable(k, batchRecipientType)) {
+        autoKeys.push(k);
+      } else {
+        manualKeys.push(k);
+      }
+    });
+    return { autoBoundVarKeys: autoKeys, sharedVarKeys: manualKeys };
+  }, [letterData.variables, recipientMode, batchRecipientType]);
+
+  // Live Mail Merge preview (computed safely for instant feedback)
+  const liveBatchPreview = React.useMemo(() => {
+    if (recipientMode === 'single_manual' || !selectedTemplate || resolvedBatchRecipients.length === 0) {
+      return null;
+    }
+    const docYear = String(letterData.issuedDate || '').slice(0, 4) || String(new Date().getFullYear());
+    const startSeq =
+      extractSequenceFromDocNumber(letterData.nomor, docYear) || unifiedNextSeq;
+    return buildMailMergeBatchItems({
+      templateContent: selectedTemplate.content || '',
+      sharedVariables: letterData.variables,
+      recipients: resolvedBatchRecipients,
+      tujuanStyle: activeTujuanStyle,
+      numberingPolicy: batchNumberingPolicy,
+      classificationCode: letterData.classificationCode,
+      docTypeInfix: letterData.docTypeInfix,
+      schoolShortCode: effectiveShortCode,
+      issuedDate: letterData.issuedDate,
+      startSequenceNumber: startSeq,
+      customSingleDocNumber: batchNumberingPolicy === 'shared_single' ? letterData.nomor : undefined,
+    });
+  }, [
+    recipientMode,
+    selectedTemplate,
+    resolvedBatchRecipients,
+    letterData.issuedDate,
+    letterData.nomor,
+    letterData.variables,
+    letterData.classificationCode,
+    letterData.docTypeInfix,
+    unifiedNextSeq,
+    activeTujuanStyle,
+    batchNumberingPolicy,
+    effectiveShortCode,
+  ]);
+
+  const buildBatchSummaryLabel = () => {
+    const count = resolvedBatchRecipients.length;
+    if (recipientMode === 'students_batch') {
+      const targetWord = studentTujuanStyle === 'parent_of_student' ? 'Orang Tua/Wali' : 'Siswa';
+      if (studentBatchScope === 'all') return `Seluruh ${targetWord} (${count} Penerima)`;
+      if (studentBatchScope === 'by_class') {
+        const clsText = selectedClasses.slice(0, 3).join(', ') + (selectedClasses.length > 3 ? ` +${selectedClasses.length - 3}` : '');
+        return `${targetWord} Kelas ${clsText} (${count} Penerima)`;
+      }
+      return `${targetWord} Terpilih (${count} Penerima)`;
+    }
+    if (teacherBatchScope === 'all') return `Seluruh Guru & Staf (${count} Penerima)`;
+    return `Guru & Staf Terpilih (${count} Penerima)`;
+  };
+
+  const generateLetter = async (autoDownloadPdf = false) => {
+    if (!selectedTemplate) return;
+    setIsSubmittingLetter(true);
+
+    try {
+      const docYear = String(letterData.issuedDate || '').slice(0, 4) || String(new Date().getFullYear());
+
+      // Mode 1: Single / External Letter
+      if (recipientMode === 'single_manual') {
+        if (!letterData.tujuan.trim()) return;
+        let generatedContent = selectedTemplate.content;
+        Object.entries(letterData.variables).forEach(([key, val]) => {
+          const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          generatedContent = generatedContent.replace(new RegExp(`\\{\\{${escapedKey}\\}\\}`, 'g'), val);
+        });
+
+        const usedSeq =
+          extractSequenceFromDocNumber(letterData.nomor, docYear) || unifiedNextSeq;
+
+        const savedPayload = {
+          tenantId,
+          isBatch: false,
+          batchMode: 'single_manual',
+          recipientUid: singleQuickPickUid || null,
+          recipientType: singleQuickPickType || null,
+          nomor: letterData.nomor.trim(),
+          classificationCode: letterData.classificationCode,
+          docTypeInfix: letterData.docTypeInfix,
+          sequenceNumber: usedSeq,
+          calendarYear: docYear,
+          issuedDate: letterData.issuedDate,
+          title: selectedTemplate.name,
+          tujuan: letterData.tujuan.trim(),
+          content: generatedContent,
+          createdAt: serverTimestamp(),
+        };
+
+        await addDoc(collection(db, 'letters'), savedPayload);
+        await commitContinuousSequenceUsed(tenantId, docYear, usedSeq, profile?.name || 'Tata Usaha');
+
+        if (autoDownloadPdf) {
+          await downloadOfficialLetterPdf(
+            {
+              nomor: savedPayload.nomor,
+              title: savedPayload.title,
+              tujuan: savedPayload.tujuan,
+              content: savedPayload.content,
+              issuedDate: savedPayload.issuedDate,
+            },
+            letterhead
+          );
+        }
+
+        setShowForm(false);
+        setSelectedTemplate(null);
+        setSingleQuickPickUid('');
+        setSingleQuickPickType('');
+        setLetterData((prev) => ({ ...prev, tujuan: '', variables: {} }));
+        await fetchLetters();
+        await refreshUnifiedSequence();
+        return;
+      }
+
+      // Mode 2 & 3: Relational Multi-Recipient Mail Merge Batch (Students/Parents or Teachers/Staff)
+      if (!liveBatchPreview || liveBatchPreview.items.length === 0) {
+        alert('Pilih minimal 1 penerima terlebih dahulu.');
+        return;
+      }
+
+      const recipientSummary = buildBatchSummaryLabel();
+      const startSeq =
+        extractSequenceFromDocNumber(letterData.nomor, docYear) || unifiedNextSeq;
+
+      const batchPayload = {
+        tenantId,
+        isBatch: true,
+        batchMode: recipientMode,
+        numberingPolicy: batchNumberingPolicy,
+        tujuanStyle: activeTujuanStyle,
+        recipientCount: liveBatchPreview.items.length,
+        recipientSummary,
+        nomor: liveBatchPreview.numberRangeLabel,
+        classificationCode: letterData.classificationCode,
+        docTypeInfix: letterData.docTypeInfix,
+        startSequenceNumber: startSeq,
+        sequenceNumber: liveBatchPreview.highestSequenceUsed,
+        calendarYear: docYear,
+        issuedDate: letterData.issuedDate,
+        title: selectedTemplate.name,
+        tujuan: recipientSummary,
+        content: liveBatchPreview.items[0]?.content || selectedTemplate.content,
+        batchItems: liveBatchPreview.items,
+        createdAt: serverTimestamp(),
+      };
+
+      await addDoc(collection(db, 'letters'), batchPayload);
+      await commitContinuousSequenceUsed(
+        tenantId,
+        docYear,
+        liveBatchPreview.highestSequenceUsed,
+        profile?.name || 'Tata Usaha'
+      );
+
+      if (autoDownloadPdf) {
+        const pdfDocs = liveBatchPreview.items.map((item) => ({
+          nomor: item.nomor,
+          title: selectedTemplate.name,
+          tujuan: item.tujuan,
+          content: item.content,
+          issuedDate: letterData.issuedDate,
+        }));
+        await downloadBatchOfficialLettersPdf(pdfDocs, letterhead, selectedTemplate.name);
+      }
+
+      setNumberingNotice(
+        `Berhasil menerbitkan paket surat massal "${selectedTemplate.name}" untuk ${liveBatchPreview.items.length} penerima (${liveBatchPreview.numberRangeLabel}).`
+      );
+      window.setTimeout(() => setNumberingNotice(''), 6000);
+
       setShowForm(false);
       setSelectedTemplate(null);
-      setLetterData({ tujuan: '', nomor: '', variables: {} });
-      fetchLetters();
+      setSelectedClasses([]);
+      setSelectedStudentUids([]);
+      setSelectedTeacherUids([]);
+      setLetterData((prev) => ({ ...prev, tujuan: '', variables: {} }));
+      await fetchLetters();
+      await refreshUnifiedSequence();
     } catch (error) {
       console.error(error);
+      alert('Gagal menerbitkan surat. Silakan coba lagi.');
+    } finally {
+      setIsSubmittingLetter(false);
     }
   };
+
+  const handleSaveNumberingSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingNumberingCfg(true);
+    try {
+      const currentYear = String(new Date().getFullYear());
+      await saveSchoolNumberingConfig(
+        tenantId,
+        {
+          schoolShortCode: cfgShortCode,
+          yearCounters: { [currentYear]: Math.max(0, Math.floor(Number(cfgLastSeq) || 0)) },
+        },
+        profile?.name || 'Tata Usaha'
+      );
+      await refreshUnifiedSequence();
+      setNumberingNotice('Pengaturan kode instansi & nomor urut Permendagri 83/2022 berhasil disimpan.');
+      window.setTimeout(() => setNumberingNotice(''), 4000);
+    } catch (err) {
+      console.error(err);
+      alert('Gagal menyimpan pengaturan penomoran surat.');
+    } finally {
+      setSavingNumberingCfg(false);
+    }
+  };
+
+  const handleAddCustomClassification = async () => {
+    const code = customCodeInput.trim();
+    const title = customTitleInput.trim();
+    if (!code || !title) {
+      alert('Isi Kode dan Uraian Urusan terlebih dahulu.');
+      return;
+    }
+    const existing = numberingConfig?.customClassifications || [];
+    const nextList: Permendagri83ClassificationItem[] = [
+      ...existing.filter((c) => c.code !== code),
+      { code, title, example: customExampleInput.trim(), group: 'kustom' },
+    ];
+    setSavingNumberingCfg(true);
+    try {
+      await saveSchoolNumberingConfig(
+        tenantId,
+        { customClassifications: nextList },
+        profile?.name || 'Tata Usaha'
+      );
+      setCustomCodeInput('');
+      setCustomTitleInput('');
+      setCustomExampleInput('');
+      await refreshUnifiedSequence();
+      setNumberingNotice(`Kode kustom "${code} — ${title}" berhasil ditambahkan.`);
+      window.setTimeout(() => setNumberingNotice(''), 4000);
+    } catch (err) {
+      console.error(err);
+      alert('Gagal menambah kode klasifikasi kustom.');
+    } finally {
+      setSavingNumberingCfg(false);
+    }
+  };
+
+  const filteredLetters = letters.filter((letter) => {
+    if (filterClassCode !== 'ALL') {
+      const rowCode = String(letter.classificationCode || String(letter.nomor || '').split('/')[0] || '').trim();
+      if (rowCode !== filterClassCode) return false;
+    }
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    const batchNames = Array.isArray(letter.batchItems)
+      ? letter.batchItems.map((it: MailMergeLetterItem) => `${it.recipientName} ${it.nomor}`).join(' ')
+      : '';
+    return [letter.nomor, letter.title, letter.tujuan, letter.classificationCode, letter.docTypeInfix, batchNames]
+      .join(' ')
+      .toLowerCase()
+      .includes(q);
+  });
+
+  const handleExportAgendaCsv = () => {
+    const rows: Array<Record<string, any>> = [];
+    let rowNo = 1;
+    filteredLetters.forEach((l) => {
+      const tgl =
+        l.issuedDate ||
+        new Date(l.createdAt?.seconds ? l.createdAt.toDate() : l.date || Date.now()).toLocaleDateString('id-ID');
+      const kode = l.classificationCode || String(l.nomor || '').split('/')[0] || '-';
+      if (
+        l.isBatch &&
+        l.numberingPolicy === 'sequential_per_recipient' &&
+        Array.isArray(l.batchItems) &&
+        l.batchItems.length > 0
+      ) {
+        l.batchItems.forEach((item: MailMergeLetterItem) => {
+          rows.push({
+            No: rowNo++,
+            Tanggal: tgl,
+            Nomor_Surat: item.nomor || '-',
+            Kode_Klasifikasi: kode,
+            Sisipan_Jenis: l.docTypeInfix || '-',
+            Perihal: l.title || '-',
+            Tujuan: item.tujuan || item.recipientName || '-',
+            Mode_Surat: 'Massal (Urut Berjalan)',
+            Jumlah_Penerima: 1,
+          });
+        });
+      } else {
+        rows.push({
+          No: rowNo++,
+          Tanggal: tgl,
+          Nomor_Surat: l.nomor || '-',
+          Kode_Klasifikasi: kode,
+          Sisipan_Jenis: l.docTypeInfix || '-',
+          Perihal: l.title || '-',
+          Tujuan: l.tujuan || '-',
+          Mode_Surat: l.isBatch ? 'Massal (1 Nomor Bersama)' : 'Perorangan',
+          Jumlah_Penerima: l.isBatch ? Number(l.recipientCount || l.batchItems?.length || 1) : 1,
+        });
+      }
+    });
+    exportToCSV(rows, `Buku_Agenda_Surat_Keluar_${new Date().getFullYear()}`);
+  };
+
+  const filteredStudentPickerList = React.useMemo(() => {
+    const q = studentPickerQuery.trim().toLowerCase();
+    if (!q) return studentRecipients;
+    return studentRecipients.filter(
+      (s) =>
+        s.name.toLowerCase().includes(q) ||
+        (s.className || '').toLowerCase().includes(q) ||
+        (s.nisn || '').includes(q) ||
+        (s.parentName || '').toLowerCase().includes(q)
+    );
+  }, [studentRecipients, studentPickerQuery]);
+
+  const filteredTeacherPickerList = React.useMemo(() => {
+    const q = teacherPickerQuery.trim().toLowerCase();
+    if (!q) return teacherRecipients;
+    return teacherRecipients.filter(
+      (t) =>
+        t.name.toLowerCase().includes(q) ||
+        (t.nip || '').includes(q) ||
+        (t.roleLabel || '').toLowerCase().includes(q)
+    );
+  }, [teacherRecipients, teacherPickerQuery]);
+
+  const inspectBatchItems: MailMergeLetterItem[] = React.useMemo(() => {
+    if (!inspectBatchLetter || !Array.isArray(inspectBatchLetter.batchItems)) return [];
+    const q = inspectBatchQuery.trim().toLowerCase();
+    return (inspectBatchLetter.batchItems as MailMergeLetterItem[]).filter((item) => {
+      if (inspectBatchClass !== 'ALL' && (item.className || '') !== inspectBatchClass) return false;
+      if (!q) return true;
+      return (
+        item.recipientName.toLowerCase().includes(q) ||
+        (item.className || '').toLowerCase().includes(q) ||
+        item.nomor.toLowerCase().includes(q) ||
+        item.tujuan.toLowerCase().includes(q)
+      );
+    });
+  }, [inspectBatchLetter, inspectBatchQuery, inspectBatchClass]);
+
+  const inspectBatchClasses = React.useMemo(() => {
+    if (!inspectBatchLetter || !Array.isArray(inspectBatchLetter.batchItems)) return [];
+    const set = new Set<string>();
+    (inspectBatchLetter.batchItems as MailMergeLetterItem[]).forEach((it) => {
+      if (it.className) set.add(it.className);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
+  }, [inspectBatchLetter]);
+
+  const canSubmit =
+    !isSubmittingLetter &&
+    Boolean(selectedTemplate) &&
+    (recipientMode === 'single_manual'
+      ? Boolean(letterData.tujuan.trim())
+      : resolvedBatchRecipients.length > 0);
 
   return (
     <div className="space-y-6">
-      <div className="flex justify-between items-center bg-white p-4 rounded-xl shadow-sm border border-gray-100">
-        <div className="relative">
-          <Search className="w-5 h-5 absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400" />
-          <input 
-            type="text" 
-            placeholder="Cari arsip surat..." 
-            className="pl-10 pr-4 py-2 border border-gray-300 rounded-lg text-sm w-64 focus:outline-none focus:ring-2 focus:ring-orange-500"
-          />
+      <div className="flex flex-wrap justify-between items-center gap-3 bg-white p-4 rounded-xl shadow-sm border border-gray-100">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative">
+            <Search className="w-4 h-4 absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400" />
+            <input 
+              type="text" 
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Cari nomor, kode, perihal, penerima..." 
+              className="pl-9 pr-4 py-2 border border-gray-300 rounded-lg text-sm w-64 focus:outline-none focus:ring-2 focus:ring-orange-500"
+            />
+          </div>
+          <select
+            value={filterClassCode}
+            onChange={(e) => setFilterClassCode(e.target.value)}
+            className="border border-gray-300 rounded-lg px-3 py-2 text-xs font-medium bg-white text-gray-700"
+          >
+            <option value="ALL">Semua Kode Permendagri 83</option>
+            {permendagriCatalog.map((c) => (
+              <option key={c.code} value={c.code}>
+                {c.code} — {c.title}
+              </option>
+            ))}
+          </select>
         </div>
-        <button 
-          onClick={() => setShowForm(!showForm)}
-          className="bg-orange-600 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center hover:bg-orange-700 transition-colors"
-        >
-          {showForm ? 'Batal' : <><Mail className="w-4 h-4 mr-1" /> Buat Surat Baru</>}
-        </button>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowNumberingSettings((v) => !v)}
+            className="px-3 py-2 rounded-lg border border-gray-300 bg-white hover:bg-gray-50 text-gray-700 text-xs font-semibold inline-flex items-center gap-1.5"
+          >
+            <Settings className="w-4 h-4" />
+            <span>Acuan Permendagri 83 (#{String(unifiedNextSeq).padStart(3, '0')})</span>
+          </button>
+          {filteredLetters.length > 0 && (
+            <button
+              type="button"
+              onClick={handleExportAgendaCsv}
+              className="px-3 py-2 rounded-lg border border-gray-300 bg-white hover:bg-gray-50 text-gray-700 text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <Download className="w-4 h-4" />
+              <span>Ekspor Buku Agenda</span>
+            </button>
+          )}
+          <button 
+            onClick={() => {
+              const nextOpen = !showForm;
+              setShowForm(nextOpen);
+              if (nextOpen) {
+                void refreshUnifiedSequence();
+                if (studentRecipients.length === 0 && teacherRecipients.length === 0) {
+                  void fetchRelationalRecipients();
+                }
+              }
+            }}
+            className="bg-orange-600 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center hover:bg-orange-700 transition-colors"
+          >
+            {showForm ? 'Batal' : <><Mail className="w-4 h-4 mr-1.5" /> Buat Surat Baru</>}
+          </button>
+        </div>
       </div>
 
+      {numberingNotice && (
+        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-semibold flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          <span>{numberingNotice}</span>
+        </div>
+      )}
+
+      {showNumberingSettings && (
+        <div className="bg-white p-5 rounded-xl shadow-sm border border-orange-200 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 pb-3">
+            <div>
+              <h4 className="font-bold text-gray-900 text-base">
+                Acuan Penomoran Surat &amp; SK — Permendagri No. 83 Tahun 2022
+              </h4>
+              <p className="text-xs text-gray-500 mt-0.5">
+                Nomor urut berjalan <strong>kontinu gabungan</strong> untuk seluruh Surat Keluar TU, SK Pembagian Tugas, dan Surat Tugas Kepala Sekolah dalam 1 tahun kalender.
+              </p>
+            </div>
+            <span className="px-3 py-1 rounded-lg bg-orange-50 border border-orange-200 text-xs font-mono font-bold text-orange-800">
+              Nomor Berikutnya: #{String(unifiedNextSeq).padStart(3, '0')}
+            </span>
+          </div>
+
+          <form onSubmit={handleSaveNumberingSettings} className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end text-xs">
+            <div>
+              <label className="block font-semibold text-gray-700 mb-1">Kode Singkatan Instansi / Sekolah</label>
+              <input
+                type="text"
+                value={cfgShortCode}
+                onChange={(e) => setCfgShortCode(e.target.value.toUpperCase())}
+                placeholder="Mis. SMAIDIPWA"
+                className="w-full border border-gray-300 rounded-lg px-3 py-2 font-mono uppercase"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-gray-700 mb-1">
+                Nomor Urut Terakhir Tahun {new Date().getFullYear()} (Untuk Migrasi)
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={cfgLastSeq}
+                onChange={(e) => setCfgLastSeq(Math.max(0, Number(e.target.value) || 0))}
+                className="w-full border border-gray-300 rounded-lg px-3 py-2 font-mono"
+              />
+            </div>
+            <div>
+              <button
+                type="submit"
+                disabled={savingNumberingCfg}
+                className="w-full bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white font-semibold py-2 px-4 rounded-lg"
+              >
+                {savingNumberingCfg ? 'Menyimpan...' : 'Simpan Pengaturan Nomor'}
+              </button>
+            </div>
+          </form>
+
+          {/* Add Custom Code */}
+          <div className="pt-3 border-t border-gray-100 space-y-2 text-xs">
+            <div className="font-semibold text-gray-700">Tambah Sub-Kode Kustom Sekolah / Yayasan (Opsional):</div>
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
+              <input
+                type="text"
+                value={customCodeInput}
+                onChange={(e) => setCustomCodeInput(e.target.value)}
+                placeholder="Kode (mis. 400.3.8.9)"
+                className="border border-gray-300 rounded-lg px-3 py-1.5 font-mono"
+              />
+              <input
+                type="text"
+                value={customTitleInput}
+                onChange={(e) => setCustomTitleInput(e.target.value)}
+                placeholder="Uraian Urusan (mis. Kepesantrenan)"
+                className="border border-gray-300 rounded-lg px-3 py-1.5"
+              />
+              <input
+                type="text"
+                value={customExampleInput}
+                onChange={(e) => setCustomExampleInput(e.target.value)}
+                placeholder="Contoh penerapan singkat..."
+                className="border border-gray-300 rounded-lg px-3 py-1.5"
+              />
+              <button
+                type="button"
+                onClick={handleAddCustomClassification}
+                disabled={savingNumberingCfg}
+                className="bg-gray-900 hover:bg-gray-800 text-white font-semibold rounded-lg px-3 py-1.5"
+              >
+                + Tambah Kode
+              </button>
+            </div>
+          </div>
+
+          {/* Reference Table */}
+          <div className="border border-gray-200 rounded-lg overflow-hidden">
+            <div className="max-h-56 overflow-y-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-gray-50 border-b border-gray-200 sticky top-0">
+                  <tr>
+                    <th className="px-3 py-2 font-semibold text-gray-600 w-28">Kode</th>
+                    <th className="px-3 py-2 font-semibold text-gray-600 w-52">Uraian Urusan</th>
+                    <th className="px-3 py-2 font-semibold text-gray-600">Contoh Penerapan</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {permendagriCatalog.map((item) => (
+                    <tr key={item.code} className="hover:bg-gray-50">
+                      <td className="px-3 py-1.5 font-mono font-semibold text-gray-900">{item.code}</td>
+                      <td className="px-3 py-1.5 font-medium text-gray-800">{item.title}</td>
+                      <td className="px-3 py-1.5 text-gray-600">{item.example}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
       {showForm && (
-        <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 space-y-4">
-          <h4 className="font-bold text-gray-900 text-lg border-b pb-2">Buat Surat Baru</h4>
-          
+        <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 pb-3">
+            <div>
+              <h4 className="font-bold text-gray-900 text-lg">Buat Surat Keluar &amp; Sesi Cetak Massal (A4)</h4>
+              <p className="text-xs text-gray-500 mt-0.5">
+                Terhubung langsung ke database Siswa, Orang Tua/Wali, Kelas, dan Guru — penomoran Permendagri 83/2022 kontinu otomatis.
+              </p>
+            </div>
+            <span className="text-xs font-mono font-semibold text-orange-700 bg-orange-50 border border-orange-200 px-2.5 py-1 rounded-lg">
+              No. Urut Kontinu: #{String(unifiedNextSeq).padStart(3, '0')}
+            </span>
+          </div>
+
+          {/* 3-Mode Recipient Switcher */}
+          <div>
+            <label className="block text-xs font-semibold text-gray-600 uppercase tracking-wide mb-2">
+              Mode Penerima Surat
+            </label>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setRecipientMode('single_manual')}
+                className={`p-3 rounded-xl border text-left transition-all flex items-start gap-2.5 ${
+                  recipientMode === 'single_manual'
+                    ? 'border-orange-500 bg-orange-50/70 ring-1 ring-orange-500'
+                    : 'border-gray-200 hover:border-gray-300 bg-white'
+                }`}
+              >
+                <User className={`w-5 h-5 mt-0.5 shrink-0 ${recipientMode === 'single_manual' ? 'text-orange-600' : 'text-gray-400'}`} />
+                <div>
+                  <div className="text-sm font-bold text-gray-900">Perorangan / Eksternal</div>
+                  <div className="text-xs text-gray-500">1 surat (ketik manual atau pilih cepat 1 siswa/guru).</div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setRecipientMode('students_batch')}
+                className={`p-3 rounded-xl border text-left transition-all flex items-start gap-2.5 ${
+                  recipientMode === 'students_batch'
+                    ? 'border-orange-500 bg-orange-50/70 ring-1 ring-orange-500'
+                    : 'border-gray-200 hover:border-gray-300 bg-white'
+                }`}
+              >
+                <Users className={`w-5 h-5 mt-0.5 shrink-0 ${recipientMode === 'students_batch' ? 'text-orange-600' : 'text-gray-400'}`} />
+                <div>
+                  <div className="text-sm font-bold text-gray-900">
+                    Massal Siswa / Orang Tua
+                    <span className="ml-1.5 text-[11px] font-semibold px-1.5 py-0.5 rounded bg-gray-100 text-gray-700">
+                      {studentRecipients.length}
+                    </span>
+                  </div>
+                  <div className="text-xs text-gray-500">Undangan raport, panggilan ortu, SKET PIP per kelas/semua.</div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setRecipientMode('teachers_batch')}
+                className={`p-3 rounded-xl border text-left transition-all flex items-start gap-2.5 ${
+                  recipientMode === 'teachers_batch'
+                    ? 'border-orange-500 bg-orange-50/70 ring-1 ring-orange-500'
+                    : 'border-gray-200 hover:border-gray-300 bg-white'
+                }`}
+              >
+                <Layers className={`w-5 h-5 mt-0.5 shrink-0 ${recipientMode === 'teachers_batch' ? 'text-orange-600' : 'text-gray-400'}`} />
+                <div>
+                  <div className="text-sm font-bold text-gray-900">
+                    Massal Guru &amp; Staf (PTK)
+                    <span className="ml-1.5 text-[11px] font-semibold px-1.5 py-0.5 rounded bg-gray-100 text-gray-700">
+                      {teacherRecipients.length}
+                    </span>
+                  </div>
+                  <div className="text-xs text-gray-500">Undangan rapat dewan guru, surat tugas kolektif.</div>
+                </div>
+              </button>
+            </div>
+          </div>
+
+          {/* Core Template & Permendagri 83 Metadata */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Pilih Template</label>
+              <label className="block text-sm font-medium text-gray-700 mb-1">Pilih Template Surat *</label>
               <select 
                 value={selectedTemplate?.id || ''}
                 onChange={handleSelectTemplate}
-                className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:ring-orange-500 focus:border-orange-500 outline-none"
+                className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:ring-orange-500 focus:border-orange-500 outline-none bg-white"
               >
                 <option value="">-- Pilih Template --</option>
                 {templates.map(t => (
@@ -484,109 +1827,833 @@ function LettersPanel() {
               </select>
             </div>
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Nomor Surat (Opsional)</label>
-              <input 
-                type="text" 
-                value={letterData.nomor}
-                onChange={e => setLetterData({...letterData, nomor: e.target.value})}
-                placeholder="422/..."
+              <label className="block text-sm font-medium text-gray-700 mb-1">Tanggal Surat</label>
+              <input
+                type="date"
+                value={letterData.issuedDate}
+                onChange={(e) =>
+                  updateAutoLetterNumber(
+                    letterData.classificationCode,
+                    letterData.docTypeInfix,
+                    e.target.value
+                  )
+                }
                 className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:ring-orange-500 focus:border-orange-500 outline-none"
               />
             </div>
-            <div className="md:col-span-2">
-              <label className="block text-sm font-medium text-gray-700 mb-1">Tujuan / Kepada Yth.</label>
-              <input 
-                type="text" 
-                value={letterData.tujuan}
-                onChange={e => setLetterData({...letterData, tujuan: e.target.value})}
-                placeholder="Bpk. Ahmad / Universitas Brawijaya"
-                className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:ring-orange-500 focus:border-orange-500 outline-none"
-              />
+
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">
+                Klasifikasi Arsip (Permendagri 83/2022)
+              </label>
+              <select
+                value={letterData.classificationCode}
+                onChange={(e) =>
+                  updateAutoLetterNumber(
+                    e.target.value,
+                    letterData.docTypeInfix,
+                    letterData.issuedDate
+                  )
+                }
+                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-orange-500 focus:border-orange-500 outline-none bg-white"
+              >
+                {permendagriCatalog.map((item) => (
+                  <option key={item.code} value={item.code}>
+                    {item.code} — {item.title}
+                  </option>
+                ))}
+              </select>
+              {(() => {
+                const chosen = permendagriCatalog.find((c) => c.code === letterData.classificationCode);
+                return chosen?.example ? (
+                  <p className="text-xs text-gray-500 mt-1">{chosen.example}</p>
+                ) : null;
+              })()}
             </div>
+
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">Sisipan Jenis Surat</label>
+              <select
+                value={letterData.docTypeInfix}
+                onChange={(e) =>
+                  updateAutoLetterNumber(
+                    letterData.classificationCode,
+                    e.target.value,
+                    letterData.issuedDate
+                  )
+                }
+                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-orange-500 focus:border-orange-500 outline-none bg-white font-mono"
+              >
+                {DOC_TYPE_INFIX_OPTIONS.map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Single mode fields */}
+            {recipientMode === 'single_manual' && (
+              <>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Nomor Surat (Otomatis Kontinu)</label>
+                  <input 
+                    type="text" 
+                    value={letterData.nomor}
+                    onChange={e => setLetterData({...letterData, nomor: e.target.value})}
+                    placeholder="400.3.8/001/SU/SMAIDIPWA/XII/2026"
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 font-mono text-sm focus:ring-orange-500 focus:border-orange-500 outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    Isi Cepat dari Database Sekolah (Opsional)
+                  </label>
+                  <select
+                    value={singleQuickPickUid ? `${singleQuickPickType}::${singleQuickPickUid}` : ''}
+                    onChange={(e) => handleSingleQuickPickChange(e.target.value)}
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white focus:ring-orange-500 focus:border-orange-500 outline-none"
+                  >
+                    <option value="">-- Ketik Tujuan Manual / Pilih dari DB --</option>
+                    {studentRecipients.length > 0 && (
+                      <optgroup label={`Siswa (${studentRecipients.length})`}>
+                        {studentRecipients.map((s) => (
+                          <option key={s.uid} value={`student::${s.uid}`}>
+                            {s.name} {s.className ? `(${s.className})` : ''} {s.nisn ? `• ${s.nisn}` : ''}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {teacherRecipients.length > 0 && (
+                      <optgroup label={`Guru & Staf (${teacherRecipients.length})`}>
+                        {teacherRecipients.map((t) => (
+                          <option key={t.uid} value={`teacher::${t.uid}`}>
+                            {t.name} ({t.roleLabel})
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+                </div>
+
+                <div className="md:col-span-2">
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Tujuan / Kepada Yth. *</label>
+                  <input 
+                    type="text" 
+                    value={letterData.tujuan}
+                    onChange={e => setLetterData({...letterData, tujuan: e.target.value})}
+                    placeholder="Bpk. Ahmad / Universitas Brawijaya / Orang Tua Siswa"
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:ring-orange-500 focus:border-orange-500 outline-none"
+                  />
+                </div>
+              </>
+            )}
           </div>
 
-          {selectedTemplate && Object.keys(letterData.variables).length > 0 && (
-            <div className="pt-4 border-t border-gray-100">
-              <h5 className="font-semibold text-gray-900 mb-3">Isi Variabel Surat</h5>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {Object.keys(letterData.variables).map(key => (
-                  <div key={key}>
-                    <label className="block text-sm font-medium text-gray-700 mb-1 capitalize">{key.replace(/_/g, ' ')}</label>
-                    <input 
-                      type="text" 
-                      value={letterData.variables[key]}
-                      onChange={e => setLetterData({
-                        ...letterData, 
-                        variables: { ...letterData.variables, [key]: e.target.value }
-                      })}
-                      className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:ring-orange-500 focus:border-orange-500 outline-none"
-                    />
+          {/* Batch Mode: Students / Parents Relational Selector */}
+          {recipientMode === 'students_batch' && (
+            <div className="rounded-xl border border-gray-200 bg-gray-50/70 p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h5 className="font-bold text-gray-900 text-sm">Target Penerima Siswa / Orang Tua</h5>
+                  <p className="text-xs text-gray-500">
+                    Data Nama Siswa, Kelas, NISN, dan Nama Orang Tua/Wali otomatis ditarik dari database sekolah.
+                  </p>
+                </div>
+                <span className="px-2.5 py-1 rounded-lg bg-orange-100 text-orange-800 text-xs font-bold">
+                  Terpilih: {resolvedBatchRecipients.length} penerima ({resolvedBatchRecipients.length} hal A4)
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1.5">Cakupan Siswa</label>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setStudentBatchScope('all')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                        studentBatchScope === 'all'
+                          ? 'bg-orange-600 text-white border-orange-600'
+                          : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                      }`}
+                    >
+                      Seluruh Siswa ({studentRecipients.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStudentBatchScope('by_class')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                        studentBatchScope === 'by_class'
+                          ? 'bg-orange-600 text-white border-orange-600'
+                          : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                      }`}
+                    >
+                      Per Kelas ({studentClasses.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStudentBatchScope('selected')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                        studentBatchScope === 'selected'
+                          ? 'bg-orange-600 text-white border-orange-600'
+                          : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                      }`}
+                    >
+                      Pilih Siswa Tertentu
+                    </button>
                   </div>
-                ))}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1.5">Format &ldquo;Kepada Yth.&rdquo;</label>
+                  <select
+                    value={studentTujuanStyle}
+                    onChange={(e) => setStudentTujuanStyle(e.target.value as MailMergeTujuanStyle)}
+                    className="w-full border border-gray-300 rounded-lg px-3 py-1.5 text-xs bg-white font-medium"
+                  >
+                    <option value="parent_of_student">
+                      Orang Tua / Wali dari [Nama Siswa] (Kelas ...) — Rekomendasi Undangan
+                    </option>
+                    <option value="student_direct">
+                      Langsung ke Siswa: [Nama Siswa] (Kelas ...) — Rekomendasi SKET
+                    </option>
+                  </select>
+                </div>
+              </div>
+
+              {loadingRecipients && (
+                <p className="text-xs text-gray-500">Memuat data siswa dari database...</p>
+              )}
+
+              {studentBatchScope === 'by_class' && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-gray-700">Pilih 1 atau lebih kelas:</span>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedClasses(studentClasses)}
+                        className="text-orange-600 hover:underline font-medium"
+                      >
+                        Pilih Semua Kelas
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedClasses([])}
+                        className="text-gray-500 hover:underline"
+                      >
+                        Kosongkan
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {studentClasses.map((cls) => {
+                      const active = selectedClasses.includes(cls);
+                      const countInClass = studentRecipients.filter((s) => s.className === cls).length;
+                      return (
+                        <button
+                          key={cls}
+                          type="button"
+                          onClick={() =>
+                            setSelectedClasses((prev) =>
+                              prev.includes(cls) ? prev.filter((c) => c !== cls) : [...prev, cls]
+                            )
+                          }
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                            active
+                              ? 'bg-orange-600 text-white border-orange-600'
+                              : 'bg-white text-gray-700 border-gray-300 hover:border-orange-300'
+                          }`}
+                        >
+                          Kelas {cls} ({countInClass})
+                        </button>
+                      );
+                    })}
+                    {studentClasses.length === 0 && (
+                      <span className="text-xs text-gray-500">Belum ada data kelas di profil siswa.</span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {studentBatchScope === 'selected' && (
+                <div className="space-y-2 bg-white border border-gray-200 rounded-lg p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <input
+                      type="text"
+                      value={studentPickerQuery}
+                      onChange={(e) => setStudentPickerQuery(e.target.value)}
+                      placeholder="Cari nama siswa, kelas, NISN, atau nama orang tua..."
+                      className="border border-gray-300 rounded-lg px-3 py-1.5 text-xs w-full sm:w-72 outline-none focus:ring-1 focus:ring-orange-500"
+                    />
+                    <div className="flex items-center gap-3 text-xs">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedStudentUids((prev) =>
+                            Array.from(new Set([...prev, ...filteredStudentPickerList.map((s) => s.uid)]))
+                          )
+                        }
+                        className="text-orange-600 font-semibold hover:underline"
+                      >
+                        Pilih Hasil ({filteredStudentPickerList.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedStudentUids([])}
+                        className="text-gray-500 hover:underline"
+                      >
+                        Reset ({selectedStudentUids.length})
+                      </button>
+                    </div>
+                  </div>
+                  <div className="max-h-48 overflow-y-auto divide-y divide-gray-100 border border-gray-100 rounded-lg">
+                    {filteredStudentPickerList.map((s) => {
+                      const checked = selectedStudentUids.includes(s.uid);
+                      return (
+                        <label
+                          key={s.uid}
+                          className="flex items-center justify-between px-3 py-2 text-xs hover:bg-orange-50/40 cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setSelectedStudentUids((prev) =>
+                                  prev.includes(s.uid) ? prev.filter((id) => id !== s.uid) : [...prev, s.uid]
+                                )
+                              }
+                              className="rounded border-gray-300 text-orange-600 focus:ring-orange-500"
+                            />
+                            <div>
+                              <span className="font-semibold text-gray-900">{s.name}</span>
+                              {s.parentName && (
+                                <span className="text-gray-500 ml-1.5">• Ortu: {s.parentName}</span>
+                              )}
+                            </div>
+                          </div>
+                          <span className="font-mono text-[11px] text-gray-500">
+                            {s.className ? `Kelas ${s.className}` : '-'}
+                          </span>
+                        </label>
+                      );
+                    })}
+                    {filteredStudentPickerList.length === 0 && (
+                      <div className="p-4 text-center text-xs text-gray-400">Siswa tidak ditemukan.</div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Batch Mode: Teachers / Staff Relational Selector */}
+          {recipientMode === 'teachers_batch' && (
+            <div className="rounded-xl border border-gray-200 bg-gray-50/70 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h5 className="font-bold text-gray-900 text-sm">Target Penerima Guru &amp; Staf (PTK)</h5>
+                  <p className="text-xs text-gray-500">
+                    Data Nama, NIP/NUPTK, dan Jabatan otomatis diisi dari database PTK sekolah.
+                  </p>
+                </div>
+                <span className="px-2.5 py-1 rounded-lg bg-orange-100 text-orange-800 text-xs font-bold">
+                  Terpilih: {resolvedBatchRecipients.length} penerima ({resolvedBatchRecipients.length} hal A4)
+                </span>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTeacherBatchScope('all')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                    teacherBatchScope === 'all'
+                      ? 'bg-orange-600 text-white border-orange-600'
+                      : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                  }`}
+                >
+                  Semua Guru &amp; Staf ({teacherRecipients.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTeacherBatchScope('selected')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                    teacherBatchScope === 'selected'
+                      ? 'bg-orange-600 text-white border-orange-600'
+                      : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                  }`}
+                >
+                  Pilih Guru / Staf Tertentu
+                </button>
+              </div>
+
+              {teacherBatchScope === 'selected' && (
+                <div className="space-y-2 bg-white border border-gray-200 rounded-lg p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <input
+                      type="text"
+                      value={teacherPickerQuery}
+                      onChange={(e) => setTeacherPickerQuery(e.target.value)}
+                      placeholder="Cari nama guru/staf, NIP, atau jabatan..."
+                      className="border border-gray-300 rounded-lg px-3 py-1.5 text-xs w-full sm:w-72 outline-none focus:ring-1 focus:ring-orange-500"
+                    />
+                    <div className="flex items-center gap-3 text-xs">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedTeacherUids((prev) =>
+                            Array.from(new Set([...prev, ...filteredTeacherPickerList.map((t) => t.uid)]))
+                          )
+                        }
+                        className="text-orange-600 font-semibold hover:underline"
+                      >
+                        Pilih Hasil ({filteredTeacherPickerList.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedTeacherUids([])}
+                        className="text-gray-500 hover:underline"
+                      >
+                        Reset ({selectedTeacherUids.length})
+                      </button>
+                    </div>
+                  </div>
+                  <div className="max-h-48 overflow-y-auto divide-y divide-gray-100 border border-gray-100 rounded-lg">
+                    {filteredTeacherPickerList.map((t) => {
+                      const checked = selectedTeacherUids.includes(t.uid);
+                      return (
+                        <label
+                          key={t.uid}
+                          className="flex items-center justify-between px-3 py-2 text-xs hover:bg-orange-50/40 cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setSelectedTeacherUids((prev) =>
+                                  prev.includes(t.uid) ? prev.filter((id) => id !== t.uid) : [...prev, t.uid]
+                                )
+                              }
+                              className="rounded border-gray-300 text-orange-600 focus:ring-orange-500"
+                            />
+                            <span className="font-semibold text-gray-900">{t.name}</span>
+                          </div>
+                          <span className="text-[11px] text-gray-500">{t.roleLabel}</span>
+                        </label>
+                      );
+                    })}
+                    {filteredTeacherPickerList.length === 0 && (
+                      <div className="p-4 text-center text-xs text-gray-400">Guru / staf tidak ditemukan.</div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Batch Mode: Permendagri 83/2022 Numbering Policy */}
+          {recipientMode !== 'single_manual' && (
+            <div className="rounded-xl border border-orange-200/80 bg-orange-50/40 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-bold text-gray-900">
+                  Kebijakan Penomoran Massal (Permendagri 83/2022)
+                </div>
+                {liveBatchPreview && (
+                  <span className="text-xs font-mono font-bold text-orange-800 bg-white border border-orange-200 px-2.5 py-0.5 rounded-md">
+                    {liveBatchPreview.numberRangeLabel}
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <label
+                  className={`p-3 rounded-lg border cursor-pointer transition-colors ${
+                    batchNumberingPolicy === 'shared_single'
+                      ? 'bg-white border-orange-500 ring-1 ring-orange-500'
+                      : 'bg-white/70 border-gray-200 hover:border-gray-300'
+                  }`}
+                >
+                  <div className="flex items-start gap-2">
+                    <input
+                      type="radio"
+                      name="batchNumberingPolicy"
+                      checked={batchNumberingPolicy === 'shared_single'}
+                      onChange={() => setBatchNumberingPolicy('shared_single')}
+                      className="mt-0.5 text-orange-600 focus:ring-orange-500"
+                    />
+                    <div className="text-xs">
+                      <div className="font-bold text-gray-900">1 Nomor Surat Bersama (UND / SE)</div>
+                      <p className="text-gray-500 mt-0.5">
+                        Semua penerima memakai 1 nomor kontinu yang sama (mis. Undangan Raport seluruh siswa). Counter naik +1.
+                      </p>
+                    </div>
+                  </div>
+                </label>
+
+                <label
+                  className={`p-3 rounded-lg border cursor-pointer transition-colors ${
+                    batchNumberingPolicy === 'sequential_per_recipient'
+                      ? 'bg-white border-orange-500 ring-1 ring-orange-500'
+                      : 'bg-white/70 border-gray-200 hover:border-gray-300'
+                  }`}
+                >
+                  <div className="flex items-start gap-2">
+                    <input
+                      type="radio"
+                      name="batchNumberingPolicy"
+                      checked={batchNumberingPolicy === 'sequential_per_recipient'}
+                      onChange={() => setBatchNumberingPolicy('sequential_per_recipient')}
+                      className="mt-0.5 text-orange-600 focus:ring-orange-500"
+                    />
+                    <div className="text-xs">
+                      <div className="font-bold text-gray-900">Nomor Urut Berjalan per Penerima (SKET / ST / SK)</div>
+                      <p className="text-gray-500 mt-0.5">
+                        Setiap penerima mendapat nomor unik berurutan (#{String(unifiedNextSeq).padStart(3, '0')} s.d. #
+                        {String(unifiedNextSeq + Math.max(0, resolvedBatchRecipients.length - 1)).padStart(3, '0')}). Counter naik +
+                        {resolvedBatchRecipients.length}.
+                      </p>
+                    </div>
+                  </div>
+                </label>
               </div>
             </div>
           )}
 
-          <div className="flex justify-end pt-4">
-            <button 
-              onClick={generateLetter}
-              disabled={!selectedTemplate || !letterData.tujuan}
-              className="bg-orange-600 text-white px-6 py-2 rounded-lg font-bold hover:bg-orange-700 transition-colors disabled:opacity-50"
+          {/* Smart Template Variables Section */}
+          {selectedTemplate && Object.keys(letterData.variables).length > 0 && (
+            <div className="pt-4 border-t border-gray-100 space-y-4">
+              {autoBoundVarKeys.length > 0 && (
+                <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 p-3.5 space-y-2">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-900">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                    <span>Variabel Otomatis Terisi dari Database per Penerima (Tidak Perlu Diketik)</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {autoBoundVarKeys.map((k) => (
+                      <span
+                        key={k}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white border border-emerald-200 text-emerald-800 text-xs font-medium capitalize"
+                      >
+                        <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                        {k.replace(/_/g, ' ')}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {sharedVarKeys.length > 0 && (
+                <div>
+                  <h5 className="font-semibold text-gray-900 mb-3 text-sm">
+                    {recipientMode === 'single_manual'
+                      ? 'Isi Variabel Surat'
+                      : 'Variabel Kegiatan / Umum (Diisi Sekali untuk Seluruh Penerima)'}
+                  </h5>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {sharedVarKeys.map((key) => (
+                      <div key={key}>
+                        <label className="block text-sm font-medium text-gray-700 mb-1 capitalize">
+                          {key.replace(/_/g, ' ')}
+                        </label>
+                        <input
+                          type="text"
+                          value={letterData.variables[key] || ''}
+                          onChange={(e) =>
+                            setLetterData({
+                              ...letterData,
+                              variables: { ...letterData.variables, [key]: e.target.value },
+                            })
+                          }
+                          className="w-full border border-gray-300 rounded-lg px-3 py-2 focus:ring-orange-500 focus:border-orange-500 outline-none"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Live Mail Merge Preview for Recipient #1 */}
+          {liveBatchPreview && liveBatchPreview.items.length > 0 && (
+            <div className="rounded-xl border border-gray-200 bg-gray-50 p-4 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-gray-800 flex items-center gap-1.5">
+                  <Eye className="w-4 h-4 text-orange-600" />
+                  Pratinjau Hasil Mail Merge — Penerima #1 dari {liveBatchPreview.items.length} (Format A4 Penuh)
+                </span>
+                <span className="font-mono text-gray-600">{liveBatchPreview.items[0].nomor}</span>
+              </div>
+              <div className="bg-white border border-gray-200 rounded-lg p-3.5 text-xs space-y-1.5">
+                <div className="text-gray-500">
+                  Kepada Yth. <strong className="text-gray-900">{liveBatchPreview.items[0].tujuan}</strong>
+                </div>
+                <div className="font-sans text-gray-700 leading-relaxed max-h-44 overflow-y-auto pt-1.5 border-t border-gray-100 space-y-1">
+                  {parseOfficialLetterBody(liveBatchPreview.items[0].content).map((block, bIdx) => {
+                    if (block.type === 'blank') {
+                      return <div key={bIdx} className="h-1.5" />;
+                    }
+                    if (block.type === 'kv_block') {
+                      return (
+                        <div key={bIdx} className="pl-3 py-1 space-y-0.5">
+                          {block.rows.map((row, rIdx) => (
+                            <div
+                              key={rIdx}
+                              className="grid grid-cols-[minmax(115px,max-content)_12px_1fr] gap-x-1 items-baseline"
+                            >
+                              <span className="text-gray-700">{row.label}</span>
+                              <span className="text-gray-700 text-center">:</span>
+                              <span className={row.boldValue ? 'font-bold text-gray-900' : 'text-gray-800'}>
+                                {row.value}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    }
+                    return (
+                      <p key={bIdx} className={block.bold ? 'font-bold text-gray-900' : 'text-gray-700'}>
+                        {block.text}
+                      </p>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Action Buttons */}
+          <div className="flex flex-wrap justify-end gap-2.5 pt-3 border-t border-gray-100">
+            <button
+              type="button"
+              onClick={() => void generateLetter(false)}
+              disabled={!canSubmit}
+              className="px-5 py-2.5 rounded-lg border border-orange-300 text-orange-700 bg-orange-50 hover:bg-orange-100 text-sm font-semibold transition-colors disabled:opacity-50"
             >
-              Simpan & Cetak
+              {isSubmittingLetter ? 'Menyimpan...' : 'Simpan ke Arsip Saja'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void generateLetter(true)}
+              disabled={!canSubmit}
+              className="bg-orange-600 text-white px-6 py-2.5 rounded-lg text-sm font-bold hover:bg-orange-700 transition-colors disabled:opacity-50 inline-flex items-center gap-2"
+            >
+              <Printer className="w-4 h-4" />
+              {isSubmittingLetter
+                ? 'Menyimpan & Menyusun PDF...'
+                : recipientMode === 'single_manual'
+                  ? 'Simpan & Cetak PDF (A4)'
+                  : `Simpan & Cetak PDF Massal (${resolvedBatchRecipients.length} Hal A4)`}
             </button>
           </div>
         </div>
       )}
 
-      <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
+      <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-x-auto">
         <table className="w-full text-left text-sm">
           <thead className="bg-gray-50 border-b border-gray-200">
             <tr>
               <th className="px-4 py-3 font-semibold text-gray-600">Tanggal</th>
-              <th className="px-4 py-3 font-semibold text-gray-600">Nomor Surat</th>
+              <th className="px-4 py-3 font-semibold text-gray-600">Nomor Surat &amp; Klasifikasi</th>
               <th className="px-4 py-3 font-semibold text-gray-600">Jenis / Perihal</th>
               <th className="px-4 py-3 font-semibold text-gray-600">Tujuan</th>
-              <th className="px-4 py-3 font-semibold text-gray-600 text-right">Aksi</th>
+              <th className="px-4 py-3 font-semibold text-gray-600 text-right">Aksi Cetak (A4)</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
-            {letters.map(letter => (
-              <tr key={letter.id} className="hover:bg-gray-50">
-                <td className="px-4 py-3 text-gray-600">
-                  {new Date(letter.createdAt?.seconds ? letter.createdAt.toDate() : letter.date || Date.now()).toLocaleDateString('id-ID')}
-                </td>
-                <td className="px-4 py-3 font-medium text-gray-900">{letter.nomor || '-'}</td>
-                <td className="px-4 py-3 text-gray-700">{letter.title}</td>
-                <td className="px-4 py-3 text-gray-700">{letter.tujuan}</td>
-                <td className="px-4 py-3 text-right">
-                  <div className="flex justify-end space-x-2">
-                    <button
-                      type="button"
-                      disabled={downloadingId === letter.id}
-                      onClick={() => handleDownloadLetterPdf(letter)}
-                      className="p-1.5 text-orange-600 hover:bg-orange-50 disabled:opacity-40 rounded"
-                      title="Download PDF Berkop Resmi"
-                    >
-                      <Download className="w-5 h-5" />
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            ))}
-            {letters.length === 0 && (
+            {filteredLetters.map(letter => {
+              const isBatch = Boolean(letter.isBatch && Array.isArray(letter.batchItems) && letter.batchItems.length > 0);
+              const count = isBatch ? letter.batchItems.length : 1;
+              return (
+                <tr key={letter.id} className="hover:bg-gray-50">
+                  <td className="px-4 py-3 text-gray-600 whitespace-nowrap">
+                    {letter.issuedDate || new Date(letter.createdAt?.seconds ? letter.createdAt.toDate() : letter.date || Date.now()).toLocaleDateString('id-ID')}
+                  </td>
+                  <td className="px-4 py-3">
+                    <div className="font-mono font-medium text-gray-900 text-xs">{letter.nomor || '-'}</div>
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                      {letter.classificationCode && (
+                        <span className="px-1.5 py-0.5 rounded bg-orange-50 border border-orange-200 text-orange-800 font-mono text-[10px] font-semibold">
+                          {letter.classificationCode}
+                        </span>
+                      )}
+                      {letter.docTypeInfix && (
+                        <span className="px-1.5 py-0.5 rounded bg-gray-100 border border-gray-200 text-gray-700 font-mono text-[10px] font-semibold">
+                          {letter.docTypeInfix}
+                        </span>
+                      )}
+                      {isBatch && (
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-800 text-[10px] font-semibold">
+                          Massal • {count} Penerima
+                        </span>
+                      )}
+                    </div>
+                  </td>
+                  <td className="px-4 py-3 text-gray-800 font-medium">{letter.title}</td>
+                  <td className="px-4 py-3 text-gray-700">{letter.tujuan}</td>
+                  <td className="px-4 py-3 text-right whitespace-nowrap">
+                    <div className="flex justify-end items-center gap-1.5">
+                      {isBatch && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInspectBatchLetter(letter);
+                            setInspectBatchQuery('');
+                            setInspectBatchClass('ALL');
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg border border-gray-200 text-gray-700 hover:bg-gray-100 text-xs font-semibold inline-flex items-center gap-1"
+                          title="Lihat Daftar Penerima & Cetak Satuan"
+                        >
+                          <Users className="w-3.5 h-3.5" />
+                          <span>Penerima</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={downloadingId === letter.id}
+                        onClick={() => void handleDownloadLetterPdf(letter)}
+                        className="px-2.5 py-1.5 rounded-lg bg-orange-50 text-orange-700 hover:bg-orange-100 border border-orange-200 disabled:opacity-40 text-xs font-semibold inline-flex items-center gap-1.5"
+                        title={isBatch ? `Cetak PDF Massal (${count} Hal A4)` : 'Download PDF Berkop Resmi (A4)'}
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>
+                          {downloadingId === letter.id
+                            ? 'Memproses...'
+                            : isBatch
+                              ? `Cetak ${count} Hal A4`
+                              : 'PDF A4'}
+                        </span>
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+            {filteredLetters.length === 0 && (
               <tr>
-                <td colSpan={5} className="text-center py-8 text-gray-500">Belum ada arsip surat.</td>
+                <td colSpan={5} className="text-center py-8 text-gray-500">
+                  {letters.length === 0 ? 'Belum ada arsip surat.' : 'Tidak ada surat yang cocok dengan filter pencarian.'}
+                </td>
               </tr>
             )}
           </tbody>
         </table>
       </div>
+
+      {/* Modal Daftar Penerima Surat Massal & Cetak Satuan */}
+      {inspectBatchLetter && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-gray-200 w-full max-w-3xl max-h-[85vh] flex flex-col overflow-hidden">
+            <div className="p-5 border-b border-gray-100 flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-bold text-gray-900">{inspectBatchLetter.title}</h3>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  {inspectBatchLetter.tujuan} • Nomor: <span className="font-mono font-semibold text-gray-800">{inspectBatchLetter.nomor}</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectBatchLetter(null)}
+                className="p-1.5 text-gray-400 hover:text-gray-700 rounded-lg hover:bg-gray-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 bg-gray-50 border-b border-gray-100 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" />
+                  <input
+                    type="text"
+                    value={inspectBatchQuery}
+                    onChange={(e) => setInspectBatchQuery(e.target.value)}
+                    placeholder="Cari nama penerima / nomor..."
+                    className="pl-8 pr-3 py-1.5 border border-gray-300 rounded-lg text-xs w-56 bg-white outline-none focus:ring-1 focus:ring-orange-500"
+                  />
+                </div>
+                {inspectBatchClasses.length > 0 && (
+                  <select
+                    value={inspectBatchClass}
+                    onChange={(e) => setInspectBatchClass(e.target.value)}
+                    className="border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs bg-white font-medium"
+                  >
+                    <option value="ALL">Semua Kelas ({inspectBatchClasses.length})</option>
+                    {inspectBatchClasses.map((cls) => (
+                      <option key={cls} value={cls}>
+                        Kelas {cls}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              <button
+                type="button"
+                disabled={downloadingId === inspectBatchLetter.id}
+                onClick={() => void handleDownloadLetterPdf(inspectBatchLetter)}
+                className="px-3.5 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>
+                  {downloadingId === inspectBatchLetter.id
+                    ? 'Menyusun PDF...'
+                    : `Cetak Semua (${inspectBatchLetter.batchItems?.length || 0} Hal A4)`}
+                </span>
+              </button>
+            </div>
+
+            <div className="overflow-y-auto flex-1 divide-y divide-gray-100">
+              {inspectBatchItems.map((item, idx) => {
+                const dlKey = `${inspectBatchLetter.id}_${item.recipientUid}_${item.sequenceNumber}`;
+                return (
+                  <div
+                    key={`${item.recipientUid}_${idx}`}
+                    className="px-5 py-3 flex flex-wrap items-center justify-between gap-2 hover:bg-gray-50 text-xs"
+                  >
+                    <div>
+                      <div className="font-semibold text-gray-900">
+                        {idx + 1}. {item.recipientName}{' '}
+                        {item.className && (
+                          <span className="ml-1 px-1.5 py-0.5 rounded bg-gray-100 text-gray-600 font-normal">
+                            Kelas {item.className}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-gray-500 mt-0.5">{item.tujuan}</div>
+                      <div className="font-mono text-[11px] text-orange-700 mt-0.5">{item.nomor}</div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={downloadingId === dlKey}
+                      onClick={() => void handleDownloadSingleBatchItemPdf(inspectBatchLetter, item)}
+                      className="px-3 py-1.5 rounded-lg border border-orange-200 bg-orange-50 text-orange-700 hover:bg-orange-100 font-semibold inline-flex items-center gap-1 disabled:opacity-40"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>{downloadingId === dlKey ? 'Memproses...' : 'Cetak 1 Hal A4'}</span>
+                    </button>
+                  </div>
+                );
+              })}
+              {inspectBatchItems.length === 0 && (
+                <div className="p-8 text-center text-xs text-gray-400">
+                  Tidak ada penerima yang cocok dengan filter.
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
 function StudentDataPanel() {
+  const { syncReadiness } = useOnboarding();
   const [students, setStudents] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -672,6 +2739,7 @@ function StudentDataPanel() {
       setStudents([newRecord, ...students]);
       setShowAddForm(false);
       setNewStudent({ name: '', nisn: '', className: '', waNumber: '', waParentNumber: '' });
+      void syncReadiness();
       alert(`Berhasil menambahkan siswa manual.\nKode Aktivasi untuk diklaim siswa: ${activationCode}`);
     } catch (error) {
       console.error(error);

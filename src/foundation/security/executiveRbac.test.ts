@@ -30,7 +30,14 @@ test('canSwitchToRole blocks pure super_admin and platform staff from switching 
   assert.equal(canSwitchToRole(['platform_admin', 'super_admin'], 'admin'), false);
   assert.equal(canSwitchToRole(['platform_engineer', 'super_admin'], 'admin'), false);
 
-  // Operational school roles remain accessible for troubleshooting
+  // Pure Platform staff WITHOUT explicit school role get ZERO automatic school role switching
+  assert.equal(canSwitchToRole(['platform_admin'], 'admin'), false);
+  assert.equal(canSwitchToRole(['platform_admin'], 'super_admin'), false);
+  assert.equal(canSwitchToRole(['platform_admin'], 'teacher'), false);
+  assert.equal(canSwitchToRole(['platform_admin'], 'curriculum'), false);
+  assert.equal(canSwitchToRole(['platform_engineer'], 'tu'), false);
+
+  // Operational school roles remain accessible for explicit School Admin (super_admin) troubleshooting
   assert.equal(canSwitchToRole(['super_admin'], 'super_admin'), true);
   assert.equal(canSwitchToRole(['super_admin'], 'curriculum'), true);
   assert.equal(canSwitchToRole(['super_admin'], 'tu'), true);
@@ -53,6 +60,8 @@ test('canImpersonateSandboxPersona blocks non-Principal operators (including pla
   assert.equal(canImpersonateSandboxPersona(['super_admin'], ['platform_admin']), false);
   assert.equal(canImpersonateSandboxPersona(['platform_engineer', 'super_admin'], ['admin']), false);
   assert.equal(canImpersonateSandboxPersona(['platform_admin'], ['admin']), false);
+  assert.equal(canImpersonateSandboxPersona(['platform_admin'], ['teacher']), false);
+  assert.equal(canImpersonateSandboxPersona(['platform_engineer'], ['student']), false);
 
   // Operational personas remain allowed in Sandbox
   assert.equal(canImpersonateSandboxPersona(['super_admin'], ['teacher']), true);
@@ -109,6 +118,7 @@ test('PRINCIPAL_SENSITIVE_COLLECTION_SET covers all confidential executive colle
     'supervision_follow_ups',
     'principal_ai_reports',
     'teacher_legal_docs',
+    'school_legal_vault',
   ]) {
     assert.equal(PRINCIPAL_SENSITIVE_COLLECTION_SET.has(col), true, `Missing ${col}`);
   }
