@@ -32,6 +32,7 @@ import {
   LegalIssuerInstitution,
   TeachingAssignmentRow,
   ExtraTaskEquivalencyRow,
+  ExtraTaskCategory,
   LEGAL_DOC_KIND_META,
   LEGAL_DOC_STATUS_META,
   toRomanMonth,
@@ -39,10 +40,12 @@ import {
 import {
   DEFAULT_SK_KBM_LEGAL_BASIS,
   DEFAULT_SURAT_TUGAS_LEGAL_BASIS,
+  EXTRA_TASK_CATEGORY_META,
   EXTRA_TASK_EQUIVALENCY_PRESETS,
   buildSkWorkloadDecisionText,
   computeSkWorkloadTotals,
   extractTeacherCurriculumWorkloadDraft,
+  resolveExtraTaskCategory,
 } from '../../domains/legal/skWorkloadUtils';
 import {
   listSchoolLegalDocs,
@@ -526,6 +529,8 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
             extraTaskEquivalencies: pulled.extraTaskEquivalencies,
             homeroomClass: pulled.homeroomClass,
             piketDays: pulled.piketDays,
+            academicYear: activeYear?.name || '',
+            semester: activeSemester?.name || '',
           })
         );
       }
@@ -539,6 +544,8 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
         extraTaskEquivalencies: singleExtraTaskRows,
         homeroomClass: singleHomeroomClass,
         piketDays: singlePiketDays,
+        academicYear: activeYear?.name || '',
+        semester: activeSemester?.name || '',
       })
     );
   };
@@ -1582,7 +1589,7 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
                   onChange={(e) => setSingleIncludeWorkloadTable(e.target.checked)}
                   className="w-4 h-4 rounded text-blue-600"
                 />
-                <span>Sertakan Tabel Beban Mengajar &amp; Ekuivalensi Tugas Tambahan (JP/Minggu)</span>
+                <span>Sertakan Tabel Beban Mengajar &amp; Ekuivalensi JTM (Permendikdasmen No. 11/2025)</span>
               </label>
 
               {singleIncludeWorkloadTable && (
@@ -1696,18 +1703,18 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
                   )}
                 </div>
 
-                {/* Bagian B: Tugas Tambahan & Ekuivalensi JP */}
+                {/* Bagian B: Tugas Tambahan & Ekuivalensi JTM */}
                 <div className="bg-white rounded-xl border border-slate-200 p-3.5 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-bold text-slate-800">
-                      B. Tugas Tambahan &amp; Ekuivalensi JP (Permendikdasmen No. 11/2025)
+                      B. Tugas Tambahan &amp; Ekuivalensi JTM (Permendikdasmen No. 11/2025)
                     </span>
                     <button
                       type="button"
                       onClick={() =>
                         setSingleExtraTaskRows((prev) => [
                           ...prev,
-                          { taskName: '', detail: '', hours: 2 },
+                          { taskName: '', detail: '', hours: 2, category: 'lain_2' },
                         ])
                       }
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-[11px]"
@@ -1729,10 +1736,17 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
                               taskName: preset.taskName,
                               detail: preset.detail,
                               hours: preset.defaultHours,
+                              category: preset.category,
                             },
                           ])
                         }
-                        className="px-2.5 py-1 rounded-full bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-[11px] font-semibold transition-colors"
+                        className={`px-2.5 py-1 rounded-full border text-[11px] font-semibold transition-colors ${
+                          preset.category === 'utama_12'
+                            ? 'bg-blue-50 hover:bg-blue-100 border-blue-200 text-blue-800'
+                            : preset.category === 'guru_wali'
+                              ? 'bg-teal-50 hover:bg-teal-100 border-teal-200 text-teal-800'
+                              : 'bg-indigo-50 hover:bg-indigo-100 border-indigo-200 text-indigo-800'
+                        }`}
                       >
                         + {preset.label}
                       </button>
@@ -1741,87 +1755,165 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
 
                   {singleExtraTaskRows.length === 0 ? (
                     <div className="text-[11px] text-slate-400 italic py-1.5">
-                      Klik preset cepat di atas (misal <strong>+ Ka. Lab (12 JP)</strong>) atau klik <strong>+ Tambah Tugas Bebas</strong>.
+                      Klik preset cepat di atas (misal <strong>+ Ka. Lab (12 JTM)</strong> atau <strong>+ Guru Wali (2 JTM)</strong>) atau klik <strong>+ Tambah Tugas Bebas</strong>.
                     </div>
                   ) : (
                     <div className="space-y-2">
-                      {singleExtraTaskRows.map((row, idx) => (
-                        <div key={idx} className="grid grid-cols-12 gap-2 items-center">
-                          <input
-                            type="text"
-                            value={row.taskName}
-                            onChange={(e) =>
-                              setSingleExtraTaskRows((prev) =>
-                                prev.map((item, i) =>
-                                  i === idx ? { ...item, taskName: e.target.value } : item
-                                )
-                              )
-                            }
-                            placeholder="Nama Tugas (misal: Kepala Laboratorium IPA)"
-                            className="col-span-12 sm:col-span-5 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs"
-                          />
-                          <input
-                            type="text"
-                            value={row.detail || ''}
-                            onChange={(e) =>
-                              setSingleExtraTaskRows((prev) =>
-                                prev.map((item, i) =>
-                                  i === idx ? { ...item, detail: e.target.value } : item
-                                )
-                              )
-                            }
-                            placeholder="Keterangan / Unit (opsional)"
-                            className="col-span-7 sm:col-span-4 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs"
-                          />
-                          <div className="col-span-4 sm:col-span-2 flex items-center gap-1">
-                            <input
-                              type="number"
-                              min={0}
-                              max={48}
-                              value={row.hours}
-                              onChange={(e) =>
+                      {singleExtraTaskRows.map((row, idx) => {
+                        const rowCat = resolveExtraTaskCategory(row);
+                        return (
+                          <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                            <select
+                              value={rowCat}
+                              onChange={(e) => {
+                                const nextCat = e.target.value as ExtraTaskCategory;
                                 setSingleExtraTaskRows((prev) =>
                                   prev.map((item, i) =>
                                     i === idx
-                                      ? { ...item, hours: Math.max(0, Number(e.target.value || 0)) }
+                                      ? {
+                                          ...item,
+                                          category: nextCat,
+                                          hours: EXTRA_TASK_CATEGORY_META[nextCat].defaultHours,
+                                        }
                                       : item
+                                  )
+                                );
+                              }}
+                              className="col-span-12 sm:col-span-3 border border-slate-300 rounded-lg px-2 py-1.5 text-[11px] font-semibold bg-white"
+                            >
+                              <option value="utama_12">Tugas Utama (12 JTM)</option>
+                              <option value="lain_2">Tugas Lain (maks 6)</option>
+                              <option value="guru_wali">Guru Wali (37,5 jam)</option>
+                            </select>
+                            <input
+                              type="text"
+                              value={row.taskName}
+                              onChange={(e) =>
+                                setSingleExtraTaskRows((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, taskName: e.target.value } : item
                                   )
                                 )
                               }
-                              className="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-mono text-right"
+                              placeholder="Nama Tugas (misal: Kepala Laboratorium IPA)"
+                              className="col-span-12 sm:col-span-3 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs"
                             />
-                            <span className="text-[11px] font-semibold text-slate-500">JP</span>
+                            <input
+                              type="text"
+                              value={row.detail || ''}
+                              onChange={(e) =>
+                                setSingleExtraTaskRows((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, detail: e.target.value } : item
+                                  )
+                                )
+                              }
+                              placeholder="Keterangan / Unit (opsional)"
+                              className="col-span-7 sm:col-span-3 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs"
+                            />
+                            <div className="col-span-4 sm:col-span-2 flex items-center gap-1">
+                              <input
+                                type="number"
+                                min={0}
+                                max={48}
+                                value={row.hours}
+                                onChange={(e) =>
+                                  setSingleExtraTaskRows((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx
+                                        ? { ...item, hours: Math.max(0, Number(e.target.value || 0)) }
+                                        : item
+                                    )
+                                  )
+                                }
+                                className="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-mono text-right"
+                              />
+                              <span className="text-[11px] font-semibold text-slate-500">JTM</span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSingleExtraTaskRows((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              title="Hapus baris"
+                              className="col-span-1 p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 justify-self-end"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setSingleExtraTaskRows((prev) => prev.filter((_, i) => i !== idx))
-                            }
-                            title="Hapus baris"
-                            className="col-span-1 p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 justify-self-end"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
 
-                {/* Bar Ringkasan Total JP + Sinkron Redaksi */}
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-blue-50/80 border border-blue-200 px-3.5 py-2.5">
-                  <div className="text-xs text-blue-950 font-mono">
-                    Tatap Muka: <strong>{singleWorkloadSummary.teachingJp} JP</strong> + Tugas Tambahan:{' '}
-                    <strong>{singleWorkloadSummary.extraTaskJp} JP</strong> = Total Beban Kerja:{' '}
-                    <strong className="text-blue-700 text-sm">{singleWorkloadSummary.totalJp} JP/Minggu</strong>
+                {/* Bar Kalkulator JTM Permendikdasmen 11/2025 + Sinkron Diktum KESATU/KEDUA/KETIGA */}
+                <div className="rounded-xl bg-blue-50/80 border border-blue-200 px-3.5 py-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-blue-950 font-mono">
+                      <span>
+                        Tatap Muka: <strong>{singleWorkloadSummary.teachingJtm} JTM</strong>
+                        {singleWorkloadSummary.rombelCount > 0 ? ` (${singleWorkloadSummary.rombelCount} rombel)` : ''}
+                      </span>
+                      <span>+</span>
+                      <span>
+                        Utama: <strong>{singleWorkloadSummary.utamaJtm} JTM</strong>
+                      </span>
+                      <span>+</span>
+                      <span>
+                        Tugas Lain:{' '}
+                        <strong>
+                          {singleWorkloadSummary.recognizedLainJtm} JTM
+                          {singleWorkloadSummary.isLainCapped ? ` (dari ${singleWorkloadSummary.rawLainJtm}, cap 6)` : ''}
+                        </strong>
+                      </span>
+                      <span>=</span>
+                      <span className="text-blue-700 font-extrabold text-sm">
+                        Total Diakui: {singleWorkloadSummary.recognizedTotalJtm} JTM/Minggu
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {singleWorkloadSummary.jtmComplianceStatus === 'MEETS_24' && (
+                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                          ✓ Memenuhi ≥ 24 JTM
+                        </span>
+                      )}
+                      {singleWorkloadSummary.jtmComplianceStatus === 'UNDER_24' && (
+                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                          Kurang {singleWorkloadSummary.missingTo24Jtm} JTM dari 24 JTM
+                        </span>
+                      )}
+                      {singleWorkloadSummary.jtmComplianceStatus === 'OVER_40' && (
+                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-800 border border-rose-300">
+                          Melebihi 40 JTM
+                        </span>
+                      )}
+                      {singleWorkloadSummary.guruWaliJtm > 0 && (
+                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-teal-100 text-teal-900 border border-teal-300">
+                          + Guru Wali ({singleWorkloadSummary.guruWaliJtm} JTM • 37,5 jam)
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleAutoFillSingleDecisionText}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-blue-100 border border-blue-300 text-blue-800 text-[11px] font-bold transition-colors"
+                      >
+                        <FileText className="w-3 h-3" /> Isi Diktum KESATU–KETIGA Otomatis
+                      </button>
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleAutoFillSingleDecisionText}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-blue-100 border border-blue-300 text-blue-800 text-[11px] font-bold transition-colors"
-                  >
-                    <FileText className="w-3 h-3" /> Isi Redaksi Penugasan Otomatis
-                  </button>
+
+                  {singleWorkloadSummary.warnings.length > 0 && (
+                    <div className="space-y-1 pt-1 border-t border-blue-200/70">
+                      {singleWorkloadSummary.warnings.map((w, i) => (
+                        <div key={i} className="text-[11px] text-amber-900 font-medium flex items-start gap-1.5">
+                          <ShieldAlert className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                          <span>{w}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             )}

@@ -17,6 +17,7 @@ import {
   type Permendagri83ClassificationItem,
   type SchoolLetterNumberingConfig,
 } from './permendagri83Numbering';
+import { buildSkWorkloadDecisionText, computeSkWorkloadTotals } from './skWorkloadUtils';
 
 const LEGAL_COLLECTION = 'teacher_legal_docs';
 const NUMBERING_CONFIG_COLLECTION = 'school_letter_numbering';
@@ -437,8 +438,8 @@ export async function createAppGeneratedLegalDoc(params: {
     piketDays: params.piketDays || [],
     totalJp:
       params.totalJp ??
-      ((params.teachingAssignments || []).reduce((s, r) => s + Number(r.hours || 0), 0) +
-        (params.extraTaskEquivalencies || []).reduce((s, r) => s + Number(r.hours || 0), 0) ||
+      (computeSkWorkloadTotals(params.teachingAssignments, params.extraTaskEquivalencies)
+        .recognizedTotalJtm ||
         undefined),
     taskPeriod: params.taskPeriod || '',
     taskLocation: params.taskLocation || '',
@@ -850,10 +851,13 @@ export function buildBulkTeachingAssignmentDraftPayloads(params: {
     const semText = params.semester ? ` Semester ${params.semester}` : '';
     const yrText = params.academicYear ? ` Tahun Ajaran ${params.academicYear}` : '';
     const title = `SK Pembagian Tugas Mengajar${semText}${yrText}`;
-    const contentText =
-      `Menugaskan kepada yang bersangkutan untuk melaksanakan proses Kegiatan Belajar Mengajar (KBM) sebanyak ${totalJp} Jam Pelajaran (JP) per minggu sesuai rincian beban ajar terlampir` +
-      (extraTasks.length > 0 ? `, serta melaksanakan tugas tambahan sebagai ${extraTasks.join(' dan ')}.` : '.') +
-      ` Keputusan ini berlaku sejak tanggal ditetapkan dan wajib dilaksanakan dengan penuh tanggung jawab.`;
+    const contentText = buildSkWorkloadDecisionText({
+      teachingAssignments: assignments,
+      homeroomClass,
+      piketDays,
+      academicYear: params.academicYear,
+      semester: params.semester,
+    });
 
     drafts.push({
       docNumber,

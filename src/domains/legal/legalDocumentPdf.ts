@@ -14,6 +14,11 @@ import {
   parseSkLegalBasis,
   type SkBlock,
 } from './skBodyLayout';
+import {
+  EXTRA_TASK_CATEGORY_META,
+  computeSkWorkloadTotals,
+  resolveExtraTaskCategory,
+} from './skWorkloadUtils';
 
 function formatIndonesianLongDate(isoOrMs: string | number | undefined): string {
   if (!isoOrMs) return '-';
@@ -312,13 +317,12 @@ export async function downloadLegalDocumentPdf(
     y += 3;
   }
 
-  // 6. Teaching Assignments & Extra Task Equivalency Table (unified for Generate Massal & Custom SK)
+  // 6. Teaching Assignments & Extra Task JTM Equivalency Table (Permendikdasmen No. 11/2025)
   const teachRows = Array.isArray(docItem.teachingAssignments) ? docItem.teachingAssignments : [];
   const extraRows = Array.isArray(docItem.extraTaskEquivalencies) ? docItem.extraTaskEquivalencies : [];
   if (teachRows.length > 0 || extraRows.length > 0) {
-    const teachJp = teachRows.reduce((s, r) => s + Number(r.hours || 0), 0);
-    const extraJp = extraRows.reduce((s, r) => s + Number(r.hours || 0), 0);
-    const grandTotalJp = docItem.totalJp ?? teachJp + extraJp;
+    const summary = computeSkWorkloadTotals(teachRows, extraRows);
+    const grandTotalJtm = docItem.totalJp ?? summary.recognizedTotalJtm;
     const hasBoth = teachRows.length > 0 && extraRows.length > 0;
 
     const tableBody: any[] = [];
@@ -326,38 +330,58 @@ export async function downloadLegalDocumentPdf(
 
     if (hasBoth) {
       subHeaderRowIndices.add(tableBody.length);
-      tableBody.push([{ content: 'A. Beban Mengajar Tatap Muka', colSpan: 4 }]);
+      tableBody.push([
+        { content: `A. Beban Mengajar Tatap Muka (${summary.rombelCount} Rombel)`, colSpan: 4 },
+      ]);
     }
     teachRows.forEach((row, idx) => {
-      tableBody.push([String(idx + 1), row.subject, row.className, `${row.hours} JP`]);
+      tableBody.push([String(idx + 1), row.subject, row.className, `${row.hours} JTM`]);
     });
 
     if (hasBoth) {
       subHeaderRowIndices.add(tableBody.length);
-      tableBody.push([{ content: 'B. Tugas Tambahan (Ekuivalensi Beban Kerja)', colSpan: 4 }]);
+      tableBody.push([
+        { content: 'B. Tugas Tambahan & Ekuivalensi JTM (Permendikdasmen No. 11/2025)', colSpan: 4 },
+      ]);
     }
     extraRows.forEach((row, idx) => {
+      const cat = resolveExtraTaskCategory(row);
+      const catLabel = EXTRA_TASK_CATEGORY_META[cat].shortLabel;
       tableBody.push([
         String(hasBoth ? idx + 1 : teachRows.length + idx + 1),
-        row.taskName,
-        row.detail || 'Tugas Tambahan',
-        `${row.hours} JP`,
+        `${row.taskName} [${catLabel}]`,
+        row.detail ||
+          (cat === 'guru_wali'
+            ? 'Beban kerja 37 jam 30 menit'
+            : 'Tugas Tambahan'),
+        `${row.hours} JTM${cat === 'guru_wali' ? '*' : ''}`,
       ]);
     });
 
     const totalRowIndex = tableBody.length;
     tableBody.push([
       '',
-      extraRows.length > 0 ? 'TOTAL BEBAN KERJA' : 'TOTAL BEBAN MENGAJAR',
+      extraRows.length > 0 ? 'TOTAL JTM DIAKUI' : 'TOTAL BEBAN MENGAJAR',
       hasBoth
-        ? `Tatap Muka ${teachJp} JP + Tugas Tambahan ${extraJp} JP`
+        ? `Tatap Muka ${summary.teachingJtm} JTM + Tugas Tambahan Diakui ${summary.recognizedExtraJtm} JTM${summary.isLainCapped ? ' (plafon tugas lain maks 6 JTM)' : ''}`
         : docItem.homeroomClass && extraRows.length === 0
           ? `Tugas Tambahan: Wali Kelas ${docItem.homeroomClass}`
           : extraRows.length > 0
-            ? 'Ekuivalensi Tugas Tambahan'
+            ? `Ekuivalensi Tugas Tambahan Diakui${summary.isLainCapped ? ' (plafon maks 6 JTM)' : ''}`
             : '',
-      `${grandTotalJp} JP`,
+      `${grandTotalJtm} JTM`,
     ]);
+
+    let guruWaliNoteRowIndex = -1;
+    if (summary.guruWaliJtm > 0) {
+      guruWaliNoteRowIndex = tableBody.length;
+      tableBody.push([
+        {
+          content: `*Catatan Guru Wali (+${summary.guruWaliJtm} JTM): dihitung dalam total beban kerja mingguan 37 jam 30 menit (Permendikdasmen No. 11/2025) dan tidak menggantikan jam tatap muka utama.`,
+          colSpan: 4,
+        },
+      ]);
+    }
 
     autoTable(pdf, {
       startY: y,
@@ -367,7 +391,7 @@ export async function downloadLegalDocumentPdf(
           'No',
           extraRows.length > 0 ? 'Mata Pelajaran / Tugas Tambahan' : 'Mata Pelajaran',
           extraRows.length > 0 ? 'Kelas / Keterangan Tugas' : 'Kelas / Rombel',
-          'Beban (JP/Minggu)',
+          'Beban (JTM/Minggu)',
         ],
       ],
       body: tableBody,
@@ -375,7 +399,7 @@ export async function downloadLegalDocumentPdf(
       headStyles: { fillColor: [30, 58, 138], textColor: 255, fontStyle: 'bold' },
       columnStyles: {
         0: { cellWidth: 11, halign: 'center' },
-        3: { cellWidth: 30, halign: 'right' },
+        3: { cellWidth: 32, halign: 'right' },
       },
       didParseCell: (data) => {
         if (data.section === 'body' && subHeaderRowIndices.has(data.row.index)) {
@@ -386,6 +410,12 @@ export async function downloadLegalDocumentPdf(
         if (data.section === 'body' && data.row.index === totalRowIndex) {
           data.cell.styles.fontStyle = 'bold';
           data.cell.styles.fillColor = [241, 245, 249];
+        }
+        if (data.section === 'body' && data.row.index === guruWaliNoteRowIndex) {
+          data.cell.styles.fontSize = 7.5;
+          data.cell.styles.fontStyle = 'italic';
+          data.cell.styles.fillColor = [240, 253, 250];
+          data.cell.styles.textColor = [17, 94, 89];
         }
       },
     });

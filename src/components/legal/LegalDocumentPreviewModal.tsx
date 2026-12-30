@@ -25,6 +25,11 @@ import {
   parseSkLegalBasis,
   type SkBlock,
 } from '../../domains/legal/skBodyLayout';
+import {
+  EXTRA_TASK_CATEGORY_META,
+  computeSkWorkloadTotals,
+  resolveExtraTaskCategory,
+} from '../../domains/legal/skWorkloadUtils';
 
 function renderSkBlocksHtml(blocks: SkBlock[]) {
   return blocks.map((blk, idx) => {
@@ -408,7 +413,7 @@ export default function LegalDocumentPreviewModal({
                 );
               })()}
 
-              {/* Tabel Beban Mengajar & Ekuivalensi Tugas Tambahan (seragam untuk Generate Massal & Custom SK) */}
+              {/* Tabel Beban Mengajar & Ekuivalensi JTM (Permendikdasmen No. 11/2025) */}
               {(() => {
                 const teachRows = Array.isArray(docItem.teachingAssignments)
                   ? docItem.teachingAssignments
@@ -418,9 +423,8 @@ export default function LegalDocumentPreviewModal({
                   : [];
                 if (teachRows.length === 0 && extraRows.length === 0) return null;
 
-                const teachJp = teachRows.reduce((s, r) => s + Number(r.hours || 0), 0);
-                const extraJp = extraRows.reduce((s, r) => s + Number(r.hours || 0), 0);
-                const grandTotalJp = docItem.totalJp ?? teachJp + extraJp;
+                const summary = computeSkWorkloadTotals(teachRows, extraRows);
+                const grandTotalJtm = docItem.totalJp ?? summary.recognizedTotalJtm;
                 const hasBoth = teachRows.length > 0 && extraRows.length > 0;
 
                 return (
@@ -439,14 +443,14 @@ export default function LegalDocumentPreviewModal({
                               ? 'Kelas / Keterangan Tugas'
                               : 'Kelas / Rombel'}
                           </th>
-                          <th className="py-2 px-3 text-right">Beban (JP/Minggu)</th>
+                          <th className="py-2 px-3 text-right">Beban (JTM/Minggu)</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200">
                         {hasBoth && (
                           <tr className="bg-slate-50 font-bold text-slate-700">
                             <td className="py-1.5 px-3" colSpan={4}>
-                              A. Beban Mengajar Tatap Muka
+                              A. Beban Mengajar Tatap Muka ({summary.rombelCount} Rombel)
                             </td>
                           </tr>
                         )}
@@ -455,43 +459,68 @@ export default function LegalDocumentPreviewModal({
                             <td className="py-2 px-3 font-mono">{i + 1}</td>
                             <td className="py-2 px-3 font-semibold">{row.subject}</td>
                             <td className="py-2 px-3">{row.className}</td>
-                            <td className="py-2 px-3 text-right font-mono">{row.hours} JP</td>
+                            <td className="py-2 px-3 text-right font-mono">{row.hours} JTM</td>
                           </tr>
                         ))}
 
                         {hasBoth && (
                           <tr className="bg-slate-50 font-bold text-slate-700">
                             <td className="py-1.5 px-3" colSpan={4}>
-                              B. Tugas Tambahan (Ekuivalensi Beban Kerja)
+                              B. Tugas Tambahan &amp; Ekuivalensi JTM (Permendikdasmen No. 11/2025)
                             </td>
                           </tr>
                         )}
-                        {extraRows.map((row, i) => (
-                          <tr key={`e-${i}`}>
-                            <td className="py-2 px-3 font-mono">
-                              {hasBoth ? i + 1 : teachRows.length + i + 1}
-                            </td>
-                            <td className="py-2 px-3 font-semibold">{row.taskName}</td>
-                            <td className="py-2 px-3 text-slate-700">{row.detail || 'Tugas Tambahan'}</td>
-                            <td className="py-2 px-3 text-right font-mono">{row.hours} JP</td>
-                          </tr>
-                        ))}
+                        {extraRows.map((row, i) => {
+                          const cat = resolveExtraTaskCategory(row);
+                          const catMeta = EXTRA_TASK_CATEGORY_META[cat];
+                          return (
+                            <tr key={`e-${i}`}>
+                              <td className="py-2 px-3 font-mono">
+                                {hasBoth ? i + 1 : teachRows.length + i + 1}
+                              </td>
+                              <td className="py-2 px-3">
+                                <span className="font-semibold">{row.taskName}</span>
+                                <span
+                                  className={`ml-1.5 inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold border ${catMeta.badgeClass}`}
+                                >
+                                  {catMeta.shortLabel}
+                                </span>
+                              </td>
+                              <td className="py-2 px-3 text-slate-700">
+                                {row.detail ||
+                                  (cat === 'guru_wali'
+                                    ? 'Dihitung dalam total beban kerja 37 jam 30 menit'
+                                    : 'Tugas Tambahan')}
+                              </td>
+                              <td className="py-2 px-3 text-right font-mono">
+                                {row.hours} JTM{cat === 'guru_wali' ? '*' : ''}
+                              </td>
+                            </tr>
+                          );
+                        })}
 
                         <tr className="bg-slate-100 font-bold">
                           <td className="py-2 px-3" colSpan={2}>
-                            {extraRows.length > 0 ? 'TOTAL BEBAN KERJA' : 'TOTAL BEBAN MENGAJAR'}
+                            {extraRows.length > 0 ? 'TOTAL JTM DIAKUI' : 'TOTAL BEBAN MENGAJAR'}
                           </td>
                           <td className="py-2 px-3 text-indigo-800">
                             {hasBoth
-                              ? `Tatap Muka ${teachJp} JP + Tugas Tambahan ${extraJp} JP`
+                              ? `Tatap Muka ${summary.teachingJtm} JTM + Tugas Tambahan Diakui ${summary.recognizedExtraJtm} JTM${summary.isLainCapped ? ' (plafon tugas lain maks 6 JTM)' : ''}`
                               : docItem.homeroomClass && extraRows.length === 0
                                 ? `Tugas Tambahan: Wali Kelas ${docItem.homeroomClass}`
                                 : extraRows.length > 0
-                                  ? 'Ekuivalensi Tugas Tambahan'
+                                  ? `Ekuivalensi Tugas Tambahan Diakui${summary.isLainCapped ? ' (plafon maks 6 JTM)' : ''}`
                                   : '-'}
                           </td>
-                          <td className="py-2 px-3 text-right font-mono">{grandTotalJp} JP</td>
+                          <td className="py-2 px-3 text-right font-mono">{grandTotalJtm} JTM</td>
                         </tr>
+                        {summary.guruWaliJtm > 0 && (
+                          <tr className="bg-teal-50/70 text-[11px] text-teal-900">
+                            <td className="py-1.5 px-3" colSpan={4}>
+                              *Catatan Guru Wali (+{summary.guruWaliJtm} JTM): dihitung dalam total beban kerja mingguan 37 jam 30 menit sesuai Permendikdasmen No. 11/2025 dan tidak menggantikan jam tatap muka utama.
+                            </td>
+                          </tr>
+                        )}
                       </tbody>
                     </table>
                   </div>
