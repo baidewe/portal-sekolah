@@ -18,6 +18,68 @@ import {
   buildVerifyDocumentUrl,
 } from '../../domains/legal/legalDocumentTypes';
 import { downloadLegalDocumentPdf } from '../../domains/legal/legalDocumentPdf';
+import {
+  buildSkPrincipalTitles,
+  formatSkAboutTitle,
+  parseSkContentBlocks,
+  parseSkLegalBasis,
+  type SkBlock,
+} from '../../domains/legal/skBodyLayout';
+
+function renderSkBlocksHtml(blocks: SkBlock[]) {
+  return blocks.map((blk, idx) => {
+    if (blk.type === 'centered_heading') {
+      return (
+        <div
+          key={idx}
+          className="text-center font-extrabold uppercase tracking-[0.14em] text-slate-900 pt-3 pb-1"
+        >
+          {blk.text}
+        </div>
+      );
+    }
+    if (blk.type === 'section_heading') {
+      return (
+        <div
+          key={idx}
+          className={`font-extrabold uppercase text-slate-900 ${idx > 0 ? 'pt-2.5' : ''} pb-1`}
+        >
+          {blk.label} :
+        </div>
+      );
+    }
+    if (blk.type === 'list_item') {
+      return (
+        <div
+          key={idx}
+          className="grid grid-cols-[24px_1fr] gap-x-1.5 pl-4 pb-1 leading-relaxed text-justify"
+        >
+          <span className={`${blk.boldMarker ? 'font-bold' : 'font-normal'} text-slate-900`}>
+            {blk.marker}
+          </span>
+          <span className="text-slate-800">{blk.text}</span>
+        </div>
+      );
+    }
+    if (blk.type === 'diktum_row') {
+      return (
+        <div
+          key={idx}
+          className="grid grid-cols-[92px_12px_1fr] gap-x-1 pb-1.5 leading-relaxed text-justify"
+        >
+          <span className="font-bold uppercase text-slate-900">{blk.label}</span>
+          <span className="font-bold text-slate-900">:</span>
+          <span className="text-slate-800">{blk.text}</span>
+        </div>
+      );
+    }
+    return (
+      <p key={idx} className="leading-relaxed text-justify text-slate-800 pb-1">
+        {blk.text}
+      </p>
+    );
+  });
+}
 
 interface LegalDocumentPreviewModalProps {
   docItem: TeacherLegalDocument | null;
@@ -168,60 +230,143 @@ export default function LegalDocumentPreviewModal({
                 </div>
               )}
 
-              {/* Heading */}
-              <div className="text-center space-y-1">
-                <div className="text-base font-extrabold uppercase underline underline-offset-4">
-                  {docItem.kind === 'SURAT_TUGAS' ? 'SURAT TUGAS' : 'SURAT KEPUTUSAN KEPALA SEKOLAH'}
-                </div>
-                <div className="text-xs font-mono text-slate-700">Nomor: {docItem.docNumber}</div>
-                <div className="text-sm font-bold uppercase pt-2">TENTANG: {docItem.title}</div>
-              </div>
+              {/* Heading Resmi SK / Surat Tugas (Tata Naskah Dinas) */}
+              {(() => {
+                const isSuratTugas = docItem.kind === 'SURAT_TUGAS';
+                const { upperTitle, preambleLine } = buildSkPrincipalTitles(
+                  letterhead.schoolName,
+                  letterhead.province
+                );
+                const aboutTitle = formatSkAboutTitle(docItem.title, docItem.kind);
+                const parsedBasis = docItem.legalBasis
+                  ? parseSkLegalBasis(docItem.legalBasis)
+                  : null;
+                const parsedContent = docItem.contentText
+                  ? parseSkContentBlocks(docItem.contentText)
+                  : [];
+                const alreadyHasMemutuskan =
+                  Boolean(parsedBasis?.blocks.some((b) => b.type === 'centered_heading')) ||
+                  parsedContent.some((b) => b.type === 'centered_heading');
 
-              {/* Dasar Hukum */}
-              {docItem.legalBasis && (
-                <div className="text-xs leading-relaxed text-slate-800">
-                  <strong className="block mb-1">Dasar / Pertimbangan:</strong>
-                  <p className="whitespace-pre-line">{docItem.legalBasis}</p>
-                </div>
-              )}
+                return (
+                  <>
+                    <div className="text-center space-y-0.5 text-slate-900">
+                      {isSuratTugas ? (
+                        <>
+                          <div className="text-[15px] font-extrabold uppercase underline underline-offset-4">
+                            SURAT TUGAS
+                          </div>
+                          <div className="text-xs font-bold pt-0.5">
+                            Nomor : {docItem.docNumber}
+                          </div>
+                          {aboutTitle && (
+                            <div className="text-xs font-bold uppercase pt-2.5">{aboutTitle}</div>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <div className="text-[15px] font-extrabold uppercase tracking-wide">
+                            SURAT KEPUTUSAN
+                          </div>
+                          <div className="text-[14px] font-extrabold uppercase">
+                            {upperTitle}
+                          </div>
+                          <div className="text-xs font-bold pt-0.5">
+                            NOMOR : {docItem.docNumber}
+                          </div>
+                          <div className="text-xs font-bold pt-3 pb-1">Tentang</div>
+                          <div className="text-[13px] font-extrabold uppercase leading-snug max-w-[600px] mx-auto">
+                            {aboutTitle}
+                          </div>
+                        </>
+                      )}
+                    </div>
 
-              {/* Identitas Penerima */}
-              <div className="text-xs space-y-2">
-                <p>Kepala Sekolah dengan ini menetapkan / menugaskan kepada:</p>
-                <div className="grid grid-cols-[130px_1fr] gap-y-1 pl-3">
-                  <span className="font-semibold text-slate-600">Nama Lengkap</span>
-                  <span className="font-bold">: {docItem.recipientName}</span>
-                  {docItem.recipientNip && (
-                    <>
-                      <span className="font-semibold text-slate-600">NIP / NUPTK</span>
-                      <span className="font-mono">: {docItem.recipientNip}</span>
-                    </>
-                  )}
-                  {docItem.academicYear && (
-                    <>
-                      <span className="font-semibold text-slate-600">Periode Akademik</span>
-                      <span>: TA {docItem.academicYear}{docItem.semester ? ` • Semester ${docItem.semester}` : ''}</span>
-                    </>
-                  )}
-                  {docItem.taskPeriod && (
-                    <>
-                      <span className="font-semibold text-slate-600">Waktu Pelaksanaan</span>
-                      <span>: {docItem.taskPeriod}</span>
-                    </>
-                  )}
-                  {docItem.taskLocation && (
-                    <>
-                      <span className="font-semibold text-slate-600">Tempat / Lokasi</span>
-                      <span>: {docItem.taskLocation}</span>
-                    </>
-                  )}
-                </div>
-              </div>
+                    {/* Kalimat Pembuka Konsiderans */}
+                    {!isSuratTugas && (
+                      <div className="text-xs text-slate-900 pt-1">{preambleLine}</div>
+                    )}
 
-              {/* Isi Keputusan */}
-              {docItem.contentText && (
-                <p className="text-xs leading-relaxed text-slate-800 whitespace-pre-line">{docItem.contentText}</p>
-              )}
+                    {/* Konsiderans / Dasar Hukum (Hanging Indent Rapi) */}
+                    {parsedBasis && parsedBasis.blocks.length > 0 && (
+                      <div className="text-xs text-slate-800 space-y-0.5">
+                        {!parsedBasis.hasExplicitSections && (
+                          <div className="font-extrabold uppercase text-slate-900 pb-1">
+                            {isSuratTugas ? 'DASAR :' : 'MENIMBANG / DASAR :'}
+                          </div>
+                        )}
+                        {renderSkBlocksHtml(parsedBasis.blocks)}
+                      </div>
+                    )}
+
+                    {/* Blok MEMUTUSKAN / MENETAPKAN */}
+                    {!isSuratTugas && !alreadyHasMemutuskan && (
+                      <div className="pt-1 space-y-1">
+                        <div className="text-center text-xs font-extrabold uppercase tracking-[0.16em] text-slate-900">
+                          MEMUTUSKAN
+                        </div>
+                        <div className="text-xs font-extrabold uppercase text-slate-900">
+                          MENETAPKAN :
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Identitas Penerima (Titik Dua Lurus Vertikal) */}
+                    <div className="text-xs space-y-2">
+                      <p className="text-slate-800">
+                        {isSuratTugas
+                          ? 'Kepala Sekolah dengan ini menugaskan kepada:'
+                          : 'Keputusan Kepala Sekolah tentang penugasan kepada:'}
+                      </p>
+                      <div className="space-y-1 pl-4">
+                        <div className="grid grid-cols-[132px_12px_1fr]">
+                          <span className="font-semibold text-slate-700">Nama Lengkap</span>
+                          <span className="text-slate-700">:</span>
+                          <span className="font-bold text-slate-900">{docItem.recipientName}</span>
+                        </div>
+                        {docItem.recipientNip && (
+                          <div className="grid grid-cols-[132px_12px_1fr]">
+                            <span className="font-semibold text-slate-700">NIP / NUPTK</span>
+                            <span className="text-slate-700">:</span>
+                            <span className="font-mono text-slate-900">{docItem.recipientNip}</span>
+                          </div>
+                        )}
+                        {docItem.academicYear && (
+                          <div className="grid grid-cols-[132px_12px_1fr]">
+                            <span className="font-semibold text-slate-700">Periode Akademik</span>
+                            <span className="text-slate-700">:</span>
+                            <span className="text-slate-900">
+                              Tahun Pelajaran {docItem.academicYear}
+                              {docItem.semester ? ` • Semester ${docItem.semester}` : ''}
+                            </span>
+                          </div>
+                        )}
+                        {docItem.taskPeriod && (
+                          <div className="grid grid-cols-[132px_12px_1fr]">
+                            <span className="font-semibold text-slate-700">Waktu Pelaksanaan</span>
+                            <span className="text-slate-700">:</span>
+                            <span className="text-slate-900">{docItem.taskPeriod}</span>
+                          </div>
+                        )}
+                        {docItem.taskLocation && (
+                          <div className="grid grid-cols-[132px_12px_1fr]">
+                            <span className="font-semibold text-slate-700">Tempat / Lokasi</span>
+                            <span className="text-slate-700">:</span>
+                            <span className="text-slate-900">{docItem.taskLocation}</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Isi Keputusan / Diktum */}
+                    {parsedContent.length > 0 && (
+                      <div className="text-xs text-slate-800 space-y-0.5">
+                        {renderSkBlocksHtml(parsedContent)}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
 
               {/* Tabel Beban Mengajar (jika SK Mengajar) */}
               {Array.isArray(docItem.teachingAssignments) && docItem.teachingAssignments.length > 0 && (

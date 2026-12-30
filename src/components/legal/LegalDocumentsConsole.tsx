@@ -135,7 +135,16 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
   const [bulkStartSeq, setBulkStartSeq] = useState(1);
   const [bulkIssuedDate, setBulkIssuedDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [bulkLegalBasis, setBulkLegalBasis] = useState(
-    '1. Permendikdasmen No. 13 Tahun 2025 tentang Perubahan Kurikulum.\n2. Hasil Rapat Dewan Guru & Penetapan Beban Mengajar Kurikulum.'
+    'Menimbang:\n' +
+      'a. bahwa untuk kelancaran proses pembelajaran dan penyelenggaraan pendidikan pada satuan pendidikan, perlu ditetapkan pembagian beban kerja guru yang terdiri dari tugas tatap muka pembelajaran dan tugas tambahan;\n' +
+      'b. bahwa pembagian tugas disusun dengan memperhatikan kebutuhan peserta didik, kompetensi guru, dan pemenuhan beban kerja sesuai ketentuan yang berlaku;\n' +
+      'c. bahwa berdasarkan pertimbangan sebagaimana dimaksud pada huruf a dan huruf b, perlu menetapkan Keputusan Kepala Sekolah.\n\n' +
+      'Mengingat:\n' +
+      '1. Undang-Undang Nomor 20 Tahun 2003 tentang Sistem Pendidikan Nasional;\n' +
+      '2. Undang-Undang Nomor 14 Tahun 2005 tentang Guru dan Dosen;\n' +
+      '3. Peraturan Menteri Pendidikan Dasar dan Menengah Nomor 11 Tahun 2025 tentang Pemenuhan Beban Kerja Guru;\n' +
+      '4. Peraturan Menteri Pendidikan Dasar dan Menengah Nomor 13 Tahun 2025 tentang Perubahan Kurikulum;\n' +
+      '5. Hasil Rapat Dewan Guru dan Penetapan Beban Mengajar Kurikulum.'
   );
   const [generatingBulk, setGeneratingBulk] = useState(false);
 
@@ -1085,10 +1094,10 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
           <div className="text-xs">
             <label className="block font-semibold text-slate-700 mb-1">Dasar Hukum / Menimbang (Tercetak pada SK)</label>
             <textarea
-              rows={2}
+              rows={7}
               value={bulkLegalBasis}
               onChange={(e) => setBulkLegalBasis(e.target.value)}
-              className="w-full border border-slate-300 rounded-lg px-3 py-2"
+              className="w-full border border-slate-300 rounded-lg px-3 py-2 leading-relaxed"
             />
           </div>
 
