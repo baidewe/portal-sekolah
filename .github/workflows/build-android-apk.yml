@@ -1,16 +1,29 @@
-name: Build EduOS Universal Android APK
+name: Build EduOS Android APKs (Universal & Dipowagir)
 
 on:
   workflow_dispatch:
     inputs:
+      build_target:
+        description: "Pilih varian APK yang ingin dibuild"
+        required: true
+        type: choice
+        default: "all"
+        options:
+          - all
+          - dipowagir
+          - universal
       default_school_url:
-        description: "Opsional: URL portal default (kosongkan untuk APK Universal agar user memilih sekolah sendiri, atau isi mis. https://dipowagir.sch.id)"
+        description: "Opsional (Universal): URL portal default (kosongkan agar user pilih sekolah sendiri)"
         required: false
         default: ""
       app_display_name:
-        description: "Nama tampilan aplikasi di layar HP Android"
+        description: "Nama tampilan APK Universal di layar HP"
         required: false
         default: "EduOS Sekolah"
+      dipowagir_app_name:
+        description: "Nama tampilan APK khusus Dipowagir di layar HP"
+        required: false
+        default: "EduOS"
   push:
     branches:
       - main
@@ -49,46 +62,92 @@ jobs:
             echo "No release keystore secret configured; signing with standard debug key for direct sideload testing."
           fi
 
-      - name: Decode optional Firebase google-services.json (for FCM Push Notifications)
+      - name: Decode optional Firebase google-services.json (stashed for per-flavor check)
         env:
           GOOGLE_SERVICES_SECRET: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
         run: |
           if [ -n "$GOOGLE_SERVICES_SECRET" ]; then
             if echo "$GOOGLE_SERVICES_SECRET" | grep -q '"project_info"'; then
-              printf '%s' "$GOOGLE_SERVICES_SECRET" > android/app/google-services.json
+              printf '%s' "$GOOGLE_SERVICES_SECRET" > android/google-services.stash.json
             else
-              printf '%s' "$GOOGLE_SERVICES_SECRET" | base64 --decode > android/app/google-services.json
+              printf '%s' "$GOOGLE_SERVICES_SECRET" | base64 --decode > android/google-services.stash.json
             fi
-            echo "Firebase google-services.json configured for FCM Push Notifications."
+            echo "Decoded Firebase google-services.json stash."
           else
-            echo "ANDROID_GOOGLE_SERVICES_JSON secret not set; building APK with in-app notification fallback."
+            echo "ANDROID_GOOGLE_SERVICES_JSON secret not set; building APKs with in-app notification fallback."
           fi
 
-      - name: Build Android APK
+      - name: Build Universal APK (id.eduos.portal)
+        if: ${{ github.event.inputs.build_target == '' || github.event.inputs.build_target == 'all' || github.event.inputs.build_target == 'universal' }}
         working-directory: android
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          rm -f app/google-services.json
+          if [ -f google-services.stash.json ] && grep -q '"id.eduos.portal"' google-services.stash.json; then
+            cp google-services.stash.json app/google-services.json
+            echo "FCM enabled for universal (id.eduos.portal)."
+          fi
+
           DEFAULT_URL="${{ github.event.inputs.default_school_url }}"
           APP_NAME="${{ github.event.inputs.app_display_name }}"
           if [ -z "$APP_NAME" ]; then APP_NAME="EduOS Sekolah"; fi
 
-          gradle testDebugUnitTest --no-daemon
+          gradle testUniversalDebugUnitTest --no-daemon
 
-          gradle assembleRelease \
+          gradle assembleUniversalRelease \
             -PdefaultSchoolUrl="$DEFAULT_URL" \
             -PappDisplayName="$APP_NAME" \
             --no-daemon
 
-          mkdir -p ../apk-output
-          cp app/build/outputs/apk/release/app-release.apk ../apk-output/EduOS-Sekolah-Android.apk
-          ls -lh ../apk-output/EduOS-Sekolah-Android.apk
+          mkdir -p ../apk-output/universal
+          cp app/build/outputs/apk/universal/release/app-universal-release.apk ../apk-output/universal/EduOS-Sekolah-Android.apk
+          ls -lh ../apk-output/universal/EduOS-Sekolah-Android.apk
 
-      - name: Upload Downloadable APK Artifact
+      - name: Build Dipowagir Branded APK (id.eduos.portal.dipowagir)
+        if: ${{ github.event.inputs.build_target == '' || github.event.inputs.build_target == 'all' || github.event.inputs.build_target == 'dipowagir' }}
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          rm -f app/google-services.json
+          if [ -f google-services.stash.json ] && grep -q '"id.eduos.portal.dipowagir"' google-services.stash.json; then
+            cp google-services.stash.json app/google-services.json
+            echo "FCM enabled for dipowagir (id.eduos.portal.dipowagir)."
+          else
+            echo "Note: id.eduos.portal.dipowagir not yet in google-services.json; building Dipowagir APK cleanly without blocking."
+          fi
+
+          DIPOWAGIR_NAME="${{ github.event.inputs.dipowagir_app_name }}"
+          if [ -z "$DIPOWAGIR_NAME" ]; then DIPOWAGIR_NAME="EduOS"; fi
+
+          gradle testDipowagirDebugUnitTest --no-daemon
+
+          gradle assembleDipowagirRelease \
+            -PdipowagirSchoolUrl="https://dipowagir.sch.id" \
+            -PdipowagirAppName="$DIPOWAGIR_NAME" \
+            --no-daemon
+
+          mkdir -p ../apk-output/dipowagir
+          cp app/build/outputs/apk/dipowagir/release/app-dipowagir-release.apk ../apk-output/dipowagir/EduOS-Dipowagir-Android.apk
+          ls -lh ../apk-output/dipowagir/EduOS-Dipowagir-Android.apk
+
+      - name: Upload Universal APK Artifact
+        if: ${{ github.event.inputs.build_target == '' || github.event.inputs.build_target == 'all' || github.event.inputs.build_target == 'universal' }}
         uses: actions/upload-artifact@v4
         with:
           name: EduOS-Sekolah-Android-APK
-          path: apk-output/EduOS-Sekolah-Android.apk
+          path: apk-output/universal/EduOS-Sekolah-Android.apk
+          retention-days: 30
+
+      - name: Upload Dipowagir APK Artifact
+        if: ${{ github.event.inputs.build_target == '' || github.event.inputs.build_target == 'all' || github.event.inputs.build_target == 'dipowagir' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: EduOS-Dipowagir-Android-APK
+          path: apk-output/dipowagir/EduOS-Dipowagir-Android.apk
           retention-days: 30
