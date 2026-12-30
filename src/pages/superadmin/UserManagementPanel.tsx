@@ -11,7 +11,10 @@ import {
   X,
   KeyRound,
   GraduationCap,
+  Trash2,
+  Lock,
 } from 'lucide-react';
+import type { ZeroHistoryDeleteEvaluation } from '../../domains/admin/zeroHistoryUserDeleteUtils';
 import { collection, getDocs, query, orderBy, addDoc, where } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { useAuth, UserProfile, UserRole } from '../../contexts/AuthContext';
@@ -116,6 +119,14 @@ export default function UserManagementPanel() {
   const [resetMustChange, setResetMustChange] = useState(false);
   const [savingPassword, setSavingPassword] = useState(false);
   const [passwordMsg, setPasswordMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Zero-History Clean User Delete state (strictly NO force-delete)
+  const [checkingDelete, setCheckingDelete] = useState(false);
+  const [deleteEligibility, setDeleteEligibility] = useState<ZeroHistoryDeleteEvaluation | null>(null);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deletingUser, setDeletingUser] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
@@ -231,7 +242,97 @@ export default function UserManagementPanel() {
     setResetPasswordVal('');
     setResetMustChange(false);
     setPasswordMsg(null);
+    setCheckingDelete(false);
+    setDeleteEligibility(null);
+    setDeleteConfirmText('');
+    setDeleteReason('');
+    setDeletingUser(false);
+    setDeleteError(null);
     setIsManagingRoles(true);
+  };
+
+  const handleCheckDeleteEligibility = async () => {
+    if (!selectedUser) return;
+    setCheckingDelete(true);
+    setDeleteError(null);
+    setDeleteEligibility(null);
+    setDeleteConfirmText('');
+    try {
+      const qs = new URLSearchParams({
+        targetUid: selectedUser.uid,
+        ...(activeTenant?.id ? { tenantId: activeTenant.id } : {}),
+      });
+      const res = await fetch(`/api/auth/admin/delete-user-eligibility?${qs.toString()}`, {
+        credentials: 'include',
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        setDeleteError(json?.error || 'Gagal memeriksa kelayakan hapus akun.');
+      } else {
+        setDeleteEligibility({
+          eligible: Boolean(json.eligible),
+          code: json.code,
+          reason: String(json.reason || ''),
+          blockingTraces: Array.isArray(json.blockingTraces) ? json.blockingTraces : [],
+          totalBlockingRecords: Number(json.totalBlockingRecords || 0),
+        });
+      }
+    } catch {
+      setDeleteError('Gagal terhubung ke server untuk memeriksa jejak data akun.');
+    } finally {
+      setCheckingDelete(false);
+    }
+  };
+
+  const handleDeleteCleanUser = async () => {
+    if (!selectedUser || !deleteEligibility?.eligible) return;
+    if (deleteConfirmText.trim().toUpperCase() !== 'HAPUS') {
+      setDeleteError('Ketik kata HAPUS pada kotak konfirmasi untuk melanjutkan.');
+      return;
+    }
+    setDeletingUser(true);
+    setDeleteError(null);
+    try {
+      const res = await fetch('/api/auth/admin/delete-user', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          targetUid: selectedUser.uid,
+          tenantId: activeTenant?.id,
+          confirmText: deleteConfirmText.trim(),
+          reason: deleteReason.trim(),
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        setDeleteError(json?.error || 'Gagal menghapus akun.');
+        if (Array.isArray(json?.blockingTraces) && json.blockingTraces.length > 0) {
+          setDeleteEligibility({
+            eligible: false,
+            code: json.code || 'HAS_OPERATIONAL_HISTORY',
+            reason: json.error || 'Akun memiliki jejak data operasional.',
+            blockingTraces: json.blockingTraces,
+            totalBlockingRecords: json.blockingTraces.reduce(
+              (s: number, t: any) => s + Number(t?.count || 0),
+              0
+            ),
+          });
+        }
+        return;
+      }
+
+      setActionSuccess(
+        json.message || `Akun bersih ${selectedUser.name || selectedUser.email} berhasil dihapus permanen.`
+      );
+      setIsManagingRoles(false);
+      setSelectedUser(null);
+      await fetchUsers();
+    } catch {
+      setDeleteError('Gagal terhubung ke server saat menghapus akun.');
+    } finally {
+      setDeletingUser(false);
+    }
   };
 
   const handleAdminResetPassword = async () => {
@@ -930,6 +1031,106 @@ export default function UserManagementPanel() {
                           {passwordMsg.text}
                         </p>
                       )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* 5. HAPUS PERMANEN KHUSUS AKUN BERSIH (ZERO-HISTORY ONLY — NO FORCE DELETE) */}
+              {!isVirtualMode && selectedUser.uid !== currentUser?.uid && (
+                <div className="space-y-2.5 pt-3 border-t border-gray-100">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-xs font-bold text-gray-700 uppercase tracking-wider flex items-center gap-1.5">
+                      <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                      5. Hapus Permanen Khusus Akun Bersih
+                    </label>
+                    <button
+                      type="button"
+                      disabled={checkingDelete || deletingUser}
+                      onClick={handleCheckDeleteEligibility}
+                      className="px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold transition-colors disabled:opacity-50"
+                    >
+                      {checkingDelete
+                        ? 'Memeriksa jejak data...'
+                        : deleteEligibility
+                          ? 'Periksa Ulang Jejak Data'
+                          : 'Cek Kelayakan Hapus Akun Bersih'}
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-gray-500">
+                    Khusus membersihkan <strong>akun kembar atau salah pendaftaran awal</strong> dengan <strong>0 jejak data</strong> (jadwal, absensi, nilai, SPP, SK, RPP/Prota, LMS, maupun CBT). Akun yang sudah beraktivitas otomatis terkunci demi keutuhan arsip sekolah.
+                  </p>
+
+                  {deleteError && (
+                    <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800 flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                      <span>{deleteError}</span>
+                    </div>
+                  )}
+
+                  {deleteEligibility && !deleteEligibility.eligible && (
+                    <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                      <div className="flex items-start gap-2 text-xs font-semibold text-slate-800">
+                        <Lock className="w-4 h-4 shrink-0 mt-0.5 text-slate-500" />
+                        <span>Hapus Permanen Terkunci</span>
+                      </div>
+                      <p className="text-xs text-slate-600 leading-relaxed">{deleteEligibility.reason}</p>
+                      {deleteEligibility.blockingTraces.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {deleteEligibility.blockingTraces.map((tr) => (
+                            <span
+                              key={tr.key}
+                              className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200"
+                            >
+                              {tr.label}: {tr.count}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {deleteEligibility && deleteEligibility.eligible && (
+                    <div className="p-4 rounded-xl bg-rose-50/70 border border-rose-200 space-y-3">
+                      <div className="flex items-start gap-2 text-xs text-rose-900">
+                        <CheckCircle className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+                        <div>
+                          <div className="font-bold text-rose-950">Akun Bersih Terverifikasi (0 Jejak Data)</div>
+                          <p className="text-[11px] text-rose-800 mt-0.5">
+                            Penghapusan ini akan membersihkan profil pengguna, keanggotaan sekolah, dan kredensial login (email/Google/NISN) secara permanen serta dicatat di Log Sistem. Tindakan ini tidak dapat dibatalkan.
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        <input
+                          type="text"
+                          value={deleteReason}
+                          onChange={(e) => setDeleteReason(e.target.value)}
+                          placeholder="Alasan hapus (misal: Akun kembar / salah ketik email)"
+                          className="w-full px-3 py-2 text-xs rounded-lg border border-rose-200 bg-white focus:outline-none focus:ring-2 focus:ring-rose-400"
+                        />
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            type="text"
+                            value={deleteConfirmText}
+                            onChange={(e) => setDeleteConfirmText(e.target.value)}
+                            placeholder="Ketik HAPUS untuk konfirmasi"
+                            className="flex-1 px-3 py-2 text-xs font-mono rounded-lg border border-rose-300 bg-white focus:outline-none focus:ring-2 focus:ring-rose-400"
+                          />
+                          <button
+                            type="button"
+                            disabled={
+                              deletingUser || deleteConfirmText.trim().toUpperCase() !== 'HAPUS'
+                            }
+                            onClick={handleDeleteCleanUser}
+                            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold whitespace-nowrap transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            {deletingUser ? 'Menghapus...' : 'Hapus Permanen Akun'}
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   )}
                 </div>

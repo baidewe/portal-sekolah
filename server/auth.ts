@@ -4,6 +4,11 @@ import jwt from 'jsonwebtoken';
 import { OAuth2Client } from 'google-auth-library';
 import { RowDataPacket } from 'mysql2';
 import { getDbPool } from './db';
+import {
+  detectDocumentOperationalTraces,
+  evaluateZeroHistoryDeleteEligibility,
+  type OperationalTraceItem,
+} from '../src/domains/admin/zeroHistoryUserDeleteUtils';
 
 export interface SessionUser {
   uid: string;
@@ -857,6 +862,338 @@ export function createAuthRouter(): Router {
     } catch (err) {
       console.error('[auth/admin/set-user-password] Error:', err);
       return res.status(500).json({ success: false, error: 'Gagal mengatur password pengguna.' });
+    }
+  });
+
+  // Shared server-side Zero-History Delete inspector (never trusts client state, zero force-delete bypass)
+  const OPERATIONAL_TRACE_COLLECTIONS = [
+    'schedules',
+    'curriculum_data',
+    'attendance_logs',
+    'prota_promes',
+    'teacher_documents',
+    'academic_assessments',
+    'academic_grades',
+    'payments',
+    'teacher_legal_docs',
+    'supervisions',
+    'supervision_sessions',
+    'supervision_follow_ups',
+    'student_cases',
+    'student_consultations',
+    'lesson_reflections',
+    'parent_student_links',
+    'teacher_absences',
+    'piket_logs',
+    'admission_registrations',
+  ] as const;
+
+  async function inspectZeroHistoryDeleteForUser(
+    session: SessionUser,
+    targetUid: string,
+    requestedTenantId?: string
+  ) {
+    const pool = getDbPool();
+    const caller = await resolveCallerRolesAndTenants(session);
+    const targetUser = await loadUserProfileDoc(targetUid);
+    const targetEmailLower = String(targetUser?.email || '').trim().toLowerCase();
+
+    const scopedTenantId =
+      String(requestedTenantId || '').trim() ||
+      String(targetUser?.tenantId || '').trim() ||
+      Array.from(caller.tenantIds)[0] ||
+      'default';
+
+    // Load memberships & users for admin-count and multi-tenant safety checks
+    const [[memRows], [userRows]] = await Promise.all([
+      pool.query<RowDataPacket[]>(
+        `SELECT doc_id, data FROM app_documents WHERE collection_path = 'tenant_memberships'`
+      ),
+      pool.query<RowDataPacket[]>(
+        `SELECT doc_id, data FROM app_documents WHERE collection_path = 'users'`
+      ),
+    ]);
+
+    const targetMembershipTenantIds: string[] = [];
+    const targetMembershipDocIds: string[] = [];
+    for (const r of memRows) {
+      try {
+        const m = JSON.parse(r.data);
+        const matchesUser =
+          String(m?.userId || '') === targetUid ||
+          (targetEmailLower && String(m?.email || '').trim().toLowerCase() === targetEmailLower);
+        if (!matchesUser) continue;
+        targetMembershipDocIds.push(String(r.doc_id));
+        const st = String(m?.status || 'ACTIVE').toUpperCase();
+        if (st !== 'SUSPENDED' && st !== 'DISABLED' && st !== 'REVOKED' && m?.tenantId) {
+          targetMembershipTenantIds.push(String(m.tenantId));
+        }
+      } catch {
+        // ignore malformed membership
+      }
+    }
+
+    let otherActiveSchoolAdminsCount = 0;
+    for (const r of userRows) {
+      if (String(r.doc_id) === targetUid) continue;
+      try {
+        const u = JSON.parse(r.data);
+        const st = String(u?.status || 'active').toLowerCase();
+        if (st === 'suspended' || st === 'disabled') continue;
+        const uTenant = String(u?.tenantId || '');
+        if (scopedTenantId && scopedTenantId !== 'default' && uTenant && uTenant !== 'default' && uTenant !== scopedTenantId) {
+          continue;
+        }
+        const roles = [
+          String(u?.role || ''),
+          ...(Array.isArray(u?.additionalRoles) ? u.additionalRoles.map(String) : []),
+        ].map((x) => x.trim().toLowerCase());
+        if (roles.includes('super_admin') || roles.includes('school_admin')) {
+          otherActiveSchoolAdminsCount += 1;
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    // 1. Scan operational `app_documents` collections
+    const placeholders = OPERATIONAL_TRACE_COLLECTIONS.map(() => '?').join(', ');
+    const [opRows] = await pool.query<RowDataPacket[]>(
+      `SELECT collection_path, data FROM app_documents WHERE collection_path IN (${placeholders})`,
+      [...OPERATIONAL_TRACE_COLLECTIONS]
+    );
+    const docsByCollection: Record<string, Array<Record<string, any>>> = {};
+    for (const col of OPERATIONAL_TRACE_COLLECTIONS) docsByCollection[col] = [];
+    for (const r of opRows) {
+      const col = String(r.collection_path || '');
+      try {
+        const parsed = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+        if (parsed && typeof parsed === 'object') {
+          if (!docsByCollection[col]) docsByCollection[col] = [];
+          docsByCollection[col].push(parsed);
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    const traces: OperationalTraceItem[] = detectDocumentOperationalTraces(targetUid, docsByCollection);
+
+    // 2. Scan operational relational MySQL tables (LMS, Books, Points, CBT, Legal Vault)
+    const safeCount = async (sql: string, params: any[]): Promise<number> => {
+      try {
+        const [rows] = await pool.query<RowDataPacket[]>(sql, params);
+        return Number(rows[0]?.cnt || 0);
+      } catch {
+        return 0;
+      }
+    };
+
+    const [lmsCount, bookCount, pointCount, cbtCount, vaultCount] = await Promise.all([
+      Promise.all([
+        safeCount(`SELECT COUNT(*) AS cnt FROM lms_rooms WHERE teacher_id = ?`, [targetUid]),
+        safeCount(`SELECT COUNT(*) AS cnt FROM lms_materials WHERE teacher_id = ?`, [targetUid]),
+        safeCount(`SELECT COUNT(*) AS cnt FROM lms_assignments WHERE teacher_id = ?`, [targetUid]),
+        safeCount(`SELECT COUNT(*) AS cnt FROM lms_submissions WHERE student_id = ?`, [targetUid]),
+      ]).then((arr) => arr.reduce((a, b) => a + b, 0)),
+      Promise.all([
+        safeCount(`SELECT COUNT(*) AS cnt FROM lms_books WHERE teacher_id = ?`, [targetUid]),
+        safeCount(`SELECT COUNT(*) AS cnt FROM lms_book_entitlements WHERE user_id = ?`, [targetUid]),
+      ]).then((arr) => arr.reduce((a, b) => a + b, 0)),
+      safeCount(
+        `SELECT COUNT(*) AS cnt FROM student_point_logs WHERE student_uid = ? OR actor_uid = ?`,
+        [targetUid, targetUid]
+      ),
+      Promise.all([
+        safeCount(`SELECT COUNT(*) AS cnt FROM cbt_question_bank WHERE created_by = ?`, [targetUid]),
+        safeCount(`SELECT COUNT(*) AS cnt FROM cbt_attempts WHERE student_uid = ?`, [targetUid]),
+        safeCount(`SELECT COUNT(*) AS cnt FROM cbt_participant_credentials WHERE student_uid = ?`, [targetUid]),
+        safeCount(
+          `SELECT COUNT(*) AS cnt FROM cbt_exam_sessions WHERE supervisor_uid = ? OR created_by = ?`,
+          [targetUid, targetUid]
+        ),
+      ]).then((arr) => arr.reduce((a, b) => a + b, 0)),
+      safeCount(`SELECT COUNT(*) AS cnt FROM school_legal_vault_docs WHERE uploaded_by_uid = ?`, [
+        targetUid,
+      ]),
+    ]);
+
+    if (lmsCount > 0) traces.push({ key: 'lms_activity', label: 'Kelas Digital (LMS)', count: lmsCount });
+    if (bookCount > 0) traces.push({ key: 'lms_books', label: 'Buku Interaktif & Lisensi', count: bookCount });
+    if (pointCount > 0) traces.push({ key: 'discipline_points', label: 'Poin Kedisiplinan', count: pointCount });
+    if (cbtCount > 0) traces.push({ key: 'cbt_activity', label: 'Data Ujian CBT', count: cbtCount });
+    if (vaultCount > 0) traces.push({ key: 'legal_vault', label: 'Brankas Legal Sekolah', count: vaultCount });
+
+    const evaluation = evaluateZeroHistoryDeleteEligibility({
+      actorUid: session.uid,
+      actorRoles: caller.roles,
+      actorTenantIds: caller.tenantIds,
+      targetTenantId: scopedTenantId,
+      targetUid,
+      targetUser,
+      targetMembershipTenantIds,
+      otherActiveSchoolAdminsCount,
+      operationalTraces: traces,
+    });
+
+    return {
+      caller,
+      targetUser,
+      scopedTenantId,
+      targetMembershipDocIds,
+      evaluation,
+    };
+  }
+
+  // ADMIN SEKOLAH: Check whether a user account is clean (0 operational history) and eligible for permanent delete
+  router.get('/admin/delete-user-eligibility', async (req: Request, res: Response) => {
+    try {
+      const session = getSessionUser(req);
+      if (!session) return res.status(401).json({ success: false, error: 'Autentikasi diperlukan.' });
+
+      const targetUid = String(req.query.targetUid || '').trim();
+      const tenantId = String(req.query.tenantId || '').trim();
+      if (!targetUid) {
+        return res.status(400).json({ success: false, error: 'Parameter targetUid wajib diisi.' });
+      }
+
+      const inspected = await inspectZeroHistoryDeleteForUser(session, targetUid, tenantId);
+      if (inspected.evaluation.code === 'CALLER_FORBIDDEN' || inspected.evaluation.code === 'CROSS_TENANT_FORBIDDEN') {
+        return res.status(403).json({
+          success: false,
+          code: inspected.evaluation.code,
+          error: inspected.evaluation.reason,
+        });
+      }
+
+      return res.json({
+        success: true,
+        ...inspected.evaluation,
+      });
+    } catch (err) {
+      console.error('[auth/admin/delete-user-eligibility] Error:', err);
+      return res.status(500).json({ success: false, error: 'Gagal memeriksa kelayakan hapus akun.' });
+    }
+  });
+
+  // ADMIN SEKOLAH: Atomic permanent delete strictly for clean (Zero-History) duplicate/onboarding accounts
+  router.delete('/admin/delete-user', async (req: Request, res: Response) => {
+    try {
+      const session = getSessionUser(req);
+      if (!session) return res.status(401).json({ success: false, error: 'Autentikasi diperlukan.' });
+
+      const { targetUid, tenantId, confirmText, reason } = req.body || {};
+      const cleanUid = String(targetUid || '').trim();
+      if (!cleanUid) {
+        return res.status(400).json({ success: false, error: 'Target pengguna wajib diisi.' });
+      }
+      if (String(confirmText || '').trim().toUpperCase() !== 'HAPUS') {
+        return res.status(400).json({
+          success: false,
+          error: 'Konfirmasi tidak valid. Ketik HAPUS untuk melanjutkan penghapusan akun bersih.',
+        });
+      }
+
+      const inspected = await inspectZeroHistoryDeleteForUser(session, cleanUid, String(tenantId || ''));
+      const ev = inspected.evaluation;
+      if (!ev.eligible) {
+        const status =
+          ev.code === 'CALLER_FORBIDDEN' || ev.code === 'CROSS_TENANT_FORBIDDEN'
+            ? 403
+            : ev.code === 'TARGET_NOT_FOUND'
+              ? 404
+              : 409;
+        return res.status(status).json({
+          success: false,
+          code: ev.code,
+          error: ev.reason,
+          blockingTraces: ev.blockingTraces,
+        });
+      }
+
+      const pool = getDbPool();
+      const conn = await pool.getConnection();
+      const now = Date.now();
+      const deletedName = String(inspected.targetUser?.name || inspected.targetUser?.displayName || inspected.targetUser?.email || cleanUid);
+      const deletedEmail = String(inspected.targetUser?.email || '');
+      const deletedRole = String(inspected.targetUser?.role || '');
+      const cleanReason = String(reason || '').trim().slice(0, 300) || 'Akun duplikat / salah pendaftaran awal (0 jejak data)';
+
+      try {
+        await conn.beginTransaction();
+
+        // 1. Delete user profile document
+        await conn.query(
+          `DELETE FROM app_documents WHERE collection_path = 'users' AND doc_id = ?`,
+          [cleanUid]
+        );
+
+        // 2. Delete tenant membership documents for this user
+        for (const memDocId of inspected.targetMembershipDocIds) {
+          await conn.query(
+            `DELETE FROM app_documents WHERE collection_path = 'tenant_memberships' AND doc_id = ?`,
+            [memDocId]
+          );
+        }
+
+        // 3. Delete login credentials from `auth_users` so email / Google sub / NISN is completely freed
+        await conn.query(`DELETE FROM auth_users WHERE uid = ?`, [cleanUid]);
+
+        // 4. Clean personal auxiliary tables (non-academic preferences/tokens)
+        const cleanupStatements: Array<[string, any[]]> = [
+          [`DELETE FROM user_device_tokens WHERE user_uid = ?`, [cleanUid]],
+          [`DELETE FROM user_notifications WHERE user_uid = ?`, [cleanUid]],
+          [`DELETE FROM user_notification_prefs WHERE user_uid = ?`, [cleanUid]],
+          [`DELETE FROM user_ai_integrations WHERE user_uid = ?`, [cleanUid]],
+        ];
+        for (const [sql, params] of cleanupStatements) {
+          try {
+            await conn.query(sql, params);
+          } catch {
+            // table may not exist in minimal environments
+          }
+        }
+
+        // 5. Record immutable audit trail in `audit_logs`
+        const auditId = `audit_deluser_${now}_${crypto.randomBytes(3).toString('hex')}`;
+        const auditPayload = {
+          id: auditId,
+          tenantId: inspected.scopedTenantId,
+          action: 'DELETE_CLEAN_USER',
+          category: 'USER_MANAGEMENT',
+          actorUid: session.uid,
+          actorEmail: session.email,
+          actorName: session.displayName || session.email,
+          targetUid: cleanUid,
+          targetEmail: deletedEmail,
+          targetName: deletedName,
+          targetRole: deletedRole,
+          reason: cleanReason,
+          details: `Hapus permanen akun bersih (0 jejak data): ${deletedName} (${deletedEmail || cleanUid}, peran ${deletedRole || '-'}). Alasan: ${cleanReason}`,
+          createdAt: now,
+          timestamp: now,
+        };
+        await conn.query(
+          `INSERT INTO app_documents (collection_path, doc_id, data, updated_at) VALUES ('audit_logs', ?, ?, ?)`,
+          [auditId, JSON.stringify(auditPayload), now]
+        );
+
+        await conn.commit();
+      } catch (txErr) {
+        await conn.rollback();
+        throw txErr;
+      } finally {
+        conn.release();
+      }
+
+      return res.json({
+        success: true,
+        deletedUid: cleanUid,
+        message: `Akun bersih ${deletedName} berhasil dihapus permanen (termasuk email/kredensial login) dan tercatat di Log Sistem.`,
+      });
+    } catch (err) {
+      console.error('[auth/admin/delete-user] Error:', err);
+      return res.status(500).json({ success: false, error: 'Gagal menghapus akun pengguna.' });
     }
   });
 
