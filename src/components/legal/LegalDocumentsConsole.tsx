@@ -68,7 +68,19 @@ interface TeacherOption {
   name: string;
   email: string;
   nip: string;
+  roleLabel?: string;
 }
+
+const PTK_LEGAL_ROLES = new Set(['admin', 'curriculum', 'teacher', 'tu', 'bendahara', 'admission_staff']);
+const PTK_ROLE_LABELS: Record<string, string> = {
+  admin: 'Kepala Sekolah',
+  curriculum: 'Waka Kurikulum',
+  teacher: 'Guru',
+  tu: 'Tata Usaha',
+  bendahara: 'Bendahara',
+  admission_staff: 'Panitia PPDB',
+  super_admin: 'Admin Sekolah',
+};
 
 export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsoleProps) {
   const { profile } = useAuth();
@@ -163,7 +175,7 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
         listSchoolLegalDocs(tenantId),
         loadSchoolLetterhead(tenantId, activeTenant?.name),
         getCurriculumMasterResult().catch(() => null),
-        getDocs(query(collection(db, 'users'), where('role', '==', 'teacher'))).catch(() => null),
+        getDocs(collection(db, 'users')).catch(() => null),
         computeUnifiedNextSequence(tenantId, currentYear, activeTenant?.name),
       ]);
 
@@ -179,19 +191,62 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
         setExtIssuerLabel(lh.foundationName);
       }
 
-      if (currRes?.isSuccess) {
-        setCurrMaster(currRes.getValue());
+      const currData = currRes?.isSuccess ? currRes.getValue() : null;
+      if (currData) {
+        setCurrMaster(currData);
       }
+
+      // Include every user referenced in curriculum teaching/homeroom/piket loads so no teacher EVER renders as raw UID
+      const activeCurriculumUids = new Set<string>();
+      (currData?.teachingLoads || []).forEach((l: any) => {
+        if (l?.teacherId) activeCurriculumUids.add(String(l.teacherId));
+      });
+      (currData?.homeroomTeachers || []).forEach((h: any) => {
+        if (h?.teacherId) activeCurriculumUids.add(String(h.teacherId));
+      });
+      (currData?.piketTeachers || []).forEach((p: any) => {
+        if (p?.teacherId) activeCurriculumUids.add(String(p.teacherId));
+      });
 
       const teacherRows: TeacherOption[] = (usersSnap?.docs || [])
         .map((d) => ({ id: d.id, ...(d.data() as any) }))
-        .filter((u) => !tenantId || tenantId === 'default' || !u.tenantId || u.tenantId === tenantId)
-        .map((u) => ({
-          uid: String(u.uid || u.id),
-          name: String(u.name || u.displayName || u.email || u.id),
-          email: String(u.email || ''),
-          nip: String(u.nip || u.nuptk || ''),
-        }))
+        .filter((u) => {
+          const uid = String(u.uid || u.id);
+          if (tenantId && tenantId !== 'default' && u.tenantId && String(u.tenantId) !== tenantId) {
+            return false;
+          }
+          const primaryRole = String(u.role || '').trim();
+          const extraRoles = Array.isArray(u.additionalRoles) ? u.additionalRoles.map(String) : [];
+          // Always include if referenced in curriculum teaching loads (fixes raw UID bug!)
+          if (activeCurriculumUids.has(uid)) return true;
+          // Exclude pure platform SaaS accounts & students/parents/applicants
+          if (u.isPlatformAdmin === true || primaryRole === 'platform_admin' || primaryRole === 'platform_support') {
+            return false;
+          }
+          if (primaryRole === 'student' || primaryRole === 'parent' || primaryRole === 'applicant') {
+            return false;
+          }
+          // Include all school PTK roles (Kepala Sekolah, Waka Kurikulum, Guru, TU, Bendahara, Panitia PPDB)
+          return PTK_LEGAL_ROLES.has(primaryRole) || extraRoles.some((r) => PTK_LEGAL_ROLES.has(r));
+        })
+        .map((u) => {
+          const primaryRole = String(u.role || '').trim();
+          const extraRoles = Array.isArray(u.additionalRoles) ? u.additionalRoles.map(String) : [];
+          const allRoles = [primaryRole, ...extraRoles];
+          const topRole =
+            allRoles.includes('admin')
+              ? 'admin'
+              : allRoles.includes('curriculum')
+                ? 'curriculum'
+                : primaryRole;
+          return {
+            uid: String(u.uid || u.id),
+            name: String(u.name || u.displayName || u.email || u.id),
+            email: String(u.email || ''),
+            nip: String(u.nip || u.nuptk || ''),
+            roleLabel: PTK_ROLE_LABELS[topRole] || 'PTK',
+          };
+        })
         .sort((a, b) => a.name.localeCompare(b.name));
       setTeachers(teacherRows);
 
@@ -1130,17 +1185,17 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
               </select>
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Guru Penerima *</label>
+              <label className="block font-semibold text-slate-700 mb-1">PTK / Guru Penerima *</label>
               <select
                 required
                 value={singleRecipientUid}
                 onChange={(e) => setSingleRecipientUid(e.target.value)}
                 className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
               >
-                <option value="">-- Pilih Guru ({teachers.length} terdaftar) --</option>
+                <option value="">-- Pilih PTK / Guru ({teachers.length} terdaftar) --</option>
                 {teachers.map((t) => (
                   <option key={t.uid} value={t.uid}>
-                    {t.name} {t.email ? `(${t.email})` : ''}
+                    {t.name}{t.roleLabel ? ` — ${t.roleLabel}` : ''}{t.email ? ` (${t.email})` : ''}
                   </option>
                 ))}
               </select>
@@ -1338,8 +1393,8 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
                 }}
                 className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
               >
-                <option value="SK_YAYASAN">SK Yayasan (GTY / GTT / Pengangkatan)</option>
-                <option value="SK_DINAS">SK Dinas / Pemerintah (PNS / PPPK)</option>
+                <option value="SK_YAYASAN">SK Yayasan (Pengangkatan KS / GTY / GTT)</option>
+                <option value="SK_DINAS">SK Dinas / Pemerintah (PNS / PPPK / KS)</option>
                 <option value="SURAT_TUGAS">Arsip Surat Tugas Scan</option>
                 <option value="LAINNYA">Dokumen Legal Lainnya</option>
               </select>
@@ -1356,17 +1411,35 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Guru Penerima *</label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block font-semibold text-slate-700">PTK / Kepala Sekolah Penerima *</label>
+                {canESign && profile?.uid && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExtRecipientUid(profile.uid);
+                      setExtKind('SK_YAYASAN');
+                      setExtInstitution('YAYASAN');
+                      if (!extTitle.trim()) {
+                        setExtTitle('SK Pengangkatan Kepala Sekolah');
+                      }
+                    }}
+                    className="text-[11px] font-bold text-blue-700 hover:underline"
+                  >
+                    + Pilih Diri Sendiri (SK KS)
+                  </button>
+                )}
+              </div>
               <select
                 required
                 value={extRecipientUid}
                 onChange={(e) => setExtRecipientUid(e.target.value)}
                 className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
               >
-                <option value="">-- Pilih Guru --</option>
+                <option value="">-- Pilih PTK / Kepala Sekolah --</option>
                 {teachers.map((t) => (
                   <option key={t.uid} value={t.uid}>
-                    {t.name}
+                    {t.name}{t.roleLabel ? ` — ${t.roleLabel}` : ''}
                   </option>
                 ))}
               </select>
