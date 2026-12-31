@@ -5,6 +5,8 @@ plugins {
 
 val defaultSchoolUrlProp = (project.findProperty("defaultSchoolUrl") as String?)?.trim() ?: ""
 val appDisplayNameProp = (project.findProperty("appDisplayName") as String?)?.trim()?.ifEmpty { "EduOS Sekolah" } ?: "EduOS Sekolah"
+val dipowagirUrlProp = (project.findProperty("dipowagirSchoolUrl") as String?)?.trim()?.ifEmpty { "https://dipowagir.sch.id" } ?: "https://dipowagir.sch.id"
+val dipowagirAppNameProp = (project.findProperty("dipowagirAppName") as String?)?.trim()?.ifEmpty { "EduOS" } ?: "EduOS"
 
 android {
     namespace = "id.eduos.portal"
@@ -14,11 +16,24 @@ android {
         applicationId = "id.eduos.portal"
         minSdk = 24
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.1.0"
+        versionCode = 5
+        versionName = "1.2.0"
+    }
 
-        resValue("string", "app_name", appDisplayNameProp)
-        buildConfigField("String", "DEFAULT_SCHOOL_URL", "\"${defaultSchoolUrlProp.replace("\"", "\\\"")}\"")
+    flavorDimensions += "school"
+    productFlavors {
+        create("universal") {
+            dimension = "school"
+            applicationId = "id.eduos.portal"
+            resValue("string", "app_name", appDisplayNameProp)
+            buildConfigField("String", "DEFAULT_SCHOOL_URL", "\"${defaultSchoolUrlProp.replace("\"", "\\\"")}\"")
+        }
+        create("dipowagir") {
+            dimension = "school"
+            applicationId = "id.eduos.portal.dipowagir"
+            resValue("string", "app_name", dipowagirAppNameProp)
+            buildConfigField("String", "DEFAULT_SCHOOL_URL", "\"${dipowagirUrlProp.replace("\"", "\\\"")}\"")
+        }
     }
 
     signingConfigs {
@@ -78,7 +93,7 @@ dependencies {
 }
 
 // Apply Google Services plugin conditionally so local/CI APK builds succeed even before
-// google-services.json is injected via GitHub Secret ANDROID_GOOGLE_SERVICES_JSON.
+// google-services.json includes a specific flavor's applicationId.
 if (file("google-services.json").exists()) {
     apply(plugin = "com.google.gms.google-services")
 }

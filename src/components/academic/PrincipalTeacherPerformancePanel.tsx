@@ -180,23 +180,34 @@ export default function PrincipalTeacherPerformancePanel({
   const handleExportCsv = () => {
     if (!data?.teachers?.length) return;
     const rows = data.teachers.map((t) => {
-      const pMap = Object.fromEntries(t.pillars.map((p) => [p.key, p.score]));
+      const pMap = Object.fromEntries(t.pillars.map((p) => [p.key, p]));
+      const fmtP = (k: string) => {
+        const p = pMap[k];
+        if (!p || p.score === null) return p?.control === 'external' ? 'Menunggu' : '-';
+        return `${p.weightedPoints}/${p.weight} (${p.score}%)`;
+      };
       return {
         Peringkat: t.rank,
         Nama_Guru: t.name,
         Email: t.email,
         Mapel: t.subjects.join('; '),
-        Skor_Akhir: t.finalScore ?? '-',
+        Skor_Aktual_0_100: t.finalScore ?? '-',
+        Plafon_Poin_Aktif: t.activeMaxPoints,
+        Capaian_Pilar_Aktif_Pct: t.activeAchievementPercent !== null ? `${t.activeAchievementPercent}%` : '-',
         Skor_Dasar_6_Pilar: t.baseScore ?? '-',
         Nilai_Plus_Inovasi_Buku: `+${t.bookInnovationBonus}`,
         Buku_Interaktif_Terbit: t.bookStats.publishedBooksCount,
         Predikat: TEACHER_PERFORMANCE_GRADE_META[t.grade].label,
-        SOP_KBM_25pct: pMap.sopKbm ?? '-',
-        Perangkat_Ajar_20pct: pMap.perangkat ?? '-',
-        LMS_dan_Koreksi_20pct: pMap.lmsEvaluasi ?? '-',
-        Refleksi_Siswa_15pct: pMap.refleksiSiswa ?? '-',
-        Supervisi_10pct: pMap.supervisi ?? '-',
-        Pembinaan_Siswa_10pct: pMap.pembinaan ?? '-',
+        SOP_KBM_25: fmtP('sopKbm'),
+        Perangkat_TP_20: fmtP('perangkat'),
+        LMS_dan_Koreksi_20: fmtP('lmsEvaluasi'),
+        Refleksi_Siswa_15: fmtP('refleksiSiswa'),
+        Supervisi_10: fmtP('supervisi'),
+        Pembinaan_Siswa_10: fmtP('pembinaan'),
+        TP_Terpenuhi_vs_Terjadwal:
+          t.evidence.scheduledDueTpCount > 0
+            ? `${t.evidence.coveredDueTpCount}/${t.evidence.scheduledDueTpCount}`
+            : '-',
       };
     });
     exportToCSV(rows, `Rapor_Kinerja_Guru_${scope === 'month' ? monthYm : 'Semester'}`);
@@ -213,19 +224,31 @@ export default function PrincipalTeacherPerformancePanel({
 
     const rowsHtml = data.teachers
       .map((t) => {
-        const pMap = Object.fromEntries(t.pillars.map((p) => [p.key, p.score]));
-        const cell = (v: number | null) => (v === null ? '-' : `${v}%`);
+        const pMap = Object.fromEntries(t.pillars.map((p) => [p.key, p]));
+        const cell = (k: string) => {
+          const p = pMap[k];
+          if (!p || p.score === null) {
+            return p?.control === 'external'
+              ? '<span style="color:#94a3b8;font-size:9px;">Menunggu</span>'
+              : '-';
+          }
+          return `<strong>${p.weightedPoints}</strong><span style="color:#64748b;font-size:9px;">/${p.weight}</span><br/><span style="color:#64748b;font-size:9px;">(${p.score}%)</span>`;
+        };
+        const ceilingNote =
+          t.finalScore !== null && t.activeMaxPoints < 100
+            ? `<br/><span style="color:#475569;font-size:9px;">${t.activeAchievementPercent}% dari ${t.activeMaxPoints} aktif</span>`
+            : '';
         return `<tr>
           <td style="text-align:center;font-weight:bold;">#${t.rank}</td>
           <td><strong>${escapeHtml(t.name)}</strong><br/><span style="color:#64748b;font-size:10px;">${escapeHtml(t.subjects.join(', ') || '-')}</span></td>
-          <td style="text-align:center;">${cell(pMap.sopKbm)}</td>
-          <td style="text-align:center;">${cell(pMap.perangkat)}</td>
-          <td style="text-align:center;">${cell(pMap.lmsEvaluasi)}</td>
-          <td style="text-align:center;">${cell(pMap.refleksiSiswa)}</td>
-          <td style="text-align:center;">${cell(pMap.supervisi)}</td>
-          <td style="text-align:center;">${cell(pMap.pembinaan)}</td>
+          <td style="text-align:center;">${cell('sopKbm')}</td>
+          <td style="text-align:center;">${cell('perangkat')}</td>
+          <td style="text-align:center;">${cell('lmsEvaluasi')}</td>
+          <td style="text-align:center;">${cell('refleksiSiswa')}</td>
+          <td style="text-align:center;">${cell('supervisi')}</td>
+          <td style="text-align:center;">${cell('pembinaan')}</td>
           <td style="text-align:center;color:#6d28d9;font-weight:bold;">+${t.bookInnovationBonus} (${t.bookStats.publishedBooksCount} bk)</td>
-          <td style="text-align:center;font-weight:bold;font-size:13px;">${t.finalScore ?? '-'}</td>
+          <td style="text-align:center;font-weight:bold;font-size:13px;">${t.finalScore ?? '-'}${ceilingNote}</td>
           <td style="text-align:center;">${escapeHtml(TEACHER_PERFORMANCE_GRADE_META[t.grade].label)}</td>
         </tr>`;
       })
@@ -242,10 +265,10 @@ export default function PrincipalTeacherPerformancePanel({
         th { background: #f1f5f9; font-size: 10px; text-transform: uppercase; }
       </style></head><body>
       <h2>Laporan Indeks &amp; Peringkat Kinerja Guru (IPKG) — ${escapeHtml(data.schoolName)}</h2>
-      <p class="sub">Periode: ${escapeHtml(periodLabel)} • Dicetak: ${new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })} • Skema: 6 Pilar Operasional (25/20/20/15/10/10%) + Nilai Plus Inovasi Buku Interaktif (+0 s.d. +5)</p>
+      <p class="sub">Periode: ${escapeHtml(periodLabel)} • Dicetak: ${new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })} • Skema Akumulatif Murni: 4 Pilar Wajib Guru (SOP KBM 25 • Perangkat RPP/TP Terjadwal 20 • LMS &amp; Koreksi 20 • Pembinaan 10 = 75 poin) + 2 Pilar Terbuka (Refleksi 15 • Supervisi KS 10) + Inovasi Buku (+0 s.d. +5)</p>
       <table>
         <thead><tr>
-          <th>Rank</th><th>Nama Guru &amp; Mapel</th><th>SOP KBM (25%)</th><th>Perangkat (20%)</th><th>LMS/Nilai (20%)</th><th>Refleksi (15%)</th><th>Supervisi (10%)</th><th>Pembinaan (10%)</th><th>+Inovasi Buku</th><th>Skor Akhir</th><th>Predikat</th>
+          <th>Rank</th><th>Nama Guru &amp; Mapel</th><th>SOP KBM (25)</th><th>Perangkat (20)</th><th>LMS/Nilai (20)</th><th>Refleksi (15)</th><th>Supervisi (10)</th><th>Pembinaan (10)</th><th>+Inovasi Buku</th><th>Skor Aktual</th><th>Predikat</th>
         </tr></thead>
         <tbody>${rowsHtml}</tbody>
       </table>
@@ -286,7 +309,7 @@ export default function PrincipalTeacherPerformancePanel({
             Rapor &amp; Peringkat Kinerja Guru (Khusus Kepala Sekolah)
           </h3>
           <p className="text-xs text-gray-500 mt-1">
-            Evaluasi objektif berbasis <strong>6 Pilar Operasional</strong> (SOP KBM 25% • Perangkat 20% • LMS &amp; Koreksi 20% • Refleksi Siswa 15% • Supervisi 10% • Pembinaan 10%) + <strong>Nilai Plus Inovasi Buku Interaktif (+0 s.d. +5)</strong>.
+            Skor <strong>Akumulatif Murni</strong> berbasis <strong>4 Pilar Wajib Guru (75 poin)</strong>: SOP KBM 25 • Perangkat (Prota &amp; RPP per TP Terjadwal Kalender) 20 • LMS &amp; Koreksi 20 • Pembinaan 10, ditambah <strong>2 Pilar Terbuka</strong> (Refleksi Siswa 15 • Supervisi KS 10) saat data masuk + <strong>Inovasi Buku (+0 s.d. +5)</strong>.
           </p>
         </div>
 
@@ -399,13 +422,13 @@ export default function PrincipalTeacherPerformancePanel({
             <div className="text-2xl font-extrabold text-rose-700 mt-1">
               {data.schoolSummary.perluPembinaanCount} <span className="text-xs font-semibold text-gray-400">Guru</span>
             </div>
-            <div className="text-[11px] text-gray-500 mt-0.5">Skor akhir di bawah 70 (butuh pendampingan)</div>
+            <div className="text-[11px] text-gray-500 mt-0.5">Capaian di bawah 70% dari plafon pilar aktif</div>
           </div>
         </div>
       )}
 
-      {/* Podium Top 3 Guru Berkinerja Terbaik */}
-      {data && data.top3.length > 0 && (
+      {/* Podium Top 3 Guru Berkinerja Terbaik (strictly >= 70% capaian pilar aktif) */}
+      {data && data.top3.length > 0 ? (
         <div className="bg-gradient-to-br from-amber-50/80 via-white to-indigo-50/60 rounded-2xl border border-amber-200/70 p-5 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <h4 className="font-extrabold text-sm text-amber-950 flex items-center gap-2">
@@ -414,7 +437,7 @@ export default function PrincipalTeacherPerformancePanel({
               {scope === 'month' ? formatMonthId(data.monthYm) : 'Semester Aktif'}
             </h4>
             <span className="text-[11px] font-semibold text-amber-800">
-              Kandidat Apresiasi Rapat Evaluasi Bulanan
+              Kandidat Apresiasi Rapat Evaluasi (Minimal Predikat Baik ≥ 70% Plafon Aktif)
             </span>
           </div>
 
@@ -461,7 +484,7 @@ export default function PrincipalTeacherPerformancePanel({
                       </div>
                       <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                         <span className="text-xs font-extrabold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
-                          Skor {t.finalScore}
+                          Skor {t.finalScore}/{t.activeMaxPoints} ({t.activeAchievementPercent}%)
                         </span>
                         {t.bookInnovationBonus > 0 && (
                           <span className="text-[10px] font-bold text-violet-800 bg-violet-100 px-2 py-0.5 rounded-md inline-flex items-center gap-1">
@@ -499,7 +522,16 @@ export default function PrincipalTeacherPerformancePanel({
             })}
           </div>
         </div>
-      )}
+      ) : data && data.schoolSummary.evaluatedTeachers > 0 ? (
+        <div className="bg-slate-50 rounded-2xl border border-slate-200 p-4 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-xs text-slate-700">
+            <Award className="w-4 h-4 text-slate-400 shrink-0" />
+            <span>
+              <strong>Podium Top 3 belum terbuka:</strong> Belum ada guru yang mencapai ambang minimal predikat <strong>Baik (≥ 70% dari plafon pilar aktif)</strong> pada {scope === 'month' ? formatMonthId(data.monthYm) : 'Semester Aktif'}. Skor dihitung akumulatif murni agar progres tiap pilar benar-benar objektif.
+            </span>
+          </div>
+        </div>
+      ) : null}
 
       {/* Full Teacher Ranking Table */}
       <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
@@ -591,13 +623,24 @@ export default function PrincipalTeacherPerformancePanel({
                             const p = pMap[k];
                             return (
                               <td key={k} className="py-3 px-2 text-center" title={p?.detail || ''}>
-                                <span
-                                  className={`inline-block px-2 py-0.5 rounded-md text-[11px] font-bold ${scoreChipColor(
-                                    p?.score ?? null
-                                  )}`}
-                                >
-                                  {p?.score !== null && p?.score !== undefined ? `${p.score}%` : '-'}
-                                </span>
+                                {p?.score !== null && p?.score !== undefined ? (
+                                  <div className="inline-flex flex-col items-center">
+                                    <span
+                                      className={`inline-block px-2 py-0.5 rounded-md text-[11px] font-bold font-mono tabular-nums ${scoreChipColor(
+                                        p.score
+                                      )}`}
+                                    >
+                                      {p.weightedPoints}/{p.weight}
+                                    </span>
+                                    <span className="text-[10px] text-slate-400 font-mono tabular-nums mt-0.5">
+                                      {p.score}%
+                                    </span>
+                                  </div>
+                                ) : (
+                                  <span className="inline-block px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 text-slate-400">
+                                    {p?.control === 'external' ? 'Menunggu' : '-'}
+                                  </span>
+                                )}
                               </td>
                             );
                           }
@@ -613,7 +656,22 @@ export default function PrincipalTeacherPerformancePanel({
                           )}
                         </td>
                         <td className="py-3 px-3 text-center">
-                          <div className="font-extrabold text-sm text-gray-900">{t.finalScore ?? '-'}</div>
+                          <div className="font-extrabold text-sm text-gray-900 font-mono tabular-nums">
+                            {t.finalScore !== null ? t.finalScore : '-'}
+                            {t.finalScore !== null && (
+                              <span className="text-[10px] font-semibold text-gray-400">
+                                /{t.activeMaxPoints}
+                              </span>
+                            )}
+                          </div>
+                          {t.activeAchievementPercent !== null && t.activeMaxPoints < 100 && (
+                            <div
+                              className="text-[10px] text-slate-500 font-medium"
+                              title={`Menunggu: ${t.pendingExternalPillars.map((x) => `${x.label} (${x.weight})`).join(', ')}`}
+                            >
+                              {t.activeAchievementPercent}% pilar aktif
+                            </div>
+                          )}
                           <span
                             className={`inline-block mt-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold border ${gradeMeta.badgeClass}`}
                           >
@@ -667,10 +725,14 @@ export default function PrincipalTeacherPerformancePanel({
                                   >
                                     <div className="flex items-center justify-between gap-2">
                                       <span className="font-bold text-[11px] text-gray-800">
-                                        {p.label} ({p.weight}%)
+                                        {p.label} ({p.weight} poin)
                                       </span>
-                                      <span className="font-extrabold text-xs text-gray-900">
-                                        {p.score !== null ? `${p.score}%` : 'N/A'}
+                                      <span className="font-extrabold text-xs text-gray-900 font-mono tabular-nums">
+                                        {p.score !== null
+                                          ? `${p.weightedPoints}/${p.weight} (${p.score}%)`
+                                          : p.control === 'external'
+                                            ? 'Menunggu'
+                                            : '-'}
                                       </span>
                                     </div>
                                     <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
@@ -700,9 +762,19 @@ export default function PrincipalTeacherPerformancePanel({
                                   </div>
                                   <p className="text-[11px] text-violet-800">{t.bookStats.reason}</p>
                                   <p className="text-[10px] text-violet-700/80">
-                                    Skor Dasar 6 Pilar: <strong>{t.baseScore ?? '-'}</strong> → Skor Akhir:{' '}
-                                    <strong>{t.finalScore ?? '-'}</strong>
+                                    Akumulasi 6 Pilar: <strong>{t.baseScore ?? '-'}</strong> + Bonus:{' '}
+                                    <strong>+{t.bookInnovationBonus}</strong> = Skor Aktual:{' '}
+                                    <strong>{t.finalScore ?? '-'}</strong> / {t.activeMaxPoints} poin aktif
+                                    {t.activeAchievementPercent !== null ? ` (${t.activeAchievementPercent}%)` : ''}
                                   </p>
+                                  {t.pendingExternalPillars.length > 0 && (
+                                    <p className="text-[10px] text-slate-600">
+                                      Belum terbuka:{' '}
+                                      {t.pendingExternalPillars
+                                        .map((x) => `${x.label} (${x.weight} poin)`)
+                                        .join(' • ')}
+                                    </p>
+                                  )}
                                 </div>
 
                                 {t.improvementHints.length > 0 && (

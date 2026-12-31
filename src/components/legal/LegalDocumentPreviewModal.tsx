@@ -18,17 +18,94 @@ import {
   buildVerifyDocumentUrl,
 } from '../../domains/legal/legalDocumentTypes';
 import { downloadLegalDocumentPdf } from '../../domains/legal/legalDocumentPdf';
+import {
+  buildSkPrincipalTitles,
+  formatSkAboutTitle,
+  parseSkContentBlocks,
+  parseSkLegalBasis,
+  type SkBlock,
+} from '../../domains/legal/skBodyLayout';
+import {
+  EXTRA_TASK_CATEGORY_META,
+  computeSkWorkloadTotals,
+  resolveExtraTaskCategory,
+} from '../../domains/legal/skWorkloadUtils';
+
+function renderSkBlocksHtml(blocks: SkBlock[]) {
+  return blocks.map((blk, idx) => {
+    if (blk.type === 'centered_heading') {
+      return (
+        <div
+          key={idx}
+          className="text-center font-extrabold uppercase tracking-[0.14em] text-slate-900 pt-3 pb-1"
+        >
+          {blk.text}
+        </div>
+      );
+    }
+    if (blk.type === 'section_heading') {
+      return (
+        <div
+          key={idx}
+          className={`font-extrabold uppercase text-slate-900 ${idx > 0 ? 'pt-2.5' : ''} pb-1`}
+        >
+          {blk.label} :
+        </div>
+      );
+    }
+    if (blk.type === 'list_item') {
+      return (
+        <div
+          key={idx}
+          className="grid grid-cols-[24px_1fr] gap-x-1.5 pl-4 pb-1 leading-relaxed text-justify"
+        >
+          <span className={`${blk.boldMarker ? 'font-bold' : 'font-normal'} text-slate-900`}>
+            {blk.marker}
+          </span>
+          <span className="text-slate-800">{blk.text}</span>
+        </div>
+      );
+    }
+    if (blk.type === 'diktum_row') {
+      return (
+        <div
+          key={idx}
+          className="grid grid-cols-[92px_12px_1fr] gap-x-1 pb-1.5 leading-relaxed text-justify"
+        >
+          <span className="font-bold uppercase text-slate-900">{blk.label}</span>
+          <span className="font-bold text-slate-900">:</span>
+          <span className="text-slate-800">{blk.text}</span>
+        </div>
+      );
+    }
+    return (
+      <p key={idx} className="leading-relaxed text-justify text-slate-800 pb-1">
+        {blk.text}
+      </p>
+    );
+  });
+}
 
 interface LegalDocumentPreviewModalProps {
   docItem: TeacherLegalDocument | null;
   letterhead: SchoolLetterheadInfo;
   onClose: () => void;
+  /** True when previewing an unsaved draft before issuing/publishing */
+  isDraftPreview?: boolean;
+  /** Optional primary confirmation action inside draft preview (e.g. Confirm & Publish) */
+  confirmLabel?: string;
+  confirmBusy?: boolean;
+  onConfirmPublish?: () => void;
 }
 
 export default function LegalDocumentPreviewModal({
   docItem,
   letterhead,
   onClose,
+  isDraftPreview = false,
+  confirmLabel,
+  confirmBusy = false,
+  onConfirmPublish,
 }: LegalDocumentPreviewModalProps) {
   const qrContainerRef = useRef<HTMLDivElement | null>(null);
   const [downloading, setDownloading] = useState(false);
@@ -80,7 +157,29 @@ export default function LegalDocumentPreviewModal({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {docItem.origin === 'APP_GENERATED' ? (
+            {isDraftPreview ? (
+              <>
+                <button
+                  type="button"
+                  disabled={confirmBusy}
+                  onClick={onClose}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold"
+                >
+                  Kembali Edit
+                </button>
+                {onConfirmPublish && (
+                  <button
+                    type="button"
+                    disabled={confirmBusy}
+                    onClick={onConfirmPublish}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold shadow-2xs"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    {confirmBusy ? 'Memproses...' : confirmLabel || 'Yakin Benar • Terbitkan'}
+                  </button>
+                )}
+              </>
+            ) : docItem.origin === 'APP_GENERATED' ? (
               <button
                 type="button"
                 disabled={downloading}
@@ -111,6 +210,14 @@ export default function LegalDocumentPreviewModal({
             </button>
           </div>
         </div>
+
+        {isDraftPreview && (
+          <div className="px-6 py-2.5 bg-amber-50 border-b border-amber-200 text-amber-950 text-xs flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold">
+              PRATINJAU DRAF (BELUM DITERBITKAN) — Periksa Kop Surat, Nomor Permendagri 83, Menimbang/Mengingat, Identitas Penerima, dan Rincian JP sebelum menerbitkan dokumen resmi.
+            </span>
+          </div>
+        )}
 
         {/* Document Body */}
         <div className="flex-1 overflow-y-auto bg-slate-100 p-4 sm:p-8">
@@ -168,97 +275,257 @@ export default function LegalDocumentPreviewModal({
                 </div>
               )}
 
-              {/* Heading */}
-              <div className="text-center space-y-1">
-                <div className="text-base font-extrabold uppercase underline underline-offset-4">
-                  {docItem.kind === 'SURAT_TUGAS' ? 'SURAT TUGAS' : 'SURAT KEPUTUSAN KEPALA SEKOLAH'}
-                </div>
-                <div className="text-xs font-mono text-slate-700">Nomor: {docItem.docNumber}</div>
-                <div className="text-sm font-bold uppercase pt-2">TENTANG: {docItem.title}</div>
-              </div>
+              {/* Heading Resmi SK / Surat Tugas (Tata Naskah Dinas) */}
+              {(() => {
+                const isSuratTugas = docItem.kind === 'SURAT_TUGAS';
+                const { upperTitle, preambleLine } = buildSkPrincipalTitles(
+                  letterhead.schoolName,
+                  letterhead.province
+                );
+                const aboutTitle = formatSkAboutTitle(docItem.title, docItem.kind);
+                const parsedBasis = docItem.legalBasis
+                  ? parseSkLegalBasis(docItem.legalBasis)
+                  : null;
+                const parsedContent = docItem.contentText
+                  ? parseSkContentBlocks(docItem.contentText)
+                  : [];
+                const alreadyHasMemutuskan =
+                  Boolean(parsedBasis?.blocks.some((b) => b.type === 'centered_heading')) ||
+                  parsedContent.some((b) => b.type === 'centered_heading');
 
-              {/* Dasar Hukum */}
-              {docItem.legalBasis && (
-                <div className="text-xs leading-relaxed text-slate-800">
-                  <strong className="block mb-1">Dasar / Pertimbangan:</strong>
-                  <p className="whitespace-pre-line">{docItem.legalBasis}</p>
-                </div>
-              )}
+                return (
+                  <>
+                    <div className="text-center space-y-0.5 text-slate-900">
+                      {isSuratTugas ? (
+                        <>
+                          <div className="text-[15px] font-extrabold uppercase underline underline-offset-4">
+                            SURAT TUGAS
+                          </div>
+                          <div className="text-xs font-bold pt-0.5">
+                            Nomor : {docItem.docNumber}
+                          </div>
+                          {aboutTitle && (
+                            <div className="text-xs font-bold uppercase pt-2.5">{aboutTitle}</div>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <div className="text-[15px] font-extrabold uppercase tracking-wide">
+                            SURAT KEPUTUSAN
+                          </div>
+                          <div className="text-[14px] font-extrabold uppercase">
+                            {upperTitle}
+                          </div>
+                          <div className="text-xs font-bold pt-0.5">
+                            NOMOR : {docItem.docNumber}
+                          </div>
+                          <div className="text-xs font-bold pt-3 pb-1">Tentang</div>
+                          <div className="text-[13px] font-extrabold uppercase leading-snug max-w-[600px] mx-auto">
+                            {aboutTitle}
+                          </div>
+                        </>
+                      )}
+                    </div>
 
-              {/* Identitas Penerima */}
-              <div className="text-xs space-y-2">
-                <p>Kepala Sekolah dengan ini menetapkan / menugaskan kepada:</p>
-                <div className="grid grid-cols-[130px_1fr] gap-y-1 pl-3">
-                  <span className="font-semibold text-slate-600">Nama Lengkap</span>
-                  <span className="font-bold">: {docItem.recipientName}</span>
-                  {docItem.recipientNip && (
-                    <>
-                      <span className="font-semibold text-slate-600">NIP / NUPTK</span>
-                      <span className="font-mono">: {docItem.recipientNip}</span>
-                    </>
-                  )}
-                  {docItem.academicYear && (
-                    <>
-                      <span className="font-semibold text-slate-600">Periode Akademik</span>
-                      <span>: TA {docItem.academicYear}{docItem.semester ? ` • Semester ${docItem.semester}` : ''}</span>
-                    </>
-                  )}
-                  {docItem.taskPeriod && (
-                    <>
-                      <span className="font-semibold text-slate-600">Waktu Pelaksanaan</span>
-                      <span>: {docItem.taskPeriod}</span>
-                    </>
-                  )}
-                  {docItem.taskLocation && (
-                    <>
-                      <span className="font-semibold text-slate-600">Tempat / Lokasi</span>
-                      <span>: {docItem.taskLocation}</span>
-                    </>
-                  )}
-                </div>
-              </div>
+                    {/* Kalimat Pembuka Konsiderans */}
+                    {!isSuratTugas && (
+                      <div className="text-xs text-slate-900 pt-1">{preambleLine}</div>
+                    )}
 
-              {/* Isi Keputusan */}
-              {docItem.contentText && (
-                <p className="text-xs leading-relaxed text-slate-800 whitespace-pre-line">{docItem.contentText}</p>
-              )}
+                    {/* Konsiderans / Dasar Hukum (Hanging Indent Rapi) */}
+                    {parsedBasis && parsedBasis.blocks.length > 0 && (
+                      <div className="text-xs text-slate-800 space-y-0.5">
+                        {!parsedBasis.hasExplicitSections && (
+                          <div className="font-extrabold uppercase text-slate-900 pb-1">
+                            {isSuratTugas ? 'DASAR :' : 'MENIMBANG / DASAR :'}
+                          </div>
+                        )}
+                        {renderSkBlocksHtml(parsedBasis.blocks)}
+                      </div>
+                    )}
 
-              {/* Tabel Beban Mengajar (jika SK Mengajar) */}
-              {Array.isArray(docItem.teachingAssignments) && docItem.teachingAssignments.length > 0 && (
-                <div className="border border-slate-300 rounded-lg overflow-hidden">
-                  <table className="w-full text-xs text-left border-collapse">
-                    <thead>
-                      <tr className="bg-slate-900 text-white">
-                        <th className="py-2 px-3 w-10">No</th>
-                        <th className="py-2 px-3">Mata Pelajaran</th>
-                        <th className="py-2 px-3">Kelas / Rombel</th>
-                        <th className="py-2 px-3 text-right">Beban (JP/Minggu)</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200">
-                      {docItem.teachingAssignments.map((row, i) => (
-                        <tr key={i}>
-                          <td className="py-2 px-3 font-mono">{i + 1}</td>
-                          <td className="py-2 px-3 font-semibold">{row.subject}</td>
-                          <td className="py-2 px-3">{row.className}</td>
-                          <td className="py-2 px-3 text-right font-mono">{row.hours} JP</td>
+                    {/* Blok MEMUTUSKAN / MENETAPKAN */}
+                    {!isSuratTugas && !alreadyHasMemutuskan && (
+                      <div className="pt-1 space-y-1">
+                        <div className="text-center text-xs font-extrabold uppercase tracking-[0.16em] text-slate-900">
+                          MEMUTUSKAN
+                        </div>
+                        <div className="text-xs font-extrabold uppercase text-slate-900">
+                          MENETAPKAN :
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Identitas Penerima (Titik Dua Lurus Vertikal) */}
+                    <div className="text-xs space-y-2">
+                      <p className="text-slate-800">
+                        {isSuratTugas
+                          ? 'Kepala Sekolah dengan ini menugaskan kepada:'
+                          : 'Keputusan Kepala Sekolah tentang penugasan kepada:'}
+                      </p>
+                      <div className="space-y-1 pl-4">
+                        <div className="grid grid-cols-[132px_12px_1fr]">
+                          <span className="font-semibold text-slate-700">Nama Lengkap</span>
+                          <span className="text-slate-700">:</span>
+                          <span className="font-bold text-slate-900">{docItem.recipientName}</span>
+                        </div>
+                        {docItem.recipientNip && (
+                          <div className="grid grid-cols-[132px_12px_1fr]">
+                            <span className="font-semibold text-slate-700">NIP / NUPTK</span>
+                            <span className="text-slate-700">:</span>
+                            <span className="font-mono text-slate-900">{docItem.recipientNip}</span>
+                          </div>
+                        )}
+                        {docItem.academicYear && (
+                          <div className="grid grid-cols-[132px_12px_1fr]">
+                            <span className="font-semibold text-slate-700">Periode Akademik</span>
+                            <span className="text-slate-700">:</span>
+                            <span className="text-slate-900">
+                              Tahun Pelajaran {docItem.academicYear}
+                              {docItem.semester ? ` • Semester ${docItem.semester}` : ''}
+                            </span>
+                          </div>
+                        )}
+                        {docItem.taskPeriod && (
+                          <div className="grid grid-cols-[132px_12px_1fr]">
+                            <span className="font-semibold text-slate-700">Waktu Pelaksanaan</span>
+                            <span className="text-slate-700">:</span>
+                            <span className="text-slate-900">{docItem.taskPeriod}</span>
+                          </div>
+                        )}
+                        {docItem.taskLocation && (
+                          <div className="grid grid-cols-[132px_12px_1fr]">
+                            <span className="font-semibold text-slate-700">Tempat / Lokasi</span>
+                            <span className="text-slate-700">:</span>
+                            <span className="text-slate-900">{docItem.taskLocation}</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Isi Keputusan / Diktum */}
+                    {parsedContent.length > 0 && (
+                      <div className="text-xs text-slate-800 space-y-0.5">
+                        {renderSkBlocksHtml(parsedContent)}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
+
+              {/* Tabel Beban Mengajar & Ekuivalensi JTM (Permendikdasmen No. 11/2025) */}
+              {(() => {
+                const teachRows = Array.isArray(docItem.teachingAssignments)
+                  ? docItem.teachingAssignments
+                  : [];
+                const extraRows = Array.isArray(docItem.extraTaskEquivalencies)
+                  ? docItem.extraTaskEquivalencies
+                  : [];
+                if (teachRows.length === 0 && extraRows.length === 0) return null;
+
+                const summary = computeSkWorkloadTotals(teachRows, extraRows);
+                const grandTotalJtm = docItem.totalJp ?? summary.recognizedTotalJtm;
+                const hasBoth = teachRows.length > 0 && extraRows.length > 0;
+
+                return (
+                  <div className="border border-slate-300 rounded-lg overflow-hidden">
+                    <table className="w-full text-xs text-left border-collapse">
+                      <thead>
+                        <tr className="bg-slate-900 text-white">
+                          <th className="py-2 px-3 w-10">No</th>
+                          <th className="py-2 px-3">
+                            {extraRows.length > 0
+                              ? 'Mata Pelajaran / Tugas Tambahan'
+                              : 'Mata Pelajaran'}
+                          </th>
+                          <th className="py-2 px-3">
+                            {extraRows.length > 0
+                              ? 'Kelas / Keterangan Tugas'
+                              : 'Kelas / Rombel'}
+                          </th>
+                          <th className="py-2 px-3 text-right">Beban (JTM/Minggu)</th>
                         </tr>
-                      ))}
-                      <tr className="bg-slate-100 font-bold">
-                        <td className="py-2 px-3" colSpan={2}>
-                          TOTAL BEBAN MENGAJAR
-                        </td>
-                        <td className="py-2 px-3 text-indigo-800">
-                          {docItem.homeroomClass ? `Tugas Tambahan: Wali Kelas ${docItem.homeroomClass}` : '-'}
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono">
-                          {docItem.totalJp ?? docItem.teachingAssignments.reduce((s, r) => s + r.hours, 0)} JP
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              )}
+                      </thead>
+                      <tbody className="divide-y divide-slate-200">
+                        {hasBoth && (
+                          <tr className="bg-slate-50 font-bold text-slate-700">
+                            <td className="py-1.5 px-3" colSpan={4}>
+                              A. Beban Mengajar Tatap Muka ({summary.rombelCount} Rombel)
+                            </td>
+                          </tr>
+                        )}
+                        {teachRows.map((row, i) => (
+                          <tr key={`t-${i}`}>
+                            <td className="py-2 px-3 font-mono">{i + 1}</td>
+                            <td className="py-2 px-3 font-semibold">{row.subject}</td>
+                            <td className="py-2 px-3">{row.className}</td>
+                            <td className="py-2 px-3 text-right font-mono">{row.hours} JTM</td>
+                          </tr>
+                        ))}
+
+                        {hasBoth && (
+                          <tr className="bg-slate-50 font-bold text-slate-700">
+                            <td className="py-1.5 px-3" colSpan={4}>
+                              B. Tugas Tambahan &amp; Ekuivalensi JTM (Permendikdasmen No. 11/2025)
+                            </td>
+                          </tr>
+                        )}
+                        {extraRows.map((row, i) => {
+                          const cat = resolveExtraTaskCategory(row);
+                          const catMeta = EXTRA_TASK_CATEGORY_META[cat];
+                          return (
+                            <tr key={`e-${i}`}>
+                              <td className="py-2 px-3 font-mono">
+                                {hasBoth ? i + 1 : teachRows.length + i + 1}
+                              </td>
+                              <td className="py-2 px-3">
+                                <span className="font-semibold">{row.taskName}</span>
+                                <span
+                                  className={`ml-1.5 inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold border ${catMeta.badgeClass}`}
+                                >
+                                  {catMeta.shortLabel}
+                                </span>
+                              </td>
+                              <td className="py-2 px-3 text-slate-700">
+                                {row.detail ||
+                                  (cat === 'guru_wali'
+                                    ? 'Dihitung dalam total beban kerja 37 jam 30 menit'
+                                    : 'Tugas Tambahan')}
+                              </td>
+                              <td className="py-2 px-3 text-right font-mono">
+                                {row.hours} JTM{cat === 'guru_wali' ? '*' : ''}
+                              </td>
+                            </tr>
+                          );
+                        })}
+
+                        <tr className="bg-slate-100 font-bold">
+                          <td className="py-2 px-3" colSpan={2}>
+                            {extraRows.length > 0 ? 'TOTAL JTM DIAKUI' : 'TOTAL BEBAN MENGAJAR'}
+                          </td>
+                          <td className="py-2 px-3 text-indigo-800">
+                            {hasBoth
+                              ? `Tatap Muka ${summary.teachingJtm} JTM + Tugas Tambahan Diakui ${summary.recognizedExtraJtm} JTM${summary.isLainCapped ? ' (plafon tugas lain maks 6 JTM)' : ''}`
+                              : docItem.homeroomClass && extraRows.length === 0
+                                ? `Tugas Tambahan: Wali Kelas ${docItem.homeroomClass}`
+                                : extraRows.length > 0
+                                  ? `Ekuivalensi Tugas Tambahan Diakui${summary.isLainCapped ? ' (plafon maks 6 JTM)' : ''}`
+                                  : '-'}
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono">{grandTotalJtm} JTM</td>
+                        </tr>
+                        {summary.guruWaliJtm > 0 && (
+                          <tr className="bg-teal-50/70 text-[11px] text-teal-900">
+                            <td className="py-1.5 px-3" colSpan={4}>
+                              *Catatan Guru Wali (+{summary.guruWaliJtm} JTM): dihitung dalam total beban kerja mingguan 37 jam 30 menit sesuai Permendikdasmen No. 11/2025 dan tidak menggantikan jam tatap muka utama.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })()}
 
               {/* Blok Tanda Tangan Digital & QR Verifikasi */}
               <div className="pt-6 flex flex-col sm:flex-row items-start sm:items-end justify-between gap-6">

@@ -41,6 +41,16 @@ export interface TeachingAssignmentRow {
   hours: number;
 }
 
+export type ExtraTaskCategory = 'utama_12' | 'lain_2' | 'guru_wali';
+
+export interface ExtraTaskEquivalencyRow {
+  taskName: string;
+  detail?: string;
+  hours: number;
+  /** Permendikdasmen No. 11/2025 category: Utama (12 JTM), Tambahan Lain (2 JTM, max 6 JTM), or Guru Wali (2 JTM in 37h30m workload) */
+  category?: ExtraTaskCategory;
+}
+
 export interface TeacherLegalDocument {
   id: string;
   tenantId: string;
@@ -72,6 +82,7 @@ export interface TeacherLegalDocument {
   contentText?: string;
   legalBasis?: string;
   teachingAssignments?: TeachingAssignmentRow[];
+  extraTaskEquivalencies?: ExtraTaskEquivalencyRow[];
   homeroomClass?: string;
   piketDays?: string[];
   totalJp?: number;

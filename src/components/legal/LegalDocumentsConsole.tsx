@@ -24,15 +24,29 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useTenant } from '../../foundation/tenant/TenantContext';
 import { usePeriod } from '../../contexts/PeriodContext';
 import { getCurriculumMasterResult } from '../../domains/teacher/services';
+import { isPlatformStaffUser } from '../../foundation/security/platformRoles';
 import {
   TeacherLegalDocument,
   SchoolLetterheadInfo,
   LegalDocKind,
   LegalIssuerInstitution,
+  TeachingAssignmentRow,
+  ExtraTaskEquivalencyRow,
+  ExtraTaskCategory,
   LEGAL_DOC_KIND_META,
   LEGAL_DOC_STATUS_META,
   toRomanMonth,
 } from '../../domains/legal/legalDocumentTypes';
+import {
+  DEFAULT_SK_KBM_LEGAL_BASIS,
+  DEFAULT_SURAT_TUGAS_LEGAL_BASIS,
+  EXTRA_TASK_CATEGORY_META,
+  EXTRA_TASK_EQUIVALENCY_PRESETS,
+  buildSkWorkloadDecisionText,
+  computeSkWorkloadTotals,
+  extractTeacherCurriculumWorkloadDraft,
+  resolveExtraTaskCategory,
+} from '../../domains/legal/skWorkloadUtils';
 import {
   listSchoolLegalDocs,
   loadSchoolLetterhead,
@@ -68,7 +82,19 @@ interface TeacherOption {
   name: string;
   email: string;
   nip: string;
+  roleLabel?: string;
 }
+
+const PTK_LEGAL_ROLES = new Set(['admin', 'curriculum', 'teacher', 'tu', 'bendahara', 'admission_staff']);
+const PTK_ROLE_LABELS: Record<string, string> = {
+  admin: 'Kepala Sekolah',
+  curriculum: 'Waka Kurikulum',
+  teacher: 'Guru',
+  tu: 'Tata Usaha',
+  bendahara: 'Bendahara',
+  admission_staff: 'Panitia PPDB',
+  super_admin: 'Admin Sekolah',
+};
 
 export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsoleProps) {
   const { profile } = useAuth();
@@ -95,6 +121,8 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
   const [searchQuery, setSearchQuery] = useState('');
   const [filterStatus, setFilterStatus] = useState<string>('ALL');
   const [previewDoc, setPreviewDoc] = useState<TeacherLegalDocument | null>(null);
+  const [draftPreviewDoc, setDraftPreviewDoc] = useState<TeacherLegalDocument | null>(null);
+  const [draftPreviewCanConfirmSingle, setDraftPreviewCanConfirmSingle] = useState(false);
 
   // Unified Permendagri 83/2022 Numbering State
   const [numberingConfig, setNumberingConfig] = useState<SchoolLetterNumberingConfig | null>(null);
@@ -108,13 +136,16 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
   const [singleDocNumber, setSingleDocNumber] = useState('');
   const [singleTitle, setSingleTitle] = useState('');
   const [singleIssuedDate, setSingleIssuedDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [singleLegalBasis, setSingleLegalBasis] = useState(
-    'Program Kerja Sekolah dan Peraturan Akademik Tahun Ajaran berjalan.'
-  );
+  const [singleLegalBasis, setSingleLegalBasis] = useState(DEFAULT_SURAT_TUGAS_LEGAL_BASIS);
   const [singleTaskPeriod, setSingleTaskPeriod] = useState('');
   const [singleTaskLocation, setSingleTaskLocation] = useState('');
   const [singleContent, setSingleContent] = useState('');
-  const [signImmediately, setSignImmediately] = useState(canESign);
+  const [singleIncludeWorkloadTable, setSingleIncludeWorkloadTable] = useState(false);
+  const [singleTeachingRows, setSingleTeachingRows] = useState<TeachingAssignmentRow[]>([]);
+  const [singleExtraTaskRows, setSingleExtraTaskRows] = useState<ExtraTaskEquivalencyRow[]>([]);
+  const [singleHomeroomClass, setSingleHomeroomClass] = useState('');
+  const [singlePiketDays, setSinglePiketDays] = useState<string[]>([]);
+  const [signImmediately, setSignImmediately] = useState(false);
   const [savingSingle, setSavingSingle] = useState(false);
 
   // Bulk SK Tugas Mengajar Generator Form (Permendagri 83/2022 default Kurikulum)
@@ -122,9 +153,7 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
   const [bulkInfix, setBulkInfix] = useState('SK-KBM');
   const [bulkStartSeq, setBulkStartSeq] = useState(1);
   const [bulkIssuedDate, setBulkIssuedDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [bulkLegalBasis, setBulkLegalBasis] = useState(
-    '1. Permendikdasmen No. 13 Tahun 2025 tentang Perubahan Kurikulum.\n2. Hasil Rapat Dewan Guru & Penetapan Beban Mengajar Kurikulum.'
-  );
+  const [bulkLegalBasis, setBulkLegalBasis] = useState(DEFAULT_SK_KBM_LEGAL_BASIS);
   const [generatingBulk, setGeneratingBulk] = useState(false);
 
   // External PDF Upload (SK Yayasan / SK Dinas) Form
@@ -163,7 +192,7 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
         listSchoolLegalDocs(tenantId),
         loadSchoolLetterhead(tenantId, activeTenant?.name),
         getCurriculumMasterResult().catch(() => null),
-        getDocs(query(collection(db, 'users'), where('role', '==', 'teacher'))).catch(() => null),
+        getDocs(collection(db, 'users')).catch(() => null),
         computeUnifiedNextSequence(tenantId, currentYear, activeTenant?.name),
       ]);
 
@@ -179,19 +208,73 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
         setExtIssuerLabel(lh.foundationName);
       }
 
-      if (currRes?.isSuccess) {
-        setCurrMaster(currRes.getValue());
+      const currData = currRes?.isSuccess ? currRes.getValue() : null;
+      if (currData) {
+        setCurrMaster(currData);
       }
+
+      // Include every user referenced in curriculum teaching/homeroom/piket loads so no teacher EVER renders as raw UID
+      const activeCurriculumUids = new Set<string>();
+      (currData?.teachingLoads || []).forEach((l: any) => {
+        if (l?.teacherId) activeCurriculumUids.add(String(l.teacherId));
+      });
+      (currData?.homeroomTeachers || []).forEach((h: any) => {
+        if (h?.teacherId) activeCurriculumUids.add(String(h.teacherId));
+      });
+      (currData?.piketTeachers || []).forEach((p: any) => {
+        if (p?.teacherId) activeCurriculumUids.add(String(p.teacherId));
+      });
 
       const teacherRows: TeacherOption[] = (usersSnap?.docs || [])
         .map((d) => ({ id: d.id, ...(d.data() as any) }))
-        .filter((u) => !tenantId || tenantId === 'default' || !u.tenantId || u.tenantId === tenantId)
-        .map((u) => ({
-          uid: String(u.uid || u.id),
-          name: String(u.name || u.displayName || u.email || u.id),
-          email: String(u.email || ''),
-          nip: String(u.nip || u.nuptk || ''),
-        }))
+        .filter((u) => {
+          const uid = String(u.uid || u.id);
+          if (tenantId && tenantId !== 'default' && u.tenantId && String(u.tenantId) !== tenantId) {
+            return false;
+          }
+          // STRICT Zero-Trust Platform Isolation: NEVER leak SaaS platform accounts (primary or additionalRoles)
+          if (isPlatformStaffUser(u)) {
+            return false;
+          }
+          const status = String(u.status || 'active').trim().toLowerCase();
+          if (status === 'suspended' || status === 'disabled' || status === 'graduated') {
+            return activeCurriculumUids.has(uid);
+          }
+          const primaryRole = String(u.role || '').trim();
+          const extraRoles = Array.isArray(u.additionalRoles) ? u.additionalRoles.map(String) : [];
+          // Always include genuine school accounts referenced in curriculum teaching loads (fixes raw UID bug!)
+          if (activeCurriculumUids.has(uid)) return true;
+          // Exclude pure technical school operator accounts (`super_admin`/`school_admin`) & students/parents/applicants
+          if (
+            primaryRole === 'super_admin' ||
+            primaryRole === 'school_admin' ||
+            primaryRole === 'student' ||
+            primaryRole === 'parent' ||
+            primaryRole === 'applicant'
+          ) {
+            return false;
+          }
+          // Include all school PTK roles (Kepala Sekolah, Waka Kurikulum, Guru, TU, Bendahara, Panitia PPDB)
+          return PTK_LEGAL_ROLES.has(primaryRole) || extraRoles.some((r) => PTK_LEGAL_ROLES.has(r));
+        })
+        .map((u) => {
+          const primaryRole = String(u.role || '').trim();
+          const extraRoles = Array.isArray(u.additionalRoles) ? u.additionalRoles.map(String) : [];
+          const allRoles = [primaryRole, ...extraRoles];
+          const topRole =
+            allRoles.includes('admin')
+              ? 'admin'
+              : allRoles.includes('curriculum')
+                ? 'curriculum'
+                : primaryRole;
+          return {
+            uid: String(u.uid || u.id),
+            name: String(u.name || u.displayName || u.email || u.id),
+            email: String(u.email || ''),
+            nip: String(u.nip || u.nuptk || ''),
+            roleLabel: PTK_ROLE_LABELS[topRole] || 'PTK',
+          };
+        })
         .sort((a, b) => a.name.localeCompare(b.name));
       setTeachers(teacherRows);
 
@@ -407,14 +490,153 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
     }
   };
 
-  const handleCreateSingleDoc = async (e: React.FormEvent) => {
+  const singleWorkloadSummary = useMemo(
+    () => computeSkWorkloadTotals(singleTeachingRows, singleExtraTaskRows),
+    [singleTeachingRows, singleExtraTaskRows]
+  );
+
+  const handlePullTeacherWorkloadFromCurriculum = (uidOverride?: string) => {
+    const uid = uidOverride || singleRecipientUid;
+    if (!uid) {
+      alert('Pilih PTK / Guru penerima terlebih dahulu untuk menarik beban mengajarnya dari Kurikulum.');
+      return;
+    }
+    const target = teachers.find((t) => t.uid === uid);
+    const pulled = extractTeacherCurriculumWorkloadDraft(uid, currMaster);
+    setSingleIncludeWorkloadTable(true);
+    setSingleTeachingRows(pulled.teachingAssignments);
+    setSingleExtraTaskRows(pulled.extraTaskEquivalencies);
+    setSingleHomeroomClass(pulled.homeroomClass);
+    setSinglePiketDays(pulled.piketDays);
+
+    if (pulled.teachingAssignments.length === 0 && pulled.extraTaskEquivalencies.length === 0) {
+      showNotice(
+        `${target?.name || 'PTK terpilih'} belum memiliki beban mengajar di master Kurikulum — silakan tambahkan baris mapel atau tugas tambahan secara manual.`
+      );
+    } else {
+      const totals = computeSkWorkloadTotals(pulled.teachingAssignments, pulled.extraTaskEquivalencies);
+      showNotice(
+        `Berhasil menarik ${pulled.teachingAssignments.length} baris mapel (${totals.teachingJp} JP)${
+          pulled.extraTaskEquivalencies.length > 0
+            ? ` + ${pulled.extraTaskEquivalencies.length} tugas tambahan (${totals.extraTaskJp} JP)`
+            : ''
+        } untuk ${target?.name || 'PTK'}. Semua baris bebas diedit tanpa mengubah data Kurikulum.`
+      );
+      if (!singleContent.trim()) {
+        setSingleContent(
+          buildSkWorkloadDecisionText({
+            teachingAssignments: pulled.teachingAssignments,
+            extraTaskEquivalencies: pulled.extraTaskEquivalencies,
+            homeroomClass: pulled.homeroomClass,
+            piketDays: pulled.piketDays,
+            academicYear: activeYear?.name || '',
+            semester: activeSemester?.name || '',
+          })
+        );
+      }
+    }
+  };
+
+  const handleAutoFillSingleDecisionText = () => {
+    setSingleContent(
+      buildSkWorkloadDecisionText({
+        teachingAssignments: singleTeachingRows,
+        extraTaskEquivalencies: singleExtraTaskRows,
+        homeroomClass: singleHomeroomClass,
+        piketDays: singlePiketDays,
+        academicYear: activeYear?.name || '',
+        semester: activeSemester?.name || '',
+      })
+    );
+  };
+
+  const buildSingleDraftPreviewDoc = (): TeacherLegalDocument | null => {
+    const targetTeacher = teachers.find((t) => t.uid === singleRecipientUid);
+    if (!targetTeacher) {
+      alert('Pilih PTK / Guru penerima terlebih dahulu untuk melihat pratinjau draf SK.');
+      return null;
+    }
+    const workloadTotals = singleIncludeWorkloadTable
+      ? computeSkWorkloadTotals(singleTeachingRows, singleExtraTaskRows)
+      : null;
+    const now = Date.now();
+    return {
+      id: `draft_preview_${now}`,
+      tenantId,
+      academicYear: activeYear?.name || '',
+      semester: activeSemester?.name || '',
+      kind: singleKind,
+      origin: 'APP_GENERATED',
+      status: 'DRAFT',
+      docNumber: singleDocNumber.trim() || '(Nomor Otomatis Permendagri 83)',
+      classificationCode: singleClassCode,
+      docTypeInfix: singleInfix,
+      sequenceNumber: unifiedNextSeq,
+      title: singleTitle.trim() || 'Draf Judul Surat / SK',
+      issuedDate: singleIssuedDate,
+      recipientUid: targetTeacher.uid,
+      recipientName: targetTeacher.name,
+      recipientEmail: targetTeacher.email,
+      recipientNip: targetTeacher.nip,
+      issuerInstitution: 'SEKOLAH',
+      issuerLabel: 'Kepala Sekolah',
+      contentText:
+        singleContent.trim() ||
+        (workloadTotals &&
+        (workloadTotals.sanitizedTeaching.length > 0 || workloadTotals.sanitizedExtra.length > 0)
+          ? buildSkWorkloadDecisionText({
+              teachingAssignments: workloadTotals.sanitizedTeaching,
+              extraTaskEquivalencies: workloadTotals.sanitizedExtra,
+              homeroomClass: singleHomeroomClass,
+              piketDays: singlePiketDays,
+            })
+          : `Menugaskan kepada ${targetTeacher.name} untuk melaksanakan tugas sesuai perihal surat ini dengan penuh tanggung jawab.`),
+      legalBasis: singleLegalBasis.trim(),
+      teachingAssignments: workloadTotals ? workloadTotals.sanitizedTeaching : [],
+      extraTaskEquivalencies: workloadTotals ? workloadTotals.sanitizedExtra : [],
+      homeroomClass: singleIncludeWorkloadTable ? singleHomeroomClass : '',
+      piketDays: singleIncludeWorkloadTable ? singlePiketDays : [],
+      totalJp: workloadTotals && workloadTotals.totalJp > 0 ? workloadTotals.totalJp : undefined,
+      taskPeriod: singleTaskPeriod,
+      taskLocation: singleTaskLocation,
+      signerName: letterhead.principalName || profile?.name || 'Kepala Sekolah',
+      signerTitle: 'Kepala Sekolah',
+      signerNip: letterhead.principalNip || '',
+      createdByUid: profile?.uid || '',
+      createdByName: profile?.name || 'Admin',
+      createdAt: now,
+      updatedAt: now,
+    };
+  };
+
+  const handleOpenSingleDraftPreview = (allowConfirm: boolean) => {
+    if (allowConfirm && (!singleRecipientUid || !singleTitle.trim() || !singleDocNumber.trim())) {
+      alert('Mohon lengkapi guru penerima, nomor surat, dan judul/perihal terlebih dahulu.');
+      return;
+    }
+    const previewObj = buildSingleDraftPreviewDoc();
+    if (!previewObj) return;
+    setDraftPreviewDoc(previewObj);
+    setDraftPreviewCanConfirmSingle(allowConfirm);
+  };
+
+  const handleCreateSingleDoc = (e: React.FormEvent) => {
     e.preventDefault();
+    // Mandatory SOP: ALWAYS display full A4 Draft Preview before writing to archive or E-Signing!
+    handleOpenSingleDraftPreview(true);
+  };
+
+  const executeCreateSingleDoc = async () => {
     if (!profile?.uid || !singleRecipientUid || !singleTitle.trim() || !singleDocNumber.trim()) {
       alert('Mohon lengkapi guru penerima, nomor surat, dan judul/perihal.');
       return;
     }
     const targetTeacher = teachers.find((t) => t.uid === singleRecipientUid);
     if (!targetTeacher) return;
+
+    const workloadTotals = singleIncludeWorkloadTable
+      ? computeSkWorkloadTotals(singleTeachingRows, singleExtraTaskRows)
+      : null;
 
     setSavingSingle(true);
     try {
@@ -433,8 +655,22 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
         recipientName: targetTeacher.name,
         recipientEmail: targetTeacher.email,
         recipientNip: targetTeacher.nip,
-        contentText: singleContent || `Menugaskan kepada ${targetTeacher.name} untuk melaksanakan tugas sesuai perihal surat ini dengan penuh tanggung jawab.`,
+        contentText:
+          singleContent.trim() ||
+          (workloadTotals && (workloadTotals.sanitizedTeaching.length > 0 || workloadTotals.sanitizedExtra.length > 0)
+            ? buildSkWorkloadDecisionText({
+                teachingAssignments: workloadTotals.sanitizedTeaching,
+                extraTaskEquivalencies: workloadTotals.sanitizedExtra,
+                homeroomClass: singleHomeroomClass,
+                piketDays: singlePiketDays,
+              })
+            : `Menugaskan kepada ${targetTeacher.name} untuk melaksanakan tugas sesuai perihal surat ini dengan penuh tanggung jawab.`),
         legalBasis: singleLegalBasis,
+        teachingAssignments: workloadTotals ? workloadTotals.sanitizedTeaching : [],
+        extraTaskEquivalencies: workloadTotals ? workloadTotals.sanitizedExtra : [],
+        homeroomClass: singleIncludeWorkloadTable ? singleHomeroomClass : '',
+        piketDays: singleIncludeWorkloadTable ? singlePiketDays : [],
+        totalJp: workloadTotals && workloadTotals.totalJp > 0 ? workloadTotals.totalJp : undefined,
         taskPeriod: singleTaskPeriod,
         taskLocation: singleTaskLocation,
         actorUid: profile.uid,
@@ -455,11 +691,17 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
         showNotice(`Draf "${created.docNumber}" berhasil dikirim ke Antrean E-Sign Kepala Sekolah.`);
       }
 
+      setDraftPreviewDoc(null);
+      setDraftPreviewCanConfirmSingle(false);
       setSingleTitle('');
       setSingleContent('');
       setSingleTaskPeriod('');
       setSingleTaskLocation('');
       setSingleDocNumber('');
+      setSingleTeachingRows([]);
+      setSingleExtraTaskRows([]);
+      setSingleHomeroomClass('');
+      setSinglePiketDays([]);
       setSubTab('queue');
       await loadAll();
     } catch (err) {
@@ -1030,10 +1272,10 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
           <div className="text-xs">
             <label className="block font-semibold text-slate-700 mb-1">Dasar Hukum / Menimbang (Tercetak pada SK)</label>
             <textarea
-              rows={2}
+              rows={7}
               value={bulkLegalBasis}
               onChange={(e) => setBulkLegalBasis(e.target.value)}
-              className="w-full border border-slate-300 rounded-lg px-3 py-2"
+              className="w-full border border-slate-300 rounded-lg px-3 py-2 leading-relaxed"
             />
           </div>
 
@@ -1054,6 +1296,7 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
                       <th className="py-2.5 px-4">Rincian Mapel &amp; Kelas</th>
                       <th className="py-2.5 px-4">Tugas Tambahan</th>
                       <th className="py-2.5 px-4 text-right">Total JP</th>
+                      <th className="py-2.5 px-4 text-right">Pratinjau Draf</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1083,6 +1326,52 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
                         </td>
                         <td className="py-2.5 px-4 text-right font-mono font-bold text-blue-700 whitespace-nowrap">
                           {d.totalJp} JP
+                        </td>
+                        <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const now = Date.now();
+                              setDraftPreviewCanConfirmSingle(false);
+                              setDraftPreviewDoc({
+                                id: `bulk_preview_${d.recipientUid}_${now}`,
+                                tenantId,
+                                academicYear: activeYear?.name || '',
+                                semester: activeSemester?.name || '',
+                                kind: 'SK_TUGAS_MENGAJAR',
+                                origin: 'APP_GENERATED',
+                                status: 'DRAFT',
+                                docNumber: d.docNumber,
+                                classificationCode: bulkPrefix,
+                                docTypeInfix: bulkInfix,
+                                sequenceNumber: d.sequenceNumber,
+                                title: d.title,
+                                issuedDate: bulkIssuedDate,
+                                recipientUid: d.recipientUid,
+                                recipientName: d.recipientName,
+                                recipientEmail: d.recipientEmail,
+                                recipientNip: d.recipientNip,
+                                issuerInstitution: 'SEKOLAH',
+                                issuerLabel: 'Kepala Sekolah',
+                                contentText: d.contentText,
+                                legalBasis: bulkLegalBasis,
+                                teachingAssignments: d.teachingAssignments,
+                                homeroomClass: d.homeroomClass,
+                                piketDays: d.piketDays,
+                                totalJp: d.totalJp,
+                                signerName: letterhead.principalName || profile?.name || 'Kepala Sekolah',
+                                signerTitle: 'Kepala Sekolah',
+                                signerNip: letterhead.principalNip || '',
+                                createdByUid: profile?.uid || '',
+                                createdByName: profile?.name || 'Admin',
+                                createdAt: now,
+                                updatedAt: now,
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-semibold"
+                          >
+                            <Eye className="w-3 h-3" /> Lihat Draf
+                          </button>
                         </td>
                       </tr>
                     ))}
@@ -1120,6 +1409,34 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
                   setSingleClassCode(def.classificationCode);
                   setSingleInfix(def.infix);
                   refreshSingleAutoNumber(def.classificationCode, def.infix, singleIssuedDate);
+
+                  const isSkWorkloadKind =
+                    nextKind === 'SK_TUGAS_MENGAJAR' || nextKind === 'SK_WALI_KELAS';
+                  if (isSkWorkloadKind) {
+                    setSingleIncludeWorkloadTable(true);
+                    if (
+                      !singleLegalBasis.trim() ||
+                      singleLegalBasis.trim() === DEFAULT_SURAT_TUGAS_LEGAL_BASIS
+                    ) {
+                      setSingleLegalBasis(bulkLegalBasis || DEFAULT_SK_KBM_LEGAL_BASIS);
+                    }
+                    if (!singleTitle.trim()) {
+                      const semLabel = activeSemester?.name ? ` Semester ${activeSemester.name}` : '';
+                      const yrLabel = activeYear?.name ? ` Tahun Pelajaran ${activeYear.name}` : '';
+                      setSingleTitle(
+                        nextKind === 'SK_WALI_KELAS'
+                          ? `Penugasan Wali Kelas${semLabel}${yrLabel}`
+                          : `Pembagian Beban Kerja Guru & Tugas Tambahan${semLabel}${yrLabel}`
+                      );
+                    }
+                  } else if (nextKind === 'SURAT_TUGAS') {
+                    if (
+                      singleLegalBasis.trim() === DEFAULT_SK_KBM_LEGAL_BASIS ||
+                      singleLegalBasis.trim() === bulkLegalBasis.trim()
+                    ) {
+                      setSingleLegalBasis(DEFAULT_SURAT_TUGAS_LEGAL_BASIS);
+                    }
+                  }
                 }}
                 className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
               >
@@ -1130,17 +1447,17 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
               </select>
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Guru Penerima *</label>
+              <label className="block font-semibold text-slate-700 mb-1">PTK / Guru Penerima *</label>
               <select
                 required
                 value={singleRecipientUid}
                 onChange={(e) => setSingleRecipientUid(e.target.value)}
                 className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
               >
-                <option value="">-- Pilih Guru ({teachers.length} terdaftar) --</option>
+                <option value="">-- Pilih PTK / Guru ({teachers.length} terdaftar) --</option>
                 {teachers.map((t) => (
                   <option key={t.uid} value={t.uid}>
-                    {t.name} {t.email ? `(${t.email})` : ''}
+                    {t.name}{t.roleLabel ? ` — ${t.roleLabel}` : ''}{t.email ? ` (${t.email})` : ''}
                   </option>
                 ))}
               </select>
@@ -1262,13 +1579,364 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
             </div>
           </div>
 
+          {/* Rincian Beban Mengajar & Ekuivalensi Tugas Tambahan (Format Seragam SK Massal, 100% Editable) */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={singleIncludeWorkloadTable}
+                  onChange={(e) => setSingleIncludeWorkloadTable(e.target.checked)}
+                  className="w-4 h-4 rounded text-blue-600"
+                />
+                <span>Sertakan Tabel Beban Mengajar &amp; Ekuivalensi JTM (Permendikdasmen No. 11/2025)</span>
+              </label>
+
+              {singleIncludeWorkloadTable && (
+                <button
+                  type="button"
+                  disabled={!singleRecipientUid}
+                  onClick={() => handlePullTeacherWorkloadFromCurriculum()}
+                  title={
+                    singleRecipientUid
+                      ? 'Tarik mapel, kelas, JP & wali kelas dari Kurikulum (tetap 100% bisa diedit tanpa mengubah data Kurikulum)'
+                      : 'Pilih PTK / Guru penerima terlebih dahulu'
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-45 text-white text-xs font-semibold shadow-2xs transition-colors"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Tarik Beban dari Kurikulum
+                </button>
+              )}
+            </div>
+
+            {singleIncludeWorkloadTable && (
+              <div className="space-y-4 pt-1">
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  Format tabel hasil cetak <strong>100% seragam</strong> dengan Generate Massal SK Mengajar. Semua baris di bawah <strong>bebas Anda edit, tambah, atau hapus</strong> (termasuk menambahkan ekuivalensi JP tugas tambahan seperti <strong>Kepala Laboratorium = 12 JP</strong>) tanpa mengubah data master Kurikulum.
+                </p>
+
+                {/* Bagian A: Beban Mengajar Tatap Muka */}
+                <div className="bg-white rounded-xl border border-slate-200 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-800">A. Beban Mengajar Tatap Muka</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSingleTeachingRows((prev) => [
+                          ...prev,
+                          { subject: '', className: '', hours: 2 },
+                        ])
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-[11px]"
+                    >
+                      <Plus className="w-3 h-3" /> Tambah Baris Mapel
+                    </button>
+                  </div>
+
+                  {singleTeachingRows.length === 0 ? (
+                    <div className="text-[11px] text-slate-400 italic py-2">
+                      Belum ada baris beban mengajar. Klik <strong>Tarik Beban dari Kurikulum</strong> atau <strong>+ Tambah Baris Mapel</strong>.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {singleTeachingRows.map((row, idx) => (
+                        <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                          <input
+                            type="text"
+                            value={row.subject}
+                            onChange={(e) =>
+                              setSingleTeachingRows((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, subject: e.target.value } : item
+                                )
+                              )
+                            }
+                            placeholder="Mata Pelajaran (misal: Fisika)"
+                            className="col-span-12 sm:col-span-5 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs"
+                          />
+                          <input
+                            type="text"
+                            value={row.className}
+                            onChange={(e) =>
+                              setSingleTeachingRows((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, className: e.target.value } : item
+                                )
+                              )
+                            }
+                            placeholder="Kelas / Rombel (misal: XI-IPA)"
+                            className="col-span-7 sm:col-span-4 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs"
+                          />
+                          <div className="col-span-4 sm:col-span-2 flex items-center gap-1">
+                            <input
+                              type="number"
+                              min={0}
+                              max={48}
+                              value={row.hours}
+                              onChange={(e) =>
+                                setSingleTeachingRows((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? { ...item, hours: Math.max(0, Number(e.target.value || 0)) }
+                                      : item
+                                  )
+                                )
+                              }
+                              className="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-mono text-right"
+                            />
+                            <span className="text-[11px] font-semibold text-slate-500">JP</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSingleTeachingRows((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            title="Hapus baris"
+                            className="col-span-1 p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 justify-self-end"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Bagian B: Tugas Tambahan & Ekuivalensi JTM */}
+                <div className="bg-white rounded-xl border border-slate-200 p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-slate-800">
+                      B. Tugas Tambahan &amp; Ekuivalensi JTM (Permendikdasmen No. 11/2025)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSingleExtraTaskRows((prev) => [
+                          ...prev,
+                          { taskName: '', detail: '', hours: 2, category: 'lain_2' },
+                        ])
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-[11px]"
+                    >
+                      <Plus className="w-3 h-3" /> Tambah Tugas Bebas
+                    </button>
+                  </div>
+
+                  {/* Preset Cepat 1-Klik */}
+                  <div className="flex flex-wrap gap-1.5">
+                    {EXTRA_TASK_EQUIVALENCY_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() =>
+                          setSingleExtraTaskRows((prev) => [
+                            ...prev,
+                            {
+                              taskName: preset.taskName,
+                              detail: preset.detail,
+                              hours: preset.defaultHours,
+                              category: preset.category,
+                            },
+                          ])
+                        }
+                        className={`px-2.5 py-1 rounded-full border text-[11px] font-semibold transition-colors ${
+                          preset.category === 'utama_12'
+                            ? 'bg-blue-50 hover:bg-blue-100 border-blue-200 text-blue-800'
+                            : preset.category === 'guru_wali'
+                              ? 'bg-teal-50 hover:bg-teal-100 border-teal-200 text-teal-800'
+                              : 'bg-indigo-50 hover:bg-indigo-100 border-indigo-200 text-indigo-800'
+                        }`}
+                      >
+                        + {preset.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {singleExtraTaskRows.length === 0 ? (
+                    <div className="text-[11px] text-slate-400 italic py-1.5">
+                      Klik preset cepat di atas (misal <strong>+ Ka. Lab (12 JTM)</strong> atau <strong>+ Guru Wali (2 JTM)</strong>) atau klik <strong>+ Tambah Tugas Bebas</strong>.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {singleExtraTaskRows.map((row, idx) => {
+                        const rowCat = resolveExtraTaskCategory(row);
+                        return (
+                          <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                            <select
+                              value={rowCat}
+                              onChange={(e) => {
+                                const nextCat = e.target.value as ExtraTaskCategory;
+                                setSingleExtraTaskRows((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? {
+                                          ...item,
+                                          category: nextCat,
+                                          hours: EXTRA_TASK_CATEGORY_META[nextCat].defaultHours,
+                                        }
+                                      : item
+                                  )
+                                );
+                              }}
+                              className="col-span-12 sm:col-span-3 border border-slate-300 rounded-lg px-2 py-1.5 text-[11px] font-semibold bg-white"
+                            >
+                              <option value="utama_12">Tugas Utama (12 JTM)</option>
+                              <option value="lain_2">Tugas Lain (maks 6)</option>
+                              <option value="guru_wali">Guru Wali (37,5 jam)</option>
+                            </select>
+                            <input
+                              type="text"
+                              value={row.taskName}
+                              onChange={(e) =>
+                                setSingleExtraTaskRows((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, taskName: e.target.value } : item
+                                  )
+                                )
+                              }
+                              placeholder="Nama Tugas (misal: Kepala Laboratorium IPA)"
+                              className="col-span-12 sm:col-span-3 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs"
+                            />
+                            <input
+                              type="text"
+                              value={row.detail || ''}
+                              onChange={(e) =>
+                                setSingleExtraTaskRows((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, detail: e.target.value } : item
+                                  )
+                                )
+                              }
+                              placeholder="Keterangan / Unit (opsional)"
+                              className="col-span-7 sm:col-span-3 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs"
+                            />
+                            <div className="col-span-4 sm:col-span-2 flex items-center gap-1">
+                              <input
+                                type="number"
+                                min={0}
+                                max={48}
+                                value={row.hours}
+                                onChange={(e) =>
+                                  setSingleExtraTaskRows((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx
+                                        ? { ...item, hours: Math.max(0, Number(e.target.value || 0)) }
+                                        : item
+                                    )
+                                  )
+                                }
+                                className="w-full border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-mono text-right"
+                              />
+                              <span className="text-[11px] font-semibold text-slate-500">JTM</span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSingleExtraTaskRows((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              title="Hapus baris"
+                              className="col-span-1 p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 justify-self-end"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Bar Kalkulator JTM Permendikdasmen 11/2025 + Sinkron Diktum KESATU/KEDUA/KETIGA */}
+                <div className="rounded-xl bg-blue-50/80 border border-blue-200 px-3.5 py-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-blue-950 font-mono">
+                      <span>
+                        Tatap Muka: <strong>{singleWorkloadSummary.teachingJtm} JTM</strong>
+                        {singleWorkloadSummary.rombelCount > 0 ? ` (${singleWorkloadSummary.rombelCount} rombel)` : ''}
+                      </span>
+                      <span>+</span>
+                      <span>
+                        Utama: <strong>{singleWorkloadSummary.utamaJtm} JTM</strong>
+                      </span>
+                      <span>+</span>
+                      <span>
+                        Tugas Lain:{' '}
+                        <strong>
+                          {singleWorkloadSummary.recognizedLainJtm} JTM
+                          {singleWorkloadSummary.isLainCapped ? ` (dari ${singleWorkloadSummary.rawLainJtm}, cap 6)` : ''}
+                        </strong>
+                      </span>
+                      <span>=</span>
+                      <span className="text-blue-700 font-extrabold text-sm">
+                        Total Diakui: {singleWorkloadSummary.recognizedTotalJtm} JTM/Minggu
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {singleWorkloadSummary.jtmComplianceStatus === 'MEETS_24' && (
+                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                          ✓ Memenuhi ≥ 24 JTM
+                        </span>
+                      )}
+                      {singleWorkloadSummary.jtmComplianceStatus === 'UNDER_24' && (
+                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                          Kurang {singleWorkloadSummary.missingTo24Jtm} JTM dari 24 JTM
+                        </span>
+                      )}
+                      {singleWorkloadSummary.jtmComplianceStatus === 'OVER_40' && (
+                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-800 border border-rose-300">
+                          Melebihi 40 JTM
+                        </span>
+                      )}
+                      {singleWorkloadSummary.guruWaliJtm > 0 && (
+                        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-teal-100 text-teal-900 border border-teal-300">
+                          + Guru Wali ({singleWorkloadSummary.guruWaliJtm} JTM • 37,5 jam)
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleAutoFillSingleDecisionText}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-blue-100 border border-blue-300 text-blue-800 text-[11px] font-bold transition-colors"
+                      >
+                        <FileText className="w-3 h-3" /> Isi Diktum KESATU–KETIGA Otomatis
+                      </button>
+                    </div>
+                  </div>
+
+                  {singleWorkloadSummary.warnings.length > 0 && (
+                    <div className="space-y-1 pt-1 border-t border-blue-200/70">
+                      {singleWorkloadSummary.warnings.map((w, i) => (
+                        <div key={i} className="text-[11px] text-amber-900 font-medium flex items-start gap-1.5">
+                          <ShieldAlert className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                          <span>{w}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
           <div>
-            <label className="block font-semibold text-slate-700 mb-1">Dasar / Pertimbangan</label>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block font-semibold text-slate-700">
+                Dasar Hukum / Menimbang &amp; Mengingat (Tercetak di SK)
+              </label>
+              <button
+                type="button"
+                onClick={() => setSingleLegalBasis(bulkLegalBasis || DEFAULT_SK_KBM_LEGAL_BASIS)}
+                className="text-[11px] font-semibold text-blue-700 hover:underline"
+              >
+                Samakan dengan Template SK Massal
+              </button>
+            </div>
             <textarea
-              rows={2}
+              rows={singleIncludeWorkloadTable ? 6 : 3}
               value={singleLegalBasis}
               onChange={(e) => setSingleLegalBasis(e.target.value)}
-              className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+              className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs leading-relaxed"
             />
           </div>
 
@@ -1300,17 +1968,28 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
                 Sesuai RBAC, draf dari Tata Usaha akan masuk ke antrean <strong>E-Sign Kepala Sekolah</strong> terlebih dahulu.
               </span>
             )}
-            <button
-              type="submit"
-              disabled={savingSingle}
-              className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs shadow-sm"
-            >
-              {savingSingle
-                ? 'Menyimpan...'
-                : canESign && signImmediately
-                  ? 'Terbitkan & E-Sign Digital'
-                  : 'Simpan & Kirim ke Antrean E-Sign KS'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={savingSingle || !singleRecipientUid}
+                onClick={() => handleOpenSingleDraftPreview(false)}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-45 text-slate-800 font-bold text-xs"
+              >
+                <Eye className="w-3.5 h-3.5 text-blue-600" />
+                Pratinjau Draf A4
+              </button>
+              <button
+                type="submit"
+                disabled={savingSingle}
+                className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs shadow-sm"
+              >
+                {savingSingle
+                  ? 'Menyimpan...'
+                  : canESign && signImmediately
+                    ? 'Tinjau & Terbitkan E-Sign'
+                    : 'Tinjau & Simpan ke Antrean E-Sign'}
+              </button>
+            </div>
           </div>
         </form>
       )}
@@ -1338,8 +2017,8 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
                 }}
                 className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
               >
-                <option value="SK_YAYASAN">SK Yayasan (GTY / GTT / Pengangkatan)</option>
-                <option value="SK_DINAS">SK Dinas / Pemerintah (PNS / PPPK)</option>
+                <option value="SK_YAYASAN">SK Yayasan (Pengangkatan KS / GTY / GTT)</option>
+                <option value="SK_DINAS">SK Dinas / Pemerintah (PNS / PPPK / KS)</option>
                 <option value="SURAT_TUGAS">Arsip Surat Tugas Scan</option>
                 <option value="LAINNYA">Dokumen Legal Lainnya</option>
               </select>
@@ -1356,17 +2035,35 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Guru Penerima *</label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block font-semibold text-slate-700">PTK / Kepala Sekolah Penerima *</label>
+                {canESign && profile?.uid && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExtRecipientUid(profile.uid);
+                      setExtKind('SK_YAYASAN');
+                      setExtInstitution('YAYASAN');
+                      if (!extTitle.trim()) {
+                        setExtTitle('SK Pengangkatan Kepala Sekolah');
+                      }
+                    }}
+                    className="text-[11px] font-bold text-blue-700 hover:underline"
+                  >
+                    + Pilih Diri Sendiri (SK KS)
+                  </button>
+                )}
+              </div>
               <select
                 required
                 value={extRecipientUid}
                 onChange={(e) => setExtRecipientUid(e.target.value)}
                 className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
               >
-                <option value="">-- Pilih Guru --</option>
+                <option value="">-- Pilih PTK / Kepala Sekolah --</option>
                 {teachers.map((t) => (
                   <option key={t.uid} value={t.uid}>
-                    {t.name}
+                    {t.name}{t.roleLabel ? ` — ${t.roleLabel}` : ''}
                   </option>
                 ))}
               </select>
@@ -1652,6 +2349,23 @@ export default function LegalDocumentsConsole({ mode }: LegalDocumentsConsolePro
         docItem={previewDoc}
         letterhead={letterhead}
         onClose={() => setPreviewDoc(null)}
+      />
+
+      <LegalDocumentPreviewModal
+        docItem={draftPreviewDoc}
+        letterhead={letterhead}
+        isDraftPreview
+        confirmBusy={savingSingle}
+        confirmLabel={
+          canESign && signImmediately
+            ? 'Yakin Benar • Terbitkan & E-Sign Digital'
+            : 'Yakin Benar • Simpan ke Antrean E-Sign KS'
+        }
+        onConfirmPublish={draftPreviewCanConfirmSingle ? () => void executeCreateSingleDoc() : undefined}
+        onClose={() => {
+          setDraftPreviewDoc(null);
+          setDraftPreviewCanConfirmSingle(false);
+        }}
       />
     </div>
   );
